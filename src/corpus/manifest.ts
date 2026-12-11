@@ -40,7 +40,10 @@ export interface TaskDraft {
   readonly source: T.TaskSource;
 }
 
-export type DatabasePlan = { readonly dbId: T.DbId; readonly scripts: readonly string[] };
+const GATED = Symbol("gated script");
+// Only openScript and copyScript can build this, so a raw corpus path cannot reach host psql.
+export type GatedScript = { readonly [GATED]: true; readonly file: string };
+export type DatabasePlan = { readonly dbId: T.DbId; readonly scripts: readonly GatedScript[] };
 export type Quarantine = { readonly id: string; readonly reason: string };
 
 export interface TrackIngest {
@@ -161,18 +164,83 @@ export async function globFiles(root: string, pattern: string): Promise<string[]
   return hits.sort().map((hit) => path.join(root, hit));
 }
 
-// psql 17.6+ refuses every meta-command between \restrict KEY and \unrestrict KEY, so a script
-// that carries downloaded or corpus text cannot reach a host shell even if a lexer check misses.
-export function psqlRestriction(): { readonly open: string; readonly close: string } {
+// psql 17.6+ refuses every meta-command between \restrict KEY and \unrestrict KEY. A FileSink
+// never truncates, so the script is written fresh and renamed over any older copy.
+export async function openScript(file: string): Promise<{
+  readonly write: (text: string) => Promise<void>;
+  readonly end: () => Promise<GatedScript>;
+}> {
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
-  return { open: `\\restrict ${key}\n`, close: `\\unrestrict ${key}\n` };
+  const tmp = `${file}.partial`;
+  await mkdir(path.dirname(file), { recursive: true });
+  await rm(tmp, { force: true });
+  const sink = Bun.file(tmp).writer();
+  await sink.write(`\\restrict ${key}\n`);
+  return {
+    write: async (text) => {
+      await sink.write(text);
+    },
+    end: async () => {
+      await sink.write(`\\unrestrict ${key}\n`);
+      await sink.end();
+      await rename(tmp, file);
+      return { [GATED]: true, file };
+    },
+  };
 }
 
-export async function writeScript(file: string, statements: readonly string[]): Promise<string> {
-  const { open, close } = psqlRestriction();
-  await mkdir(path.dirname(file), { recursive: true });
-  await Bun.write(file, [open, ...statements.map((statement) => `${statement}\n`), close].join(""));
-  return file;
+export async function writeScript(
+  file: string,
+  statements: readonly string[],
+): Promise<GatedScript> {
+  const script = await openScript(file);
+  await script.write(statements.map((statement) => `${statement}\n`).join(""));
+  return script.end();
+}
+
+const COPY_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+const COPY_PATH_UNSAFE = /[\n\r\\'"]/;
+
+export type CsvLayout = "header" | "backslash_escaped";
+
+async function headerColumns(csvFile: string): Promise<string[]> {
+  const head = await Bun.file(csvFile)
+    .slice(0, 1 << 16)
+    .text();
+  const [columns] = parseCsv(head.slice(0, head.indexOf("\n")));
+  if (columns === undefined) throw new Error(`${csvFile}: no header line`);
+  return columns;
+}
+
+// A \copy script cannot run under \restrict, so every value in a line must be inert to psql's
+// meta-command parser; columns are null for headerless, backslash-escaped CSV.
+export function copyCommand(csv: string, columns: readonly string[] | null): string {
+  const table = path.basename(csv, ".csv").toLowerCase();
+  const bad = [table, ...(columns ?? [])].find((name) => !COPY_NAME.test(name));
+  if (bad !== undefined) {
+    throw new Error(`unsafe \\copy name ${JSON.stringify(bad)} from ${JSON.stringify(csv)}`);
+  }
+  if (!path.isAbsolute(csv) || COPY_PATH_UNSAFE.test(csv)) {
+    throw new Error(`unsafe \\copy path ${JSON.stringify(csv)}`);
+  }
+  const list = columns === null ? "" : ` (${columns.map(quoteIdent).join(", ")})`;
+  const options = columns === null ? "ESCAPE '\\'" : "HEADER true";
+  return `\\copy ${quoteIdent(table)}${list} FROM ${quoteLiteral(csv)} WITH (FORMAT csv, ${options})`;
+}
+
+// psql's \copy reads the files client-side, so the loader needs no server file access.
+export async function copyScript(
+  file: string,
+  csvDir: string,
+  layout: CsvLayout,
+): Promise<GatedScript> {
+  const lines: string[] = [];
+  for (const csv of await globFiles(csvDir, "*.csv")) {
+    const columns = layout === "header" ? await headerColumns(csv) : null;
+    lines.push(`${copyCommand(path.resolve(csv), columns)}\n`);
+  }
+  await Bun.write(file, lines.join(""));
+  return { [GATED]: true, file };
 }
 
 // Builds into a temporary path and renames it into place, so a crashed run never leaves a
