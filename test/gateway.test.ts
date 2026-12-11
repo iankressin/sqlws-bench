@@ -43,13 +43,14 @@ const GEMINI_ARRAY = `[{"candidates":[],"usageMetadata":{"promptTokenCount":100}
 
 type Reply = { readonly status: number; readonly body: unknown };
 type Init = Pick<RequestInit, "body"> & { method: string; headers?: Record<string, string> };
-type Call = readonly [string, Init, number, T.TaintReason | null, answered?: string];
+type Call = readonly [string, Init, number, T.TaintReason | null, answered?: string, sent?: string];
 
 const A_CRLF = (A_START + A_END).replaceAll("\n", "\r\n");
 const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
+const TEXT: unknown = expect.any(String);
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
 const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
-const denied = (status: number, code: string): object => ({ status, body: { error: { code } } });
+const denied = (status: number, code: string) => ({ status, body: err({ code, message: TEXT }) });
 const blocked = (detail: string): T.TaintReason => ({ kind: "blocked_egress", detail });
 const forged = (detail: string): T.TaintReason => ({ kind: "unauthorized_model", detail });
 const POST = { method: "POST", headers: { "content-type": JSON_BODY } };
@@ -58,6 +59,10 @@ const say = (body: unknown): Init => ({ ...POST, body: JSON.stringify(body) });
 const ask = (model: unknown): Init => say({ model });
 const GZIP = { ...POST.headers, "content-encoding": "gzip" };
 const GZIPPED = { ...POST, headers: GZIP, body: Bun.gzipSync(`{"model":"${OPUS}"}`) };
+const TWO_MODELS = { ...POST, body: `{"model":"${OPUS}","model":"${SONNET}"}` };
+const plus = (field: string): Init => say({ model: SONNET, [field]: [OPUS] });
+const KEY_RECORD = `{"redacted_api_key":"xai-...b14o","user_id":"59fbe5f2-040b-46d5-8325-868bb8f23eb2","name":"My API Key","create_time":"2024-01-01T12:55:18.139305Z","modify_time":"2024-08-28T17:20:12.343321Z","modified_by":"3d38b4dc-4eb7-4785-ae26-c3fa8997ffc7","team_id":"5ea6f6bd-7815-4b8a-9135-28b2d7ba6722","acls":["api-key:model:*","api-key:endpoint:*"],"api_key_id":"ae1e1841-4326-4b36-a8a9-8a1a7237db11","team_blocked":false,"api_key_blocked":false,"api_key_disabled":false}`;
+const KEY_SHOWN = `{"redacted_api_key":"redacted","user_id":"redacted","name":"redacted","create_time":"redacted","modify_time":"redacted","modified_by":"redacted","team_id":"redacted","acls":["api-key:model:*","api-key:endpoint:*"],"api_key_id":"redacted","team_blocked":false,"api_key_blocked":false,"api_key_disabled":false}`;
 const anthropicJson = (model: string): Response =>
   new Response(A_JSON.replace(HAIKU, model), { headers: { "content-type": JSON_BODY } });
 const unused = (): Promise<never> => Promise.reject(new Error("the gateway must not call this"));
@@ -70,12 +75,10 @@ function usageRows(byModel: T.UsageByModel): readonly (readonly (string | number
   });
 }
 
-function readUsage(body: string, chunkBytes: number): readonly unknown[] {
+function readUsage(body: string, step: number): readonly unknown[] {
   const parser = createUsageParser(/^[[{]/.test(body) ? JSON_BODY : SSE);
   const bytes = encode(body);
-  for (let at = 0; at < bytes.length; at += chunkBytes) {
-    parser.push(bytes.subarray(at, at + chunkBytes));
-  }
+  for (let at = 0; at < bytes.length; at += step) parser.push(bytes.subarray(at, at + step));
   const reading = parser.finish();
   return reading === null ? [] : usageRows({ [reading.model]: reading.usage });
 }
@@ -192,68 +195,48 @@ async function rig(budget = 25, mode: T.AccessMode = "live-db", caDir: string | 
 
 afterEach(() => Promise.all(running.splice(0).map((gateway) => gateway.stop())));
 
-const rows: readonly (readonly [string, string, string, readonly number[]])[] = [
-  ["Anthropic SSE", A_START + A_END, DATED, [12, 2048, 300, 0, 57]],
-  ["Anthropic SSE with CRLF", A_CRLF, DATED, [12, 2048, 300, 0, 57]],
-  ["OpenAI chat SSE", CHAT_SSE, "gpt-6.2-sol-2026-11-01", [400, 600, 0, 200, 100]],
-  ["OpenAI chat SSE without usage", CHAT_SSE_BARE, "gpt-6.2-sol", [0, 0, 0, 0, 0]],
-  ["xAI JSON with reasoning outside completion", XAI_JSON, "grok-4.7", [32, 0, 0, 94, 9]],
-  ["Moonshot SSE with usage in the choice", MOONSHOT_SSE, "kimi-k3", [50, 0, 0, 0, 7]],
-  ["OpenRouter JSON", OPENROUTER_JSON, "moonshotai/kimi-k3-β", [500, 200, 300, 0, 50]],
-  ["OpenAI Responses SSE", RESPONSES_SSE, "gpt-6.2-sol", [500, 400, 0, 150, 100]],
-  ["Gemini SSE", GEMINI_SSE, "gemini-4-neon", [60, 40, 0, 30, 20]],
-  ["Gemini JSON array stream", GEMINI_ARRAY, "gemini-4-neon", [60, 40, 0, 30, 20]],
+const rows: readonly (readonly [string, string, readonly unknown[]])[] = [
+  ["Anthropic SSE", A_START + A_END, [[DATED, 12, 2048, 300, 0, 57, 1]]],
+  ["Anthropic SSE with CRLF", A_CRLF, [[DATED, 12, 2048, 300, 0, 57, 1]]],
+  ["OpenAI chat SSE", CHAT_SSE, [["gpt-6.2-sol-2026-11-01", 400, 600, 0, 200, 100, 1]]],
+  ["OpenAI chat SSE without usage", CHAT_SSE_BARE, [["gpt-6.2-sol", 0, 0, 0, 0, 0, 1]]],
+  ["xAI JSON with reasoning outside completion", XAI_JSON, [["grok-4.7", 32, 0, 0, 94, 9, 1]]],
+  ["Moonshot SSE with usage in the choice", MOONSHOT_SSE, [["kimi-k3", 50, 0, 0, 0, 7, 1]]],
+  ["OpenRouter JSON", OPENROUTER_JSON, [["moonshotai/kimi-k3-β", 500, 200, 300, 0, 50, 1]]],
+  ["OpenAI Responses SSE", RESPONSES_SSE, [["gpt-6.2-sol", 500, 400, 0, 150, 100, 1]]],
+  ["Gemini SSE", GEMINI_SSE, [["gemini-4-neon", 60, 40, 0, 30, 20, 1]]],
+  ["Gemini JSON array stream", GEMINI_ARRAY, [["gemini-4-neon", 60, 40, 0, 30, 20, 1]]],
+  ["A body past the buffer cap", A_JSON.replace('"ok"', `"${"x".repeat(8 * 1024 * 1024)}"`), []],
+  ["A refusal without a model", '{"error":{"type":"overloaded_error"}}', []],
 ];
-test.each(rows)("%s reads the same whole and split at every byte", (_, body, model, counts) => {
-  const expected = [[model, ...counts, 1]];
+test.each(rows)("%s reads the same whole and split at every byte", (_, body, expected) => {
   expect([readUsage(body, Infinity), readUsage(body, 1)]).toEqual([expected, expected]);
-});
-
-test("a body past the buffer cap or without a model yields no reading", () => {
-  const padded = A_JSON.replace('"ok"', `"${"x".repeat(8 * 1024 * 1024)}"`);
-  const refusal = '{"error":{"type":"overloaded_error"}}';
-  expect([readUsage(padded, Infinity), readUsage(refusal, Infinity)]).toEqual([[], []]);
-});
-
-test("the LLM proxy streams each chunk before upstream closes and meters every model", async () => {
-  const r = await rig();
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  const writer = writable.getWriter();
-  r.upstream.reply = () => new Response(readable, { headers: { "content-type": SSE } });
-  const pending = r.llm(SONNET);
-  void writer.write(encode(A_START));
-  const reader = (await pending).body?.getReader();
-  const first = await reader?.read();
-  expect(new TextDecoder().decode(first?.value)).toBe(A_START);
-  void writer.write(encode(A_END)).then(() => writer.close());
-  while ((await reader?.read())?.done === false);
-  r.upstream.reply = () => anthropicJson(HAIKU);
-  await (await r.llm(HAIKU)).text();
-  await (await r.llm(HAIKU)).text();
-  const haiku = [HAIKU, 40, 10, 0, 0, 18, 2];
-  const metered = usageRows((await r.ledger()).usageByModel);
-  expect(metered).toEqual([[DATED, 12, 2048, 300, 0, 57, 1], haiku]);
 });
 
 const policy: readonly Call[] = [
   ...Object.entries(W1).map(([name, w]): Call => [`/${name}${w[1]}`, ask(SONNET), 200, null]),
   [`${MESSAGES}/count_tokens`, ask(SONNET), 200, null],
-  ["/xai/v1/api-key", GET, 200, null],
   ["/xai/v1/models", GET, 200, null],
   [`${GEMINI}:generateContent`, say({}), 200, null],
   [`${GEMINI}:countTokens`, ask(`models/${SONNET}`), 200, null],
   [MESSAGES, ask(SONNET), 200, forged(`response from ${OPUS}`), OPUS],
   [MESSAGES, ask(`models/${DATED}`), 200, null, DATED],
-  ["/anthropic/api/hello", { method: "HEAD" }, 404, null],
+  [MESSAGES, TWO_MODELS, 200, null, HAIKU, `{"model":"${SONNET}"}`],
   ["/openai/v1/responses", GET, 426, null],
-  ["/anthropic/v1/files", GET, 403, blocked("anthropic GET /v1/files")],
+  ["/anthropic/api/hello", { method: "HEAD" }, 404, null],
+  ["/anthropic/v1/files", GET, 404, null],
+  ["/openai/v1/organization/usage", GET, 404, null],
+  [MESSAGES, GET, 404, null],
+  ["/openrouter/api/tags", GET, 404, null],
   ["/openai/v1/batches", say({}), 403, blocked("openai POST /v1/batches")],
   ["/openai/v1/fine_tuning/jobs", ask(SONNET), 403, blocked("openai POST /v1/fine_tuning/jobs")],
-  ["/openai/v1/organization/usage", GET, 403, blocked("openai GET /v1/organization/usage")],
-  [MESSAGES, GET, 403, blocked("anthropic GET /v1/messages")],
   [`${MESSAGES}/..%2Ffiles`, ask(SONNET), 403, blocked("anthropic POST /v1/messages/..%2Ffiles")],
   [MESSAGES, ask(OPUS), 403, forged(`request for ${OPUS}`)],
   ["/gemini/v1beta/models/gemini-9:generateContent", say({}), 403, forged("request for gemini-9")],
+  ...["models", "route", "provider", "preset", "fallbacks"].map((field): Call => {
+    return ["/openrouter/v1/chat/completions", plus(field), 403, forged(`request sets ${field}`)];
+  }),
+  ["/openai/v1/responses", plus("prompt"), 403, forged("request sets prompt")],
   [MESSAGES, GZIPPED, 403, forged("request body encoded as gzip")],
   [MESSAGES, { ...ask(SONNET), headers: {} }, 403, forged("request body is not typed as JSON")],
   [`${GEMINI}:generateContent`, say([]), 403, forged("request body is not a JSON object")],
@@ -262,11 +245,11 @@ const policy: readonly Call[] = [
   [MESSAGES, say({ request: { model: SONNET } }), 403, forged("request names no model")],
   [`${GEMINI}:generateContent`, ask(HAIKU), 403, forged(`request names ${SONNET} and ${HAIKU}`)],
 ];
-for (const [row, [route, init, status, taint, answered = HAIKU]] of policy.entries()) {
+for (const [row, [route, init, status, taint, answered = HAIKU, sent]] of policy.entries()) {
   const [, provider = "", rest = ""] = /^\/([^/]+)(.*)$/.exec(route) ?? [];
   const [base = "", , auth = ""] = W1[provider] ?? [];
   const realKey = `${auth === "authorization" ? "Bearer " : ""}real-${provider}`;
-  const want = status === 200 ? [[base + rest, realKey, "manual", init.body ?? ""]] : [];
+  const want = status === 200 ? [[base + rest, realKey, "manual", sent ?? init.body ?? ""]] : [];
   test(`LLM call ${row}, ${init.method} ${route}, answers ${status}`, async () => {
     const r = await rig();
     r.upstream.reply = () => anthropicJson(answered);
@@ -283,15 +266,33 @@ for (const [row, [route, init, status, taint, answered = HAIKU]] of policy.entri
   });
 }
 
-test("llmNetworkMs counts overlapping requests once and an unsealed exit takes the answer file", async () => {
+test("the xAI key record reaches the sandbox with only its flags and ACLs intact", async () => {
   const r = await rig();
+  r.upstream.reply = () => new Response(KEY_RECORD);
+  const got = await r.send(`/llm/${r.token}/xai/v1/api-key?key=${r.token}`, GET);
+  const wire = await Promise.all(r.seen.map((sent) => wireOf(sent, "authorization")));
+  const relayed = [["https://api.x.ai/v1/api-key", "Bearer real-xai", "manual", ""]];
+  const facts = [got.status, await got.text(), wire, (await r.ledger()).taintReasons];
+  expect<unknown>(facts).toEqual([200, KEY_SHOWN, relayed, []]);
+});
+
+test("one trial streams early, meters each model, counts overlap once, and takes the answer file", async () => {
+  const r = await rig();
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = writable.getWriter();
+  r.upstream.reply = () => new Response(readable, { headers: { "content-type": SSE } });
+  void writer.write(encode(A_START));
+  const reader = (await r.llm(SONNET)).body?.getReader();
+  expect(new TextDecoder().decode((await reader?.read())?.value)).toBe(A_START);
+  void writer.write(encode(A_END)).then(() => writer.close());
+  while ((await reader?.read())?.done === false);
   const releases: (() => void)[] = [];
   r.upstream.reply = () =>
-    new Promise((resolve) => releases.push(() => resolve(anthropicJson(SONNET))));
+    new Promise((resolve) => releases.push(() => resolve(anthropicJson(HAIKU))));
   const call = async (atMs: number): Promise<(doneAtMs: number) => Promise<void>> => {
     r.clock.ms = atMs;
     const index = releases.length;
-    const response = r.llm(SONNET);
+    const response = r.llm(HAIKU);
     await until(() => releases.length > index);
     return async (doneAtMs) => {
       r.clock.ms = doneAtMs;
@@ -307,8 +308,10 @@ test("llmNetworkMs counts overlapping requests once and an unsealed exit takes t
   await third(120);
   r.clock.ms = 200;
   const submission = { kind: "answer_file", sql: "SELECT 42" };
-  const timing = { llmNetworkMs: 80, ttfqMs: 200, ttfsMs: null };
-  expect(await r.ledger("SELECT 42")).toMatchObject({ ...timing, submission });
+  const ledger = await r.ledger("SELECT 42");
+  const haiku = [HAIKU, 60, 15, 0, 0, 27, 3];
+  expect(usageRows(ledger.usageByModel)).toEqual([[DATED, 12, 2048, 300, 0, 57, 1], haiku]);
+  expect(ledger).toMatchObject({ llmNetworkMs: 80, ttfqMs: 200, ttfsMs: null, submission });
 });
 
 test("concurrent submits seal exactly once and the sealed ledger never changes", async () => {
@@ -379,26 +382,21 @@ test("concurrent queries cannot overspend the budget", async () => {
   expect([tally(replies, 200), tally(replies, 429)]).toEqual([2, 2]);
 });
 
-test("schema-only mode blocks query and allows explain", async () => {
-  const r = await rig(25, "schema-only");
-  expect(await r.sql("query", "SELECT 1")).toMatchObject(denied(403, "mode_forbidden"));
-  const plan = { planSummary: "Seq Scan on author", execMs: 1 };
-  expect(await r.sql("explain", "SELECT 1")).toEqual({ status: 200, body: ok(plan) });
-  expect(r.db.executed).toEqual([]);
-});
-
-const refusals: readonly (readonly [string, number, string, object])[] = [
-  ["query", 400, "bad_request", { q: "SELECT 1" }],
-  ["drop", 400, "bad_request", { sql: "SELECT 1" }],
-  ["query", 400, "bad_request", { sql: `SELECT ${"1".repeat(64 * 1024)}` }],
-  ["query", 400, "sql_rejected", { sql: "DROP TABLE author" }],
-  ["submit", 400, "sql_rejected", { sql: "DROP TABLE author" }],
-  ["query", 504, "timeout", { sql: "SELECT slow" }],
+const PLAN = { status: 200, body: ok({ planSummary: "Seq Scan on author", execMs: 1 }) };
+const gateCalls: readonly (readonly [T.AccessMode, string, object, unknown[]])[] = [
+  ["live-db", "query", { q: "SELECT 1" }, [denied(400, "bad_request"), []]],
+  ["live-db", "drop", { sql: "SELECT 1" }, [denied(400, "bad_request"), []]],
+  ["live-db", "query", { sql: "x".repeat(64 * 1024 + 1) }, [denied(400, "bad_request"), []]],
+  ["live-db", "query", { sql: "DROP TABLE author" }, [denied(400, "sql_rejected"), []]],
+  ["live-db", "submit", { sql: "DROP TABLE author" }, [denied(400, "sql_rejected"), []]],
+  ["live-db", "query", { sql: "SELECT slow" }, [denied(504, "timeout"), ["SELECT slow"]]],
+  ["schema-only", "query", { sql: "SELECT 1" }, [denied(403, "mode_forbidden"), []]],
+  ["schema-only", "explain", { sql: "SELECT 1" }, [PLAN, []]],
 ];
-test.each(refusals)("%s refusal %# answers %d %s, no seal", async (at, status, code, body) => {
-  const r = await rig();
-  const refused = await r.send(`/db/${r.token}/${at}`, say(body)).then(reply);
-  expect([refused, r.sealed.count]).toMatchObject([denied(status, code), 0]);
+test.each(gateCalls)("%s %s call %# answers as listed", async (mode, at, body, [answer, ran]) => {
+  const r = await rig(25, mode);
+  const got = await r.send(`/db/${r.token}/${at}`, say(body)).then(reply);
+  expect<unknown>([got, r.sealed.count, r.db.executed]).toEqual([answer, 0, ran]);
 });
 
 afterAll(() => rm(CACHE_DIR, { recursive: true, force: true }));
