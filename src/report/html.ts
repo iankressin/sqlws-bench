@@ -6,6 +6,7 @@ const CHART_HEIGHT_PX = 320;
 const CHART_MARGIN_PX = 56;
 const POINT_RADIUS_PX = 5;
 const LABEL_OFFSET_PX = 8;
+const X_AXIS_HEADROOM_RATIO = 1.25;
 const PERCENT_PER_RATE = 100;
 const SECONDS_PER_MS = 0.001;
 
@@ -33,6 +34,7 @@ th button { font: inherit; font-weight: 600; color: inherit; background: none; b
 th button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input[type="search"] { font: inherit; padding: 4px 8px; margin-bottom: 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); }
 .charts { display: flex; flex-wrap: wrap; gap: 2rem; }
+figure { margin: 0; }
 svg text { fill: var(--fg); font-size: 11px; }
 .axis { stroke: var(--muted); }
 .frontier-line { fill: none; stroke: var(--frontier); stroke-width: 1.5; }
@@ -124,7 +126,7 @@ function scatterSvg(chart: Chart): string {
   if (chart.points.length === 0) return `<figure>${caption}<p>No entries.</p></figure>`;
   const frontier = paretoFrontier(chart.points);
   const maxX = Math.max(...chart.points.map((point) => point.x));
-  const spanX = maxX > 0 ? maxX : 1;
+  const spanX = maxX > 0 ? maxX * X_AXIS_HEADROOM_RATIO : 1;
   const left = CHART_MARGIN_PX;
   const right = CHART_WIDTH_PX - CHART_MARGIN_PX;
   const top = CHART_MARGIN_PX;
@@ -132,13 +134,16 @@ function scatterSvg(chart: Chart): string {
   const px = (x: number): number => left + (x / spanX) * (right - left);
   const py = (y: number): number => bottom - (y / PERCENT_PER_RATE) * (bottom - top);
   const at = (value: number): string => value.toFixed(1);
-  const marks = chart.points.map((point) => {
+  // Labels alternate above and below in x order so neighbouring points do not print over each other.
+  const byX = [...chart.points].sort((a, b) => a.x - b.x);
+  const marks = byX.map((point, i) => {
+    const labelY = py(point.y) + (i % 2 === 0 ? -LABEL_OFFSET_PX : 2 * LABEL_OFFSET_PX);
     const kind = frontier.includes(point) ? "frontier" : "dominated";
     const tip = `${point.label}: ${point.x.toFixed(chart.xDigits)}, ${point.y.toFixed(1)}%`;
     return [
       `<g class="${kind}">`,
       `<circle cx="${at(px(point.x))}" cy="${at(py(point.y))}" r="${POINT_RADIUS_PX}"><title>${escapeHtml(tip)}</title></circle>`,
-      `<text x="${at(px(point.x) + LABEL_OFFSET_PX)}" y="${at(py(point.y) - LABEL_OFFSET_PX)}">${escapeHtml(point.label)}</text>`,
+      `<text x="${at(px(point.x) + LABEL_OFFSET_PX)}" y="${at(labelY)}">${escapeHtml(point.label)}</text>`,
       "</g>",
     ].join("");
   });
@@ -154,7 +159,7 @@ function scatterSvg(chart: Chart): string {
     `<line class="axis" x1="${left}" y1="${bottom}" x2="${right}" y2="${bottom}"/>`,
     `<line class="axis" x1="${left}" y1="${top}" x2="${left}" y2="${bottom}"/>`,
     `<text x="${left}" y="${bottom + 16}">0</text>`,
-    `<text x="${right}" y="${bottom + 16}" text-anchor="end">${maxX.toFixed(chart.xDigits)}</text>`,
+    `<text x="${right}" y="${bottom + 16}" text-anchor="end">${spanX.toFixed(chart.xDigits)}</text>`,
     `<text x="${(left + right) / 2}" y="${CHART_HEIGHT_PX - 12}" text-anchor="middle">${escapeHtml(chart.xTitle)}</text>`,
     `<text x="${left - 6}" y="${top + 4}" text-anchor="end">100%</text>`,
     `<text x="${left - 6}" y="${bottom}" text-anchor="end">0%</text>`,
