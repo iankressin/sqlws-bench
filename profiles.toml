@@ -1,0 +1,33 @@
+# Augmentation profiles for sqlbench. See benchmark-scope.md Section 7.
+# `sqlbench run --augmentation <name>` selects one. Leaderboard rows are <agent>@<profile>.
+#
+# The raw profile is the baseline: no skills, plugins, MCP servers, instructions, or extra
+# binaries. The config parser rejects any key in it other than description.
+#
+# Relative paths resolve against this file's directory. A leading ~/ expands to the home
+# directory. ${GATEWAY_PORT} and ${TRIAL_TOKEN} in MCP URLs are filled in per trial.
+
+[profiles.raw]
+description = "Baseline with no skills, plugins, MCP servers, instructions, or extra binaries."
+
+# Template for an augmented profile. Remove the leading "# " from every line below to enable it.
+#
+# [profiles.sqlws-verified]
+# description = "sqlws binary, sqlws-schema skill, and a PostgreSQL query-tuning skill."
+# skills = ["../skills/pg-query-tuning", "~/.pi/agent/skills/sqlws-schema"]
+# instructions_file = "./augmentations/sql-guidelines.md"
+# extra_binaries = ["~/.cargo/bin/sqlws"]
+#
+# [profiles.sqlws-verified.mcp_servers.pg_explain]
+# transport = "http"
+# url = "http://host.docker.internal:${GATEWAY_PORT}/mcp/${TRIAL_TOKEN}/pg_explain"
+#
+# [profiles.sqlws-verified.mcp_servers.local_lint]
+# transport = "stdio"
+# command = "sql-lint-mcp"
+# args = ["--stdio"]
+# env = { SQL_LINT_DIALECT = "postgres" }
+#
+# [profiles.sqlws-verified.plugins]
+# pi = ["./augmentations/pi-ext/sql-checker.ts"]
+# claude-code = ["./augmentations/claude-plugins/sql-checker"]

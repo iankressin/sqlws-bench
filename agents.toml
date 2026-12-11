@@ -1,0 +1,140 @@
+# Agent presets for sqlbench. See benchmark-scope.md Section 8.
+#
+# kind = "cli"        one of the 7 built-in CLI harnesses, named by `harness`
+# kind = "api-agent"  the built-in TypeScript tool loop. max_turns = 1 is the oneshot variant
+# kind = "cmd"        any other CLI, described by the template at the end of this file
+#
+# allowed_models lists every model the gateway lets a preset call, and defaults to [model].
+# A CLI that calls an auxiliary model (titles, compaction, routing) needs that model listed,
+# or the gateway answers 403 and taints the trial. Every listed model needs a pricing.toml row.
+
+trial_timeout_ms = 900_000
+query_budget = 25
+
+[agents.claude-code]
+kind = "cli"
+harness = "claude-code"
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+allowed_models = ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-haiku-4-5"]
+
+[agents.codex]
+kind = "cli"
+harness = "codex"
+provider = "openai"
+model = "gpt-6.2-sol"
+
+[agents.gemini-cli]
+kind = "cli"
+harness = "gemini-cli"
+provider = "gemini"
+model = "gemini-4-neon"
+allowed_models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+
+[agents.grok-cli]
+kind = "cli"
+harness = "grok-cli"
+provider = "xai"
+model = "grok-4.7"
+
+[agents.pi]
+kind = "cli"
+harness = "pi"
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+
+[agents.agy]
+kind = "cli"
+harness = "agy"
+provider = "gemini"
+model = "gemini-4-neon"
+allowed_models = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+
+[agents.hermes]
+kind = "cli"
+harness = "hermes"
+provider = "moonshot"
+model = "kimi-k3"
+
+[agents.claude]
+kind = "api-agent"
+provider = "anthropic"
+api_style = "anthropic-messages"
+model = "claude-sonnet-5-5"
+max_turns = 30
+
+[agents.gpt]
+kind = "api-agent"
+provider = "openai"
+api_style = "openai-responses"
+model = "gpt-6.2-sol"
+max_turns = 30
+
+[agents.gemini]
+kind = "api-agent"
+provider = "gemini"
+api_style = "gemini"
+model = "gemini-4-neon"
+max_turns = 30
+
+[agents.grok]
+kind = "api-agent"
+provider = "xai"
+api_style = "openai-chat"
+model = "grok-4.7"
+max_turns = 30
+
+[agents.kimi-k3]
+kind = "api-agent"
+provider = "moonshot"
+api_style = "openai-chat"
+model = "kimi-k3"
+max_turns = 30
+
+[agents.claude-oneshot]
+kind = "api-agent"
+provider = "anthropic"
+api_style = "anthropic-messages"
+model = "claude-sonnet-5-5"
+max_turns = 1
+
+[agents.gpt-oneshot]
+kind = "api-agent"
+provider = "openai"
+api_style = "openai-responses"
+model = "gpt-6.2-sol"
+max_turns = 1
+
+[agents.gemini-oneshot]
+kind = "api-agent"
+provider = "gemini"
+api_style = "gemini"
+model = "gemini-4-neon"
+max_turns = 1
+
+[agents.grok-oneshot]
+kind = "api-agent"
+provider = "xai"
+api_style = "openai-chat"
+model = "grok-4.7"
+max_turns = 1
+
+[agents.kimi-k3-oneshot]
+kind = "api-agent"
+provider = "moonshot"
+api_style = "openai-chat"
+model = "kimi-k3"
+max_turns = 1
+
+# Template for a custom CLI. Remove the leading "# " from every line below to enable it.
+# The harness id becomes cmd:<table name>, here cmd:my-cli.
+#
+# [agents.my-cli]
+# kind = "cmd"
+# provider = "openrouter"
+# model = "moonshotai/kimi-k3"
+# binary = "my-cli"
+# args_template = ["--prompt", "{prompt}", "--model", "{model}"]
+# raw_env = { MY_CLI_HOME = "/tmp/clean/.my-cli" }
+# skill_dir = ".my-cli/skills"
+# mcp_config_template = ".my-cli/mcp.json"

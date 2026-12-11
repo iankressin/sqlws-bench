@@ -1,0 +1,66 @@
+# PostgreSQL 17 for sqlbench. See benchmark-plan.md Section 3 and benchmark-scope.md Section 5.
+#
+# The port binds to loopback on 54317 so it cannot collide with a local PostgreSQL on 5432 and
+# is unreachable from other hosts. Sandboxes never see this port. They reach the database only
+# through the host gateway.
+#
+# With the default passwords, point sqlbench at it with:
+#   BENCH_PG_ADMIN_URL=postgres://bench_admin:bench_admin_local@127.0.0.1:54317/postgres
+#   BENCH_PG_READONLY_URL=postgres://bench_ro:bench_ro_local@127.0.0.1:54317/postgres
+#
+# The settings under `command` keep query plans and timings repeatable:
+# - max_parallel_workers_per_gather=0 makes every plan single-worker, so buffer counts and
+#   execution times do not depend on how many workers were free.
+# - jit=off removes JIT compile time, which varies between runs, from execution time.
+# - autovacuum=off stops background ANALYZE and VACUUM from changing statistics or doing I/O
+#   during grading. Loaders must run VACUUM (ANALYZE, FREEZE) themselves after each load.
+
+name: sqlbench
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: sqlbench-postgres
+    ports:
+      - "127.0.0.1:54317:5432"
+    shm_size: 1gb
+    environment:
+      POSTGRES_USER: bench_admin
+      POSTGRES_PASSWORD: ${BENCH_PG_ADMIN_PASSWORD:-bench_admin_local}
+      POSTGRES_DB: postgres
+      POSTGRES_INITDB_ARGS: >-
+        --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8
+      BENCH_PG_RO_PASSWORD: ${BENCH_PG_RO_PASSWORD:-bench_ro_local}
+      TZ: UTC
+      PGTZ: UTC
+    command:
+      - postgres
+      - -c
+      - shared_buffers=1GB
+      - -c
+      - work_mem=64MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - max_parallel_workers_per_gather=0
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
+      - -c
+      - autovacuum=off
+      - -c
+      - timezone=UTC
+      - -c
+      - log_timezone=UTC
+    volumes:
+      - sqlbench-pgdata:/var/lib/postgresql/data
+      - ./infra/postgres-init.sql:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --username=bench_admin --dbname=postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  sqlbench-pgdata:
