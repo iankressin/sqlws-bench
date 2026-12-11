@@ -13,10 +13,18 @@ ALTER ROLE bench_ro SET default_transaction_read_only = on;
 ALTER ROLE bench_ro SET statement_timeout = '30s';
 ALTER ROLE bench_ro SET idle_in_transaction_session_timeout = '60s';
 
+-- Every trial logs in as bench_ro, so these functions would show one agent another trial's SQL.
+-- Synthetic evaluation runs as bench_ro in postgres; benchmark databases copy template1 below.
+\connect postgres
+SELECT format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', oid::regprocedure) FROM pg_proc
+  WHERE proname ~ '^pg_stat_get_(activity$|backend_)' \gexec
+
 -- Every benchmark database is created from template1 by bench_admin, so it inherits the
--- default privileges and the schema lockdown set here.
+-- default privileges, the function revokes, and the schema lockdown set here.
 \connect template1
 
+SELECT format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', oid::regprocedure) FROM pg_proc
+  WHERE proname ~ '^pg_stat_get_(activity$|backend_)' \gexec
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES FOR ROLE bench_admin GRANT USAGE ON SCHEMAS TO bench_ro;
 ALTER DEFAULT PRIVILEGES FOR ROLE bench_admin GRANT SELECT ON TABLES TO bench_ro;

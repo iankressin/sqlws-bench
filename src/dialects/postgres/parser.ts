@@ -21,21 +21,28 @@ interface AstNode {
 }
 
 // A prefix also covers its variants, such as pg_sleep_for, dblink_exec and query_to_xmlschema.
+// ts_stat and ts_rewrite run a query given as text, which this validator never sees.
 const FORBIDDEN_FUNCTION_PREFIXES = [
   "pg_sleep",
   "pg_read_",
   "pg_ls_",
   "pg_stat_file",
+  "pg_file_",
   "dblink",
   "lo_",
   "query_to_xml",
   "table_to_xml",
   "cursor_to_xml",
+  "schema_to_xml",
+  "database_to_xml",
+  "ts_stat",
+  "ts_rewrite",
   "set_config",
   "pg_advisory",
   "pg_cancel_backend",
   "pg_terminate_backend",
   "pg_stat_get_activity",
+  "pg_stat_get_backend_",
   "pg_stat_statements",
 ];
 // Every trial logs in as the same role, so these would show one agent another trial's SQL.
@@ -142,7 +149,7 @@ function reject(reason: SqlRejection["reason"], message: string): Result<never, 
   return { ok: false, error: { reason, message } };
 }
 
-export async function parseSelectStatement(sql: string): Promise<Result<SelectStmt, SqlRejection>> {
+async function parseSelectStatement(sql: string): Promise<Result<SelectStmt, SqlRejection>> {
   const parsed = await parse(sql).then(
     (tree): Result<ParseResult, SqlRejection> => ({ ok: true, value: tree }),
     (error: unknown) => reject("syntax", error instanceof Error ? error.message : String(error)),

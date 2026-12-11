@@ -7,8 +7,7 @@ import type {
   SyntheticInstance,
   SyntheticTable,
 } from "../../types.ts";
-import { fetchCapped, inTransaction, quoteIdent, toDbError } from "./driver.ts";
-import { parseAndValidateSelect } from "./parser.ts";
+import { fetchCapped, inTransaction, quoteIdent, toDbError, validateSelect } from "./driver.ts";
 
 type TableResult = Result<CanonicalTable, DbError>;
 
@@ -19,8 +18,14 @@ interface SyntheticTarget {
 
 const SYNTHETIC_CAPS = { maxRows: 10_000, maxBytes: 16 * 1024 * 1024 };
 const SAVEPOINT = "bench_query";
-// DDL text goes over the simple query protocol, so a type name must not hold a statement break.
-const PLAIN_TYPE_RE = /^[A-Za-z0-9_ ,()".[\]]+$/;
+const WORD = "[a-z_][a-z0-9_]*";
+const MODIFIER = String.raw`(?:\(\d+(?:,\d+)?\))?`;
+const SCHEMA = `(?:(?:"[^"]+"|${WORD})\\.)?`;
+// DDL and casts paste the type text, so only format_type spellings such as numeric(10,2),
+// timestamp(3) with time zone, or pg_catalog.int4[] may pass.
+const SQL_TYPE_RE = new RegExp(
+  `^${SCHEMA}${WORD}${MODIFIER}(?:(?: ${WORD})+${MODIFIER})?(?:\\[\\])?$`,
+);
 
 function paramText(value: CanonicalValue): string | null {
   switch (value.kind) {
@@ -103,16 +108,15 @@ export async function evalOnSyntheticInstance(
   timeoutMs: number,
 ): Promise<Result<readonly TableResult[], DbError>> {
   const odd = instance
-    .flatMap(({ table }) => table.columns)
-    .find((c) => !PLAIN_TYPE_RE.test(c.sqlType));
+    .flatMap(({ table }) => table.columns.map((column) => ({ table: table.name, column })))
+    .find(({ column }) => !SQL_TYPE_RE.test(column.sqlType));
   if (odd !== undefined) {
-    return {
-      ok: false,
-      error: { kind: "rejected", message: `Unsupported column type ${odd.sqlType}.` },
-    };
+    const type = JSON.stringify(odd.column.sqlType);
+    const message = `Column ${odd.table}.${odd.column.name} has unsupported type ${type}.`;
+    return { ok: false, error: { kind: "rejected", message } };
   }
   const checked = await Promise.all(
-    sqls.map(async (sql) => ({ sql, verdict: await parseAndValidateSelect(sql) })),
+    sqls.map(async (sql) => ({ sql, verdict: await validateSelect(sql) })),
   );
   const schema = quoteIdent(`bench_synth_${crypto.randomUUID().replaceAll("-", "")}`);
   const role = quoteIdent(target.readOnlyRole);
@@ -125,11 +129,7 @@ export async function evalOnSyntheticInstance(
     await conn.unsafe("SET TRANSACTION READ ONLY");
     const results: TableResult[] = [];
     for (const { sql, verdict } of checked) {
-      results.push(
-        verdict.ok
-          ? await runIsolated(conn, sql)
-          : { ok: false, error: { kind: "rejected", message: verdict.error.message } },
-      );
+      results.push(verdict.ok ? await runIsolated(conn, sql) : verdict);
     }
     return results;
   });

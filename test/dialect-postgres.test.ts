@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SQL } from "bun";
+import { FETCH_BATCH_ROWS, fetchCapped } from "../src/dialects/postgres/driver.ts";
 import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import type * as T from "../src/types.ts";
@@ -18,7 +19,13 @@ const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
 const BUILD_TIMEOUT_MS = 60_000;
 const QUERY_TIMEOUT_MS = 10_000;
-const SHORT_STATEMENT_TIMEOUT_MS = 200;
+const SHORT_TIMEOUT_MS = 200;
+const ENDLESS_SQL = "SELECT count(*) FROM generate_series(1, 1e5) a, generate_series(1, 1e5) b";
+const TENS_OF_MS_SQL = "SELECT count(*) FROM generate_series(1, 1000) a, generate_series(1, 300) b";
+const INTROSPECTION_SQL = `SELECT oid::regprocedure::text FROM pg_proc
+  WHERE proname ~ '^pg_stat_get_(activity$|backend_)'
+    AND has_function_privilege('bench_ro', oid, 'EXECUTE')`;
+const LEFTOVERS_SQL = "SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE 'bench_synth%'";
 const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
 const BOOK_ROWS = 20_000;
 const DOCKER_RUN = [
@@ -26,8 +33,7 @@ const DOCKER_RUN = [
   ...`-e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${ADMIN_PASSWORD}`.split(" "),
   ...`-e BENCH_PG_RO_PASSWORD=${RO_PASSWORD} -e`.split(" "),
   "POSTGRES_INITDB_ARGS=--locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8",
-  "-v",
-  `${INIT_SCRIPT}:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro`,
+  `--volume=${INIT_SCRIPT}:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro`,
   ..."postgres:17 -c shared_buffers=32MB -c max_connections=20 -c autovacuum=off".split(" "),
   ..."-c track_activities=off".split(" "),
 ];
@@ -51,43 +57,11 @@ async function sh(argv: readonly string[]): Promise<string> {
   return stdout.trim();
 }
 
-async function rejection(sql: string): Promise<string> {
-  const result = await parseAndValidateSelect(sql);
-  return result.ok ? "accepted" : result.error.reason;
-}
-
 async function accepted(sql: string): Promise<T.SqlAstInfo> {
   const result = await parseAndValidateSelect(sql);
   if (!result.ok) throw new Error(`${sql} was rejected: ${result.error.message}`);
   return result.value;
 }
-
-test.each([
-  ["SELECT 1; DROP TABLE x", "not_single_select"],
-  ["DROP TABLE x", "not_single_select"],
-  ["", "syntax"],
-  ["SELEC 1", "syntax"],
-  ["SELECT * INTO t FROM a", "writes_or_locks"],
-  ["SELECT 1 INTO t UNION SELECT 2", "writes_or_locks"],
-  ["SELECT * FROM (SELECT * FROM a FOR SHARE) s", "writes_or_locks"],
-  ["SELECT * FROM a FOR UPDATE", "writes_or_locks"],
-  ["WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", "writes_or_locks"],
-  ["SELECT pg_sleep(5)", "forbidden_function"],
-  ["SELECT pg_catalog.PG_SLEEP_FOR('1s')", "forbidden_function"],
-  ["SELECT JSON_VALUE(pg_read_file('/etc/passwd')::jsonb, '$')", "forbidden_function"],
-  ["SELECT pg_ls_dir('.')", "forbidden_function"],
-  ["SELECT dblink_exec('db', 'x')", "forbidden_function"],
-  ["SELECT lo_import('/x')", "forbidden_function"],
-  ["SELECT lo_export(1, '/x')", "forbidden_function"],
-  ["SELECT query_to_xml('select 1', true, true, '')", "forbidden_function"],
-  ["SELECT set_config('role', 'none', true)", "forbidden_function"],
-  ["SELECT query FROM pg_stat_activity", "forbidden_function"],
-  ["SELECT * FROM pg_catalog.pg_stat_statements", "forbidden_function"],
-  ["SELECT * FROM pg_stat_get_activity(NULL)", "forbidden_function"],
-  ["WITH c AS (SELECT 1) SELECT * FROM c ORDER BY 1 LIMIT ALL", "accepted"],
-])("parser verdict for %p is %p", async (sql, reason) => {
-  expect(await rejection(sql)).toBe(reason);
-});
 
 test("ORDER BY keys resolve to output positions by number, alias, and expression", async () => {
   const info = await accepted(
@@ -152,20 +126,11 @@ test.each([
 // The first line drops the template1 default privileges, so only buildDatabase grants SELECT.
 const FIXTURE_SQL = `
 ALTER DEFAULT PRIVILEGES FOR ROLE bench_admin REVOKE SELECT ON TABLES FROM bench_ro;
-CREATE TABLE author (
-  aid integer PRIMARY KEY,
-  name text NOT NULL,
-  genre text,
-  joined timestamptz
-);
+CREATE TABLE author (aid integer PRIMARY KEY, name text NOT NULL, genre text, joined timestamptz);
 COMMENT ON TABLE author IS 'One row per author.';
 COMMENT ON COLUMN author.genre IS 'Primary genre.';
-CREATE TABLE book (
-  bid bigint PRIMARY KEY,
-  aid integer NOT NULL REFERENCES author (aid),
-  title text NOT NULL,
-  price numeric(10, 2)
-);
+CREATE TABLE book (bid bigint PRIMARY KEY, aid integer NOT NULL REFERENCES author (aid),
+  title text NOT NULL, price numeric(10, 2));
 COPY author (aid, name, genre, joined) FROM stdin;
 1\tAnn\tpoetry\t2020-01-02 03:04:05.123456+00
 2\tBo\t\\N\t\\N
@@ -199,13 +164,9 @@ describe("postgres:17 integration", () => {
     roDbUrl = `postgres://bench_ro:${RO_PASSWORD}@${hostPort}/${DB}`;
     const deadline = Bun.nanoseconds() + CONTAINER_READY_TIMEOUT_MS * 1_000_000;
     for (;;) {
-      const probe = new SQL({ url: readOnlyUrl, max: 1 });
-      const ready = await probe.unsafe("SELECT 1").then(
-        () => true,
-        () => false,
-      );
-      await probe.close();
-      if (ready) break;
+      await using probe = new SQL({ url: readOnlyUrl, max: 1 });
+      const reply = await probe.unsafe<unknown[]>("SELECT 1").catch(() => null);
+      if (reply !== null) break;
       if (Bun.nanoseconds() > deadline) throw new Error(`${CONTAINER} never accepted bench_ro`);
       await Bun.sleep(READY_POLL_INTERVAL_MS);
     }
@@ -226,8 +187,52 @@ describe("postgres:17 integration", () => {
     if (fixtureDir !== "") await rm(fixtureDir, { recursive: true, force: true });
   });
 
-  test("buildDatabase gives bench_ro SELECT but no writes and no temp tables", async () => {
-    const ro = new SQL({ url: roDbUrl, max: 1 });
+  test.each([
+    ["SELECT 1; COMMIT; DELETE FROM book", "not_single_select"],
+    ["DROP TABLE x", "not_single_select"],
+    ["", "syntax"],
+    ["SELEC 1", "syntax"],
+    ["SELECT * INTO t FROM a", "writes_or_locks"],
+    ["SELECT 1 INTO t UNION SELECT 2", "writes_or_locks"],
+    ["SELECT * FROM (SELECT * FROM a FOR SHARE) s", "writes_or_locks"],
+    ["SELECT * FROM a FOR UPDATE", "writes_or_locks"],
+    ["WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", "writes_or_locks"],
+    ["SELECT pg_catalog.PG_SLEEP_FOR('1s')", "forbidden_function"],
+    ["SELECT JSON_VALUE(pg_read_file('/etc/passwd')::jsonb, '$')", "forbidden_function"],
+    ["SELECT pg_ls_dir('.')", "forbidden_function"],
+    ["SELECT dblink_exec('db', 'x')", "forbidden_function"],
+    ["SELECT lo_import('/x')", "forbidden_function"],
+    ["SELECT query_to_xml('select 1', true, true, '')", "forbidden_function"],
+    ["SELECT set_config('role', 'none', true)", "forbidden_function"],
+    ["SELECT query FROM pg_stat_activity", "forbidden_function"],
+    ["SELECT * FROM pg_catalog.pg_stat_statements", "forbidden_function"],
+    ["SELECT * FROM pg_stat_get_activity(NULL)", "forbidden_function"],
+    ["SELECT pg_stat_get_backend_activity(1)", "forbidden_function"],
+    ["SELECT schema_to_xml_and_xmlschema('public', true, true, '')", "forbidden_function"],
+    ["SELECT database_to_xmlschema(true, true, '')", "forbidden_function"],
+    ["SELECT * FROM ts_stat('SELECT 1')", "forbidden_function"],
+    ["SELECT ts_rewrite('a'::tsquery, 'SELECT 1')", "forbidden_function"],
+    ["SELECT pg_file_write('x', 'y', false)", "forbidden_function"],
+    ["WITH c AS (SELECT 1) SELECT * FROM c ORDER BY 1 LIMIT ALL", "accepted"],
+  ])("%p gets verdict %p from the parser and every execution path", async (sql, reason) => {
+    const verdict = await parseAndValidateSelect(sql);
+    expect(verdict.ok ? "accepted" : verdict.error.reason).toBe(reason);
+    const db = live();
+    const profile = { warmupRuns: 0, measuredRuns: 1, timeoutMs: QUERY_TIMEOUT_MS };
+    const outcomes = await Promise.all([
+      db.executeReadOnly(DB, sql, ROOMY_CAPS),
+      db.explainOnly(DB, sql, QUERY_TIMEOUT_MS),
+      db.profileEfficiency(DB, sql, profile),
+      db.evalOnSyntheticInstance([], [sql], QUERY_TIMEOUT_MS).then((r) => (r.ok ? r.value[0] : r)),
+    ]);
+    const got = outcomes.map((o) => (o?.ok ? "accepted" : [o?.error.kind, o?.error.message]));
+    const kind = reason === "syntax" ? reason : "rejected";
+    const want = verdict.ok ? "accepted" : [kind, verdict.error.message];
+    expect(got).toEqual([want, want, want, want]);
+  });
+
+  test("bench_ro reads tables but cannot write, create, or see other sessions", async () => {
+    await using ro = new SQL({ url: roDbUrl, max: 1 });
     const sqlState = (statement: string): Promise<string | undefined> =>
       ro
         .begin("read write", (tx) => tx.unsafe(statement))
@@ -239,7 +244,8 @@ describe("postgres:17 integration", () => {
     expect(await sqlState("INSERT INTO author (aid, name) VALUES (999, 'x')")).toBe("42501");
     expect(await sqlState("CREATE TEMP TABLE scratch (a int)")).toBe("42501");
     expect(await sqlState("CREATE TABLE public.scratch (a int)")).toBe("42501");
-    await ro.close();
+    expect(await sqlState("SELECT count(*) FROM pg_stat_activity")).toBe("42501");
+    expect(await ro.unsafe(INTROSPECTION_SQL).values()).toEqual([]);
   });
 
   test("wire values keep duplicate names, exact numbers, NULL, and UTC microseconds", async () => {
@@ -277,33 +283,18 @@ describe("postgres:17 integration", () => {
     expect(truncated).toBe(false);
   });
 
-  test("write attempts fail even when SQL validation is skipped", async () => {
-    for (const sql of [
-      "SELECT * INTO stolen FROM author",
-      "WITH gone AS (DELETE FROM book RETURNING *) SELECT count(*) FROM gone",
-      "SELECT * FROM author FOR UPDATE",
-    ]) {
-      expect(await live().executeReadOnly(DB, sql, ROOMY_CAPS)).toMatchObject({ ok: false });
-    }
-    const escape = "SELECT 1; COMMIT; DELETE FROM book";
-    // Without the single-statement guard, COMMIT would end the read-only transaction mid-string.
-    expect(await live().executeReadOnly(DB, escape, ROOMY_CAPS)).toEqual({
-      ok: false,
-      error: {
-        kind: "rejected",
-        message: "Submit exactly one SELECT or WITH ... SELECT statement.",
-      },
-    });
-    const count = await query("SELECT count(*) AS n, to_regclass('stolen') AS stolen FROM book");
-    expect(count.table.rows).toEqual([
-      [{ kind: "int", value: String(BOOK_ROWS) }, { kind: "null" }],
-    ]);
-  });
-
-  test("a statement past its timeout returns a timeout DbError", async () => {
-    const caps = { ...ROOMY_CAPS, timeoutMs: SHORT_STATEMENT_TIMEOUT_MS };
-    const slow = await live().executeReadOnly(DB, "SELECT pg_sleep(3)", caps);
+  test("a statement past its timeout, or a profile past its budget, returns a timeout", async () => {
+    const caps = { ...ROOMY_CAPS, timeoutMs: SHORT_TIMEOUT_MS };
+    const slow = await live().executeReadOnly(DB, ENDLESS_SQL, caps);
     expect(slow).toMatchObject({ ok: false, error: { kind: "timeout" } });
+    // Each run fits the budget alone, but 41 runs do not, so the budget must cover them all.
+    const options = { warmupRuns: 1, measuredRuns: 40, timeoutMs: SHORT_TIMEOUT_MS };
+    const startNs = Bun.nanoseconds();
+    const profile = await live().profileEfficiency(DB, TENS_OF_MS_SQL, options);
+    const wallMs = (Bun.nanoseconds() - startNs) / 1_000_000;
+    expect(profile).toMatchObject({ ok: false, error: { kind: "timeout" } });
+    expect(wallMs).toBeGreaterThanOrEqual(SHORT_TIMEOUT_MS);
+    expect(wallMs).toBeLessThan(2 * SHORT_TIMEOUT_MS);
   });
 
   test("row and byte caps truncate and say so", async () => {
@@ -315,6 +306,15 @@ describe("postgres:17 integration", () => {
     const byteCapped = await query(sql, { ...ROOMY_CAPS, maxBytes: 20 });
     expect([byteCapped.table.rows.length, byteCapped.truncated]).toEqual([14, true]);
     expect(byteCapped.table.rows.at(-1)).toEqual([{ kind: "int", value: "14" }]);
+    await using ro = new SQL({ url: roDbUrl, max: 1 });
+    const wide = await ro.begin("read only", async (tx) => {
+      const wideSql = "SELECT repeat('x', 1000) FROM generate_series(1, 50)";
+      const capped = await fetchCapped(tx, wideSql, { maxRows: 1_000, maxBytes: 500 });
+      const unread = await tx.unsafe<unknown[]>("MOVE FORWARD ALL FROM bench_rows");
+      return [capped.table.rows.length, capped.truncated, unread.count];
+    });
+    // Every row alone passes maxBytes, so the host must stop after one batch, not maxRows + 1.
+    expect(wide).toEqual([0, true, 50 - FETCH_BATCH_ROWS]);
   });
 
   test("EXPLAIN BUFFERS reports the same nonzero page count on every profile", async () => {
@@ -330,11 +330,8 @@ describe("postgres:17 integration", () => {
       diskSpill: false,
       planWarnings: [],
     });
-    const cross = await live().profileEfficiency(
-      DB,
-      "SELECT count(*) FROM author a, author b",
-      options,
-    );
+    const crossSql = "SELECT count(*) FROM author a, author b";
+    const cross = await live().profileEfficiency(DB, crossSql, options);
     expect(cross).toMatchObject({ ok: true, value: { planWarnings: ["cartesian_nested_loop"] } });
     const plan = await live().explainOnly(DB, sql, QUERY_TIMEOUT_MS);
     expect(plan.ok && plan.value.planSummary).toContain("Seq Scan on book");
@@ -370,8 +367,7 @@ describe("postgres:17 integration", () => {
   });
 
   test("synthetic evaluation runs each query read-only and leaves nothing behind", async () => {
-    const catalog = await live().introspectSchema(DB);
-    const author = catalog.tables[0];
+    const [author] = (await live().introspectSchema(DB)).tables;
     if (author === undefined) throw new Error("author table missing");
     const row = (aid: string, genre: T.CanonicalValue): T.CanonicalRow => [
       { kind: "int", value: aid },
@@ -383,16 +379,12 @@ describe("postgres:17 integration", () => {
     const instance: T.SyntheticInstance = [
       { table: author, rows: [row("1", poetry), row("2", poetry), row("3", { kind: "null" })] },
     ];
-    const result = await live().evalOnSyntheticInstance(
-      instance,
-      [
-        "SELECT genre, count(*) AS n, max(joined) FROM author GROUP BY genre ORDER BY genre",
-        "SELECT * FROM book",
-        "SELECT set_config('role', 'none', true)",
-        "SELECT current_user",
-      ],
-      QUERY_TIMEOUT_MS,
-    );
+    const sqls = [
+      "SELECT genre, count(*) AS n, max(joined) FROM author GROUP BY genre ORDER BY genre",
+      "SELECT * FROM book",
+      "SELECT current_user",
+    ];
+    const result = await live().evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
     if (!result.ok) throw new Error(`synthetic setup failed: ${result.error.message}`);
     const ts: T.CanonicalValue = { kind: "timestamp_utc", value: "1577927045123456" };
     expect(result.value[0]).toMatchObject({
@@ -405,18 +397,30 @@ describe("postgres:17 integration", () => {
       },
     });
     expect(result.value[1]).toMatchObject({ ok: false, error: { kind: "catalog" } });
-    expect(result.value[2]).toMatchObject({ ok: false, error: { kind: "rejected" } });
-    expect(result.value[3]).toMatchObject({
-      ok: true,
-      value: { rows: [[{ value: "bench_ro" }]] },
-    });
-    const admin = new SQL({ url: adminUrl, max: 1 });
-    const leftovers = await admin
-      .unsafe<unknown[][]>(
-        "SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE 'bench_synth%'",
-      )
-      .values();
-    await admin.close();
+    expect(result.value[2]).toMatchObject({ ok: true, value: { rows: [[{ value: "bench_ro" }]] } });
+    await using admin = new SQL({ url: adminUrl, max: 1 });
+    const leftovers = await admin.unsafe<unknown[][]>(LEFTOVERS_SQL).values();
     expect([...leftovers]).toEqual([[0]]);
+    // Synthetic queries run as bench_ro in this database, so it needs the same revokes.
+    expect(await admin.unsafe(INTROSPECTION_SQL).values()).toEqual([]);
+  });
+
+  test.each([
+    ["timestamp(3) with time zone", "built"],
+    ["character varying(20)[]", "built"],
+    ['"pg_catalog".int4', "built"],
+    ["int) , x int", "rejected"],
+    ["text; DROP TABLE author", "rejected"],
+    ['"evil"."t"(1)', "rejected"],
+    ["numeric(1)(2)", "rejected"],
+  ])("synthetic evaluation of a %p column is %p", async (sqlType, verdict) => {
+    const [author] = (await live().introspectSchema(DB)).tables;
+    if (author === undefined) throw new Error("author table missing");
+    const columns = author.columns.slice(0, 1).map((aid) => ({ ...aid, sqlType }));
+    const instance = [{ table: { ...author, columns }, rows: [] }];
+    const result = await live().evalOnSyntheticInstance(instance, [], QUERY_TIMEOUT_MS);
+    const message = `Column author.aid has unsupported type ${JSON.stringify(sqlType)}.`;
+    const rejected = { ok: false, error: { kind: "rejected", message } };
+    expect(result).toMatchObject(verdict === "built" ? { ok: true, value: [] } : rejected);
   });
 });

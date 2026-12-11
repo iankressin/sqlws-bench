@@ -11,9 +11,10 @@ import type {
   QueryResult,
   Result,
   SchemaCatalog,
+  SqlAstInfo,
   TableSchema,
 } from "../../types.ts";
-import { field, isList, isRecord, parseSelectStatement } from "./parser.ts";
+import { field, isList, isRecord, parseAndValidateSelect } from "./parser.ts";
 
 type CanonicalKind = CanonicalValue["kind"];
 export type DbResult<T> = Promise<Result<T, DbError>>;
@@ -26,6 +27,8 @@ const NANOS_PER_MS = 1_000_000;
 const MAX_ENUM_VALUES = 20;
 const MIN_ENUM_COVERAGE_FRACTION = 0.999;
 const CURSOR_NAME = "bench_rows";
+// The host reads at most one batch past the byte cap before it stops.
+export const FETCH_BATCH_ROWS = 8;
 const SESSION_SETTINGS = {
   TimeZone: "UTC",
   DateStyle: "ISO, MDY",
@@ -215,27 +218,35 @@ interface QueryRows {
 // all of which .values() would lose.
 export async function fetchCapped(conn: SQL, sql: string, caps: RowCaps): Promise<QueryRows> {
   await conn.unsafe(`DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${sql}`);
-  const fetchCount = Math.max(0, Math.trunc(caps.maxRows)) + 1;
-  const result = await conn
-    .unsafe<unknown[][]>(`FETCH FORWARD ${fetchCount} FROM ${CURSOR_NAME}`)
-    .raw();
-  const columns = (result.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
   const rows: CanonicalRow[] = [];
   let bytes = 0;
-  for (const wireRow of result) {
-    const cells = wireRow.map(wireCell);
-    bytes += cells.reduce((sum, cell) => sum + (cell?.byteLength ?? 0), 0);
-    if (rows.length >= caps.maxRows || bytes > caps.maxBytes) {
-      return { table: { columns, rows }, truncated: true };
+  for (;;) {
+    const batch = await conn
+      .unsafe<unknown[][]>(`FETCH FORWARD ${FETCH_BATCH_ROWS} FROM ${CURSOR_NAME}`)
+      .raw();
+    const columns = (batch.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
+    for (const wireRow of batch) {
+      const cells = wireRow.map(wireCell);
+      bytes += cells.reduce((sum, cell) => sum + (cell?.byteLength ?? 0), 0);
+      if (rows.length >= caps.maxRows || bytes > caps.maxBytes) {
+        return { table: { columns, rows }, truncated: true };
+      }
+      rows.push(
+        cells.map((cell, i): CanonicalValue => {
+          if (cell === null) return { kind: "null" };
+          return FROM_WIRE_TEXT[columns[i]?.kind ?? "text"](utf8.decode(cell));
+        }),
+      );
     }
-    rows.push(
-      cells.map((cell, i): CanonicalValue => {
-        if (cell === null) return { kind: "null" };
-        return FROM_WIRE_TEXT[columns[i]?.kind ?? "text"](utf8.decode(cell));
-      }),
-    );
+    if (batch.length < FETCH_BATCH_ROWS) return { table: { columns, rows }, truncated: false };
   }
-  return { table: { columns, rows }, truncated: false };
+}
+
+export async function validateSelect(sql: string): DbResult<SqlAstInfo> {
+  const verdict = await parseAndValidateSelect(sql);
+  if (verdict.ok) return verdict;
+  const kind = verdict.error.reason === "syntax" ? "syntax" : "rejected";
+  return { ok: false, error: { kind, message: verdict.error.message } };
 }
 
 // Unparameterized text goes over the simple query protocol, which runs every statement in it,
@@ -246,11 +257,8 @@ export async function inReadOnlyQuery<T>(
   timeoutMs: number,
   work: (conn: ReservedSQL) => Promise<T>,
 ): DbResult<T> {
-  const statement = await parseSelectStatement(sql);
-  if (!statement.ok) {
-    const kind = statement.error.reason === "syntax" ? "syntax" : "rejected";
-    return { ok: false, error: { kind, message: statement.error.message } };
-  }
+  const checked = await validateSelect(sql);
+  if (!checked.ok) return checked;
   return inTransaction(pool, "READ ONLY", timeoutMs, work);
 }
 
