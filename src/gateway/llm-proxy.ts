@@ -4,6 +4,7 @@ import type {
   ModelTokenUsage,
   ProviderId,
   ProviderKeys,
+  Result,
   TaintReason,
   TrialLedger,
 } from "../types.ts";
@@ -12,9 +13,12 @@ import { createUsageParser, decodeJson, isRecord, type UsageReading } from "./ss
 
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
-// Gemini names the model in the path, as in /v1beta/models/<model>:generateContent.
-const MODEL_IN_PATH = /\/models\/([^/:]+):/;
 const GEMINI_MODEL_PREFIX = /^models\//;
+const JSON_MEDIA_TYPE = /^application\/json\s*(?:;|$)/i;
+const IDENTITY_ENCODING = "identity";
+const TRAILING_SLASH = /\/$/;
+const NOT_FOUND = 404;
+const UPGRADE_REQUIRED = 426;
 const KEY_QUERY_PARAM = "key";
 const CREDENTIAL_HEADERS = ["authorization", "x-api-key", "x-goog-api-key", "api-key"];
 const HOP_REQUEST_HEADERS = [
@@ -45,6 +49,50 @@ const AUTH_HEADER: Readonly<Record<ProviderId, (key: string) => readonly [string
   openrouter: bearer,
 };
 
+// metered forwards under the model guard and relayed forwards a bodiless read. A status is the
+// gateway's own answer to a harness probe, which it neither forwards nor taints.
+type Handling = "metered" | "relayed" | typeof NOT_FOUND | typeof UPGRADE_REQUIRED;
+
+// path is anchored on the URL path below the provider base. Group 1, when present, is the model.
+interface Route {
+  readonly method: string;
+  readonly path: RegExp;
+  readonly handling: Handling;
+}
+
+const CHAT_WIRE: readonly Route[] = [
+  { method: "POST", path: /^\/v1\/(?:chat\/completions|responses)$/, handling: "metered" },
+];
+
+// Each row is a call a harness makes. No other upstream path ever receives the real key.
+const ROUTES: Readonly<Record<ProviderId, readonly Route[]>> = {
+  anthropic: [
+    { method: "POST", path: /^\/v1\/messages(?:\/count_tokens)?$/, handling: "metered" },
+    // Claude Code checks connectivity with this before its first message and runs without it.
+    { method: "HEAD", path: /^\/api\/hello$/, handling: NOT_FOUND },
+  ],
+  openai: [
+    ...CHAT_WIRE,
+    // Codex opens a WebSocket here first. 426 moves it to POST at once, where any other
+    // refusal costs it seven retries.
+    { method: "GET", path: /^\/v1\/responses$/, handling: UPGRADE_REQUIRED },
+  ],
+  xai: [
+    ...CHAT_WIRE,
+    // Grok will not start until it has read its key record and found its model in the list.
+    { method: "GET", path: /^\/v1\/(?:api-key|models)$/, handling: "relayed" },
+  ],
+  moonshot: CHAT_WIRE,
+  openrouter: CHAT_WIRE,
+  gemini: [
+    {
+      method: "POST",
+      path: /^\/v1beta\/models\/([\w.-]+):(?:generateContent|streamGenerateContent|countTokens)$/,
+      handling: "metered",
+    },
+  ],
+};
+
 interface Interval {
   readonly startNs: bigint;
   endNs: bigint | null;
@@ -60,6 +108,12 @@ interface LlmProxyDeps {
   readonly clock: Clock;
   readonly fetch: FetchFn;
   readonly providerKeys: ProviderKeys;
+  readonly upstreamBases: Readonly<Record<ProviderId, string>>;
+}
+
+interface Matched {
+  readonly handling: Handling;
+  readonly inPath: string | undefined;
 }
 
 export interface LlmCall {
@@ -122,17 +176,83 @@ function isAllowedModel(allowed: readonly string[], model: string): boolean {
   return allowed.includes(model) || allowed.includes(model.replace(SNAPSHOT_SUFFIX, ""));
 }
 
-function namedModels(url: URL, body: ArrayBuffer): readonly string[] {
-  const named: string[] = [];
-  const inPath = MODEL_IN_PATH.exec(url.pathname)?.[1];
-  if (inPath !== undefined) named.push(inPath);
-  const decoded = decodeJson(new TextDecoder().decode(body));
-  const inBody = decoded.ok && isRecord(decoded.value) ? decoded.value["model"] : undefined;
-  if (typeof inBody === "string") named.push(inBody.replace(GEMINI_MODEL_PREFIX, ""));
-  return named;
+// The match runs on the exact path that is forwarded, and no pattern admits a percent escape,
+// an empty segment, or a query, so upstream cannot read a different path than the table did.
+function matchRoute(deps: LlmProxyDeps, call: LlmCall): Matched | undefined {
+  const root = new URL(deps.upstreamBases[call.provider]).pathname.replace(TRAILING_SLASH, "");
+  const { pathname } = call.upstreamUrl;
+  if (!pathname.startsWith(`${root}/`)) return undefined;
+  const below = pathname.slice(root.length);
+  for (const route of ROUTES[call.provider]) {
+    const match = route.method === call.request.method ? route.path.exec(below) : null;
+    if (match !== null) return { handling: route.handling, inPath: match[1] };
+  }
+  return undefined;
 }
 
-function upstreamRequest(call: LlmCall, key: string, body: ArrayBuffer): Request {
+function bodyModel(request: Request, body: ArrayBuffer): Result<string | undefined, string> {
+  const encoding = request.headers.get("content-encoding") ?? IDENTITY_ENCODING;
+  if (encoding.trim().toLowerCase() !== IDENTITY_ENCODING) {
+    return { ok: false, error: `request body encoded as ${encoding}` };
+  }
+  if (!JSON_MEDIA_TYPE.test(request.headers.get("content-type") ?? "")) {
+    return { ok: false, error: "request body is not typed as JSON" };
+  }
+  const decoded = decodeJson(new TextDecoder().decode(body));
+  if (!decoded.ok || !isRecord(decoded.value)) {
+    return { ok: false, error: "request body is not a JSON object" };
+  }
+  const model = decoded.value["model"];
+  if (model === undefined) return { ok: true, value: undefined };
+  if (typeof model !== "string") return { ok: false, error: "request model is not a string" };
+  return { ok: true, value: model.replace(GEMINI_MODEL_PREFIX, "") };
+}
+
+// Returns the taint detail, or null when the call names exactly one model and the trial allows
+// it. An unreadable body taints like a forbidden model, since it hides the model just as well.
+function modelViolation(
+  call: LlmCall,
+  inPath: string | undefined,
+  body: ArrayBuffer,
+): string | null {
+  const inBody = bodyModel(call.request, body);
+  if (!inBody.ok) return inBody.error;
+  const named = new Set([inPath, inBody.value]);
+  named.delete(undefined);
+  const [model] = named;
+  if (model === undefined || named.size > 1) {
+    return `request names ${[...named].join(" and ") || "no model"}`;
+  }
+  return isAllowedModel(call.allowedModels, model) ? null : `request for ${model}`;
+}
+
+function forbid(meter: WireMeter, reason: TaintReason): Result<never, Response> {
+  taint(meter, reason);
+  const message = `Refused and recorded as ${reason.kind}: ${reason.detail}.`;
+  return { ok: false, error: denial("mode_forbidden", message) };
+}
+
+// The seal is checked before the route table and the model guard, so a sealed trial gains no taint.
+async function admit(
+  deps: LlmProxyDeps,
+  call: LlmCall,
+): Promise<Result<ArrayBuffer | null, Response>> {
+  const route = matchRoute(deps, call);
+  const body = route?.handling === "metered" ? await call.request.arrayBuffer() : null;
+  if (call.revoked.aborted) return { ok: false, error: sealedDenial() };
+  if (route === undefined) {
+    const detail = `${call.provider} ${call.request.method} ${call.upstreamUrl.pathname}`;
+    return forbid(call.meter, { kind: "blocked_egress", detail });
+  }
+  if (typeof route.handling === "number") {
+    return { ok: false, error: new Response(null, { status: route.handling }) };
+  }
+  const violation = body === null ? null : modelViolation(call, route.inPath, body);
+  if (violation === null) return { ok: true, value: body };
+  return forbid(call.meter, { kind: "unauthorized_model", detail: violation });
+}
+
+function upstreamRequest(call: LlmCall, key: string, body: ArrayBuffer | null): Request {
   const url = new URL(call.upstreamUrl);
   url.searchParams.delete(KEY_QUERY_PARAM);
   const headers = new Headers(call.request.headers);
@@ -144,7 +264,7 @@ function upstreamRequest(call: LlmCall, key: string, body: ArrayBuffer): Request
   return new Request(url, {
     method: call.request.method,
     headers,
-    body: body.byteLength > 0 ? body : null,
+    body,
     // Following a redirect would hand the real key to whatever host the redirect names.
     redirect: "manual",
     signal: call.revoked,
@@ -195,20 +315,13 @@ export async function proxyLlmRequest(deps: LlmProxyDeps, call: LlmCall): Promis
   if (key === undefined) {
     return denial("bad_request", `The gateway holds no API key for provider ${call.provider}.`);
   }
-  const body = await call.request.arrayBuffer();
-  if (call.revoked.aborted) return sealedDenial();
-  const forbidden = namedModels(call.upstreamUrl, body).find(
-    (model) => !isAllowedModel(call.allowedModels, model),
-  );
-  if (forbidden !== undefined) {
-    taint(call.meter, { kind: "unauthorized_model", detail: `request for ${forbidden}` });
-    return denial("mode_forbidden", `Model ${forbidden} is not in this trial's allowed_models.`);
-  }
+  const admitted = await admit(deps, call);
+  if (!admitted.ok) return admitted.error;
   const interval: Interval = { startNs: deps.clock.nowNs(), endNs: null };
   call.meter.intervals.push(interval);
   let upstream: Response;
   try {
-    upstream = await deps.fetch(upstreamRequest(call, key, body));
+    upstream = await deps.fetch(upstreamRequest(call, key, admitted.value));
   } catch (error) {
     interval.endNs = deps.clock.nowNs();
     if (call.revoked.aborted) return sealedDenial();
