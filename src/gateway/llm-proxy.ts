@@ -92,16 +92,36 @@ const ROUTES: Readonly<Record<ProviderId, readonly Route[]>> = {
   ],
 };
 
-// Top-level body fields that let the provider run a model or a host other than the checked model.
-const FORBIDDEN_FIELDS: Readonly<Record<ProviderId, readonly string[]>> = {
-  anthropic: [],
-  // A stored prompt carries its own model, and OpenAI documents no precedence over model.
-  openai: ["prompt"],
-  xai: [],
-  moonshot: [],
-  // Fallback lists, saved presets, and provider preferences each pick other weights or hosts.
-  openrouter: ["models", "route", "provider", "preset", "fallbacks"],
-  gemini: [],
+type FieldValue = string | boolean | null;
+
+// Top-level body fields that pick another model or host, or change the price tier, speed, region,
+// or delivery of the checked model. Each may be absent or hold a listed value; [] forbids it.
+const FIELD_RULES: Readonly<Record<ProviderId, Readonly<Record<string, readonly FieldValue[]>>>> = {
+  anthropic: {
+    service_tier: ["auto", "standard_only"],
+    speed: ["standard", null],
+    inference_geo: ["global", null],
+  },
+  openai: {
+    // A stored prompt carries its own model, and OpenAI documents no precedence over model.
+    prompt: [],
+    service_tier: ["auto", "default", null],
+    background: [false, null],
+  },
+  xai: { service_tier: ["default"], deferred: [false, null] },
+  moonshot: {},
+  openrouter: {
+    // Fallback lists, saved presets, and provider preferences each pick other weights or hosts.
+    models: [],
+    route: [],
+    provider: [],
+    preset: [],
+    fallbacks: [],
+    service_tier: ["auto", "default", null],
+    background: [false, null],
+  },
+  // Gemini reads a request field under its proto name and under its camelCase JSON name.
+  gemini: { service_tier: ["standard", "unspecified"], serviceTier: ["standard", "unspecified"] },
 };
 
 // The block flags and ACLs tell Grok whether its key may serve. Every other field names the account.
@@ -227,14 +247,18 @@ function jsonBody(request: Request, raw: ArrayBuffer): Result<JsonObject, string
 }
 
 // Returns the taint detail, or null when the call names exactly one model, the trial allows it,
-// and no other field can choose one.
+// and every ruled field is absent or holds an allowed value.
 function modelViolation(
   call: LlmCall,
   inPath: string | undefined,
   body: JsonObject,
 ): string | null {
-  const field = FORBIDDEN_FIELDS[call.provider].find((name) => Object.hasOwn(body, name));
-  if (field !== undefined) return `request sets ${field}`;
+  for (const [field, allowed] of Object.entries(FIELD_RULES[call.provider])) {
+    const value = body[field];
+    if (Object.hasOwn(body, field) && !allowed.some((one) => one === value)) {
+      return `request sets ${field} to ${JSON.stringify(value)}`;
+    }
+  }
   const inBody = body["model"];
   if (inBody !== undefined && typeof inBody !== "string") return "request model is not a string";
   const named = new Set([inPath, inBody?.replace(GEMINI_MODEL_PREFIX, "")]);
