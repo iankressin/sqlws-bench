@@ -1,5 +1,6 @@
 -- Runs once, as bench_admin, when the sqlbench PostgreSQL data directory is first created.
--- It creates bench_ro, the only role the host gateway uses to run agent SQL.
+-- It creates bench_ro, the only role the host gateway uses to run agent SQL. buildDatabase creates
+-- bench_owner, the unprivileged role that runs corpus scripts and owns what they create.
 
 \set ON_ERROR_STOP on
 \getenv ro_password BENCH_PG_RO_PASSWORD
@@ -19,18 +20,13 @@ ALTER ROLE bench_ro SET idle_in_transaction_session_timeout = '60s';
 SELECT format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', oid::regprocedure) FROM pg_proc
   WHERE proname ~ '^pg_stat_get_(activity$|backend_)' \gexec
 
--- Every benchmark database is created from template1 by bench_admin, so it inherits the
--- default privileges, the function revokes, and the schema lockdown set here.
+-- Every benchmark database is a copy of template1, so it inherits the function revokes and the
+-- schema lockdown set here.
 \connect template1
 
 SELECT format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC', oid::regprocedure) FROM pg_proc
   WHERE proname ~ '^pg_stat_get_(activity$|backend_)' \gexec
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-ALTER DEFAULT PRIVILEGES FOR ROLE bench_admin GRANT USAGE ON SCHEMAS TO bench_ro;
-ALTER DEFAULT PRIVILEGES FOR ROLE bench_admin GRANT SELECT ON TABLES TO bench_ro;
 
--- Database privileges are not copied from a template. After each CREATE DATABASE a loader
--- must run, with <db> replaced by the new database name:
---   REVOKE ALL ON DATABASE <db> FROM PUBLIC;
---   GRANT CONNECT ON DATABASE <db> TO bench_ro;
--- Without it, PUBLIC keeps the TEMPORARY privilege and bench_ro could create temp tables.
+-- Database privileges are not copied from a template, so buildDatabase revokes PUBLIC's and grants
+-- bench_ro SELECT, then CONNECT last, once the new database passes its checks.
