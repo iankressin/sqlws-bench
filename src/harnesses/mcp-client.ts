@@ -29,6 +29,17 @@ type RpcSend = (message: RpcMessage, timeoutMs: number) => Promise<Result<unknow
 const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const err = (error: string): Result<never, string> => ({ ok: false, error });
 
+interface PostInit {
+  readonly headers: HeadersInit;
+  readonly body: string;
+  readonly signal: AbortSignal;
+}
+
+// Host-side requests never follow redirects, so a 3xx cannot steer the host to an unmetered URL.
+export function postRequest(url: string, init: PostInit): Request {
+  return new Request(url, { ...init, method: "POST", redirect: "error" });
+}
+
 export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -92,7 +103,7 @@ function httpTransport(url: string, fetchFn: FetchFn): RpcSend {
     if (sessionId !== null) headers.set("mcp-session-id", sessionId);
     const body = JSON.stringify(message);
     const signal = AbortSignal.timeout(timeoutMs);
-    const response = await fetchFn(new Request(url, { method: "POST", headers, body, signal }));
+    const response = await fetchFn(postRequest(url, { headers, body, signal }));
     sessionId = response.headers.get("mcp-session-id") ?? sessionId;
     const text = await response.text();
     if (!response.ok) return err(`HTTP ${response.status}: ${text.slice(0, MAX_ERROR_BODY_CHARS)}`);

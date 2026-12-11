@@ -1,6 +1,6 @@
 import path from "node:path";
 import type * as T from "../types.ts";
-import { connectMcp, decodeJson, isJsonList, isJsonObject } from "./mcp-client.ts";
+import { connectMcp, decodeJson, isJsonList, isJsonObject, postRequest } from "./mcp-client.ts";
 
 const HOST_GATEWAY = "127.0.0.1";
 const HOST_GATEWAY_ORIGIN = `http://${HOST_GATEWAY}`;
@@ -252,7 +252,7 @@ async function postJson(ctx: T.TrialContext, run: RunState, post: JsonPost) {
   const headers = { "content-type": "application/json", ...post.headers };
   const signal = AbortSignal.any([run.deadline, AbortSignal.timeout(post.timeoutMs)]);
   const body = JSON.stringify(post.payload);
-  const response = await run.fetch(new Request(url, { method: "POST", headers, body, signal }));
+  const response = await run.fetch(postRequest(url, { headers, body, signal }));
   const decoded = decodeJson(await response.text());
   return { response, body: decoded.ok ? decoded.value : null };
 }
