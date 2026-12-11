@@ -1,9 +1,9 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
-import { createApiAgent } from "./api-agent.ts";
+import { bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
-import { decodeJson, isJsonList, isJsonObject, type McpPorts } from "./mcp-client.ts";
+import { decodeJson, isJsonList, isJsonObject } from "./mcp-client.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
@@ -41,9 +41,9 @@ export interface TrialSettings {
   readonly signal: AbortSignal;
 }
 
-export function createAgentHarness(sandbox: T.SandboxRunner, mcp: McpPorts): T.AgentHarness {
+export function createAgentHarness(sandbox: T.SandboxRunner, fetch: T.FetchFn): T.AgentHarness {
   const cli = createCliHarness(sandbox);
-  const api = createApiAgent(mcp);
+  const api = createApiAgent(fetch);
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
 }
 
@@ -84,64 +84,117 @@ function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
   ].join(" ");
 }
 
-async function runOne(job: TrialJob, ports: TrialPorts, settings: TrialSettings) {
+// A null sandbox means the api-agent, which runs in-process on the host.
+interface Trial {
+  readonly token: T.TrialToken;
+  readonly sandbox: T.SandboxHandle | null;
+}
+
+interface StagedTrial extends Trial {
+  readonly augmentation: T.MaterializedAugmentation;
+  readonly prompt: string;
+}
+
+// TrialContext requires a sandbox handle, which the in-process api-agent never reads.
+const IN_PROCESS: T.SandboxHandle = { name: "in-process" };
+const ABORTED: T.HarnessExitInfo = { outcome: { kind: "aborted" }, cliReportedUsage: null };
+
+async function stage(
+  job: TrialJob,
+  ports: TrialPorts,
+  settings: TrialSettings,
+  trial: Trial,
+): Promise<StagedTrial> {
   const { task, preset, profile } = job;
+  const { token, sandbox } = trial;
+  const { gatewayPort } = settings;
+  const augmentation = await ports.materialize({ profile, preset, token, gatewayPort });
+  const withDdl = settings.accessMode === "schema-only" || isOneshot(preset);
+  const taskMd = taskMarkdown(task, withDdl ? job.ddl : null);
+  if (sandbox === null) {
+    // Throws now, before registration, for any MCP server the api-agent would run on the host.
+    bridgeMcpServers(augmentation.mcpServers, gatewayPort, token);
+    return { ...trial, augmentation, prompt: taskMd };
+  }
+  const taskFile: T.StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
+  await ports.sandbox.copyIn(sandbox, [taskFile, ...augmentation.files]);
+  return { ...trial, augmentation, prompt: cliPrompt(task, settings) };
+}
+
+// Once registered, the trial is always finalized and recorded so the gateway revokes its token
+// and --resume sees it; a harness or extraction fault is rethrown only afterwards.
+async function runRegistered(
+  job: TrialJob,
+  ports: TrialPorts,
+  settings: TrialSettings,
+  trial: StagedTrial,
+) {
+  const { task, preset, profile } = job;
+  const { token, sandbox, augmentation, prompt } = trial;
   const { gatewayPort, accessMode } = settings;
-  const token = newTrialToken();
-  const name = `sqlbench-${token.slice(-SANDBOX_NAME_SUFFIX_CHARS)}`;
-  const sandbox = await ports.sandbox.create({
-    name,
-    template: settings.sandboxTemplate,
-    gatewayPort,
-  });
-  try {
-    const augmentation = await ports.materialize({ profile, preset, token, gatewayPort });
-    const withDdl = accessMode === "schema-only" || isOneshot(preset);
-    const taskMd = taskMarkdown(task, withDdl ? job.ddl : null);
-    const taskFile: T.StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
-    await ports.sandbox.copyIn(sandbox, [taskFile, ...augmentation.files]);
-    const sealed = new AbortController();
-    const startedAtIso = new Date().toISOString();
-    const { allowedModels } = preset;
-    const { dbId, dialect } = task;
-    const registration = {
-      token,
-      dbId,
-      dialect,
-      accessMode,
-      allowedModels,
-      queryBudget: settings.queryBudget,
-    };
-    ports.gateway.registerTrial(registration, () => sealed.abort());
-    const exit = await ports.harness.runTrial({
+  const sealed = new AbortController();
+  const startedAtIso = new Date().toISOString();
+  const { allowedModels } = preset;
+  const { dbId, dialect } = task;
+  const registration = {
+    token,
+    dbId,
+    dialect,
+    accessMode,
+    allowedModels,
+    queryBudget: settings.queryBudget,
+  };
+  ports.gateway.registerTrial(registration, () => sealed.abort());
+  const [ran] = await Promise.allSettled([
+    ports.harness.runTrial({
       token,
       preset,
-      prompt: preset.harness.kind === "api-agent" ? taskMd : cliPrompt(task, settings),
+      prompt,
       accessMode,
       augmentation,
-      sandbox,
+      sandbox: sandbox ?? IN_PROCESS,
       gatewayPort,
       timeoutMs: settings.trialTimeoutMs,
       signal: AbortSignal.any([settings.signal, sealed.signal]),
-    });
-    const exitedAtNs = ports.clock.nowNs();
-    const answerFileSql = await ports.sandbox.extractFile(sandbox, ANSWER_FILE);
-    const ledger = await ports.gateway.finalizeTrial(token, { exitedAtNs, answerFileSql });
-    const record: T.TrialRecord = {
-      runId: settings.runId,
-      taskId: task.id,
-      agent: preset.name,
-      augmentation: profile.name,
-      statsProvenance: settings.statsProvenance,
-      startedAtIso,
-      exit,
-      ledger,
-      cost: ports.costOf(ledger.usageByModel),
-    };
-    await ports.append(record);
-    return record;
+    }),
+  ]);
+  const exitedAtNs = ports.clock.nowNs();
+  const [answer] = await Promise.allSettled([
+    sandbox === null ? null : ports.sandbox.extractFile(sandbox, ANSWER_FILE),
+  ]);
+  const answerFileSql = answer.status === "fulfilled" ? answer.value : null;
+  const ledger = await ports.gateway.finalizeTrial(token, { exitedAtNs, answerFileSql });
+  const record: T.TrialRecord = {
+    runId: settings.runId,
+    taskId: task.id,
+    agent: preset.name,
+    augmentation: profile.name,
+    statsProvenance: settings.statsProvenance,
+    startedAtIso,
+    exit: ran.status === "fulfilled" ? ran.value : ABORTED,
+    ledger,
+    cost: ports.costOf(ledger.usageByModel),
+  };
+  await ports.append(record);
+  for (const step of [ran, answer]) if (step.status === "rejected") throw step.reason;
+  return record;
+}
+
+async function runOne(job: TrialJob, ports: TrialPorts, settings: TrialSettings) {
+  const token = newTrialToken();
+  const sandbox =
+    job.preset.harness.kind === "api-agent"
+      ? null
+      : await ports.sandbox.create({
+          name: `sqlbench-${token.slice(-SANDBOX_NAME_SUFFIX_CHARS)}`,
+          template: settings.sandboxTemplate,
+          gatewayPort: settings.gatewayPort,
+        });
+  try {
+    const staged = await stage(job, ports, settings, { token, sandbox });
+    return await runRegistered(job, ports, settings, staged);
   } finally {
-    await ports.sandbox.destroy(sandbox);
+    if (sandbox !== null) await ports.sandbox.destroy(sandbox);
   }
 }
 

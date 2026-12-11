@@ -1,24 +1,10 @@
-import type { FetchFn, McpServerSpec, Result } from "../types.ts";
+import type { FetchFn, Result } from "../types.ts";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const CLIENT_INFO = { name: "sqlbench", version: "1" };
 const MAX_ERROR_BODY_CHARS = 200;
 
-type StdioSpec = Extract<McpServerSpec, { readonly transport: "stdio" }>;
 type JsonObject = Readonly<Record<string, unknown>>;
-
-interface StdioChannel {
-  send(line: string): void;
-  readonly lines: AsyncIterable<string>;
-  close(): void;
-}
-
-export type SpawnStdio = (spec: StdioSpec) => StdioChannel;
-
-export interface McpPorts {
-  readonly fetch: FetchFn;
-  readonly spawnStdio: SpawnStdio;
-}
 
 interface McpTool {
   readonly name: string;
@@ -26,10 +12,9 @@ interface McpTool {
   readonly inputSchema: JsonObject;
 }
 
-export interface McpSession {
+interface McpSession {
   readonly tools: readonly McpTool[];
   callTool(name: string, args: JsonObject, timeoutMs: number): Promise<Result<string, string>>;
-  close(): void;
 }
 
 interface RpcMessage {
@@ -39,10 +24,7 @@ interface RpcMessage {
   readonly id?: number;
 }
 
-interface RpcTransport {
-  send(message: RpcMessage, timeoutMs: number): Promise<Result<unknown, string>>;
-  close(): void;
-}
+type RpcSend = (message: RpcMessage, timeoutMs: number) => Promise<Result<unknown, string>>;
 
 const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const err = (error: string): Result<never, string> => ({ ok: false, error });
@@ -99,7 +81,7 @@ function transportFailure(error: unknown, timeoutMs: number): Result<never, stri
   return err(`transport failed: ${error instanceof Error ? error.message : "unknown error"}`);
 }
 
-function httpTransport(url: string, fetchFn: FetchFn): RpcTransport {
+function httpTransport(url: string, fetchFn: FetchFn): RpcSend {
   let sessionId: string | null = null;
   const post = async (message: RpcMessage, timeoutMs: number): Promise<Result<unknown, string>> => {
     const headers = new Headers({
@@ -118,58 +100,8 @@ function httpTransport(url: string, fetchFn: FetchFn): RpcTransport {
     const isSse = response.headers.get("content-type")?.startsWith("text/event-stream") === true;
     return replyFor(isSse ? sseData(text) : [text], message.id);
   };
-  return {
-    send: (message, timeoutMs) =>
-      post(message, timeoutMs).catch((error: unknown) => transportFailure(error, timeoutMs)),
-    close: () => undefined,
-  };
-}
-
-async function pumpLines(
-  lines: AsyncIterable<string>,
-  deliver: (line: string) => void,
-): Promise<string> {
-  try {
-    for await (const line of lines) deliver(line);
-    return "the MCP server closed its output";
-  } catch (error) {
-    return `the MCP server output failed: ${error instanceof Error ? error.message : "unknown"}`;
-  }
-}
-
-function stdioTransport(channel: StdioChannel): RpcTransport {
-  const pending = new Map<number, (reply: Result<unknown, string>) => void>();
-  let ended: string | null = null;
-  // Stdio servers may log non-JSON lines or send notifications, so only id-matched replies count.
-  const deliver = (line: string): void => {
-    const decoded = decodeJson(line);
-    if (!decoded.ok || !isJsonObject(decoded.value)) return;
-    const id = decoded.value["id"];
-    if (typeof id === "number") pending.get(id)?.(rpcReply(decoded.value));
-  };
-  void pumpLines(channel.lines, deliver).then((reason) => {
-    ended = reason;
-    for (const settle of pending.values()) settle(err(reason));
-  });
-  const send = (message: RpcMessage, timeoutMs: number): Promise<Result<unknown, string>> => {
-    const id = message.id;
-    if (ended !== null) return Promise.resolve(err(ended));
-    if (id === undefined) {
-      channel.send(JSON.stringify(message));
-      return Promise.resolve(ok(null));
-    }
-    return new Promise((resolve) => {
-      const settle = (reply: Result<unknown, string>): void => {
-        clearTimeout(timer);
-        pending.delete(id);
-        resolve(reply);
-      };
-      const timer = setTimeout(() => settle(err(`timed out after ${timeoutMs} ms`)), timeoutMs);
-      pending.set(id, settle);
-      channel.send(JSON.stringify(message));
-    });
-  };
-  return { send, close: () => channel.close() };
+  return (message, timeoutMs) =>
+    post(message, timeoutMs).catch((error: unknown) => transportFailure(error, timeoutMs));
 }
 
 function parseTools(result: unknown): Result<readonly McpTool[], string> {
@@ -201,67 +133,29 @@ function toolText(result: unknown): Result<string, string> {
 }
 
 export async function connectMcp(
-  spec: McpServerSpec,
-  ports: McpPorts,
+  url: string,
+  fetchFn: FetchFn,
   timeoutMs: number,
 ): Promise<Result<McpSession, string>> {
-  const transport =
-    spec.transport === "http"
-      ? httpTransport(spec.url, ports.fetch)
-      : stdioTransport(ports.spawnStdio(spec));
+  const send = httpTransport(url, fetchFn);
   let lastId = 0;
   const request = (method: string, params: JsonObject, callTimeoutMs: number) => {
     lastId += 1;
-    return transport.send({ jsonrpc: "2.0", id: lastId, method, params }, callTimeoutMs);
+    return send({ jsonrpc: "2.0", id: lastId, method, params }, callTimeoutMs);
   };
   const init = { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO };
   const handshake = await request("initialize", init, timeoutMs);
   const initialized = handshake.ok
-    ? await transport.send({ jsonrpc: "2.0", method: "notifications/initialized" }, timeoutMs)
+    ? await send({ jsonrpc: "2.0", method: "notifications/initialized" }, timeoutMs)
     : handshake;
   const listed = initialized.ok ? await request("tools/list", {}, timeoutMs) : initialized;
   const tools = listed.ok ? parseTools(listed.value) : listed;
-  if (!tools.ok) {
-    transport.close();
-    return tools;
-  }
+  if (!tools.ok) return tools;
   return ok({
     tools: tools.value,
     callTool: async (name, args, callTimeoutMs) => {
       const reply = await request("tools/call", { name, arguments: args }, callTimeoutMs);
       return reply.ok ? toolText(reply.value) : reply;
     },
-    close: () => transport.close(),
   });
-}
-
-async function* splitLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-  const decoder = new TextDecoder();
-  let pending = "";
-  for await (const chunk of stream) {
-    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
-    pending = lines.pop() ?? "";
-    yield* lines;
-  }
-  if (pending !== "") yield pending;
-}
-
-// baseEnv replaces the host environment, so host provider keys never reach a stdio MCP server.
-export function createStdioSpawner(baseEnv: Readonly<Record<string, string>>): SpawnStdio {
-  return (spec) => {
-    const child = Bun.spawn([spec.command, ...spec.args], {
-      env: { ...baseEnv, ...spec.env },
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    return {
-      send: (line) => {
-        void child.stdin.write(`${line}\n`);
-        void child.stdin.flush();
-      },
-      lines: splitLines(child.stdout),
-      close: () => child.kill(),
-    };
-  };
 }

@@ -268,14 +268,14 @@ const CLI_PRESETS: Readonly<Record<T.CliHarnessId, CliPreset>> = {
 const TEMPLATE_SLOT = /\{([a-z_]+)\}/g;
 
 function renderTemplate(template: readonly string[], call: PresetCall): readonly string[] {
-  const slots: Readonly<Record<string, string>> = {
-    prompt: call.prompt,
-    model: call.model,
-    llm_base_url: call.llmBaseUrl,
-  };
+  const slots: ReadonlyMap<string, string> = new Map([
+    ["prompt", call.prompt],
+    ["model", call.model],
+    ["llm_base_url", call.llmBaseUrl],
+  ]);
   return template.map((arg) =>
     arg.replace(TEMPLATE_SLOT, (_slot, name: string) => {
-      const value = slots[name];
+      const value = slots.get(name);
       if (value === undefined) throw new Error(`agents.toml args_template: unknown {${name}}`);
       return value;
     }),
@@ -323,20 +323,22 @@ const NO_USAGE: T.ModelTokenUsage = {
   requestCount: 0,
 };
 
+// Model names come from agent-controlled stream output, so a plain object would let
+// "__proto__" or "constructor" hit inherited members instead of own keys.
 function sumFrames(frames: Iterable<UsageFrame>): T.UsageByModel {
-  const totals: Record<string, T.ModelTokenUsage> = {};
+  const totals = new Map<string, T.ModelTokenUsage>();
   for (const { model, tokens } of frames) {
-    const prior = totals[model] ?? NO_USAGE;
-    totals[model] = {
+    const prior = totals.get(model) ?? NO_USAGE;
+    totals.set(model, {
       uncachedInputTokens: prior.uncachedInputTokens + tokens.uncachedInputTokens,
       cacheReadTokens: prior.cacheReadTokens + tokens.cacheReadTokens,
       cacheWriteTokens: prior.cacheWriteTokens + tokens.cacheWriteTokens,
       reasoningTokens: prior.reasoningTokens + tokens.reasoningTokens,
       outputTokens: prior.outputTokens + tokens.outputTokens,
       requestCount: prior.requestCount + 1,
-    };
+    });
   }
-  return totals;
+  return Object.fromEntries(totals);
 }
 
 function createUsageReader(read: FrameReader, presetModel: string) {
