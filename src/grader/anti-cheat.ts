@@ -1,7 +1,6 @@
 import type {
   CanonicalTable,
   Correctness,
-  CounterexampleWitness,
   DbError,
   SchemaCatalog,
   SqlAstInfo,
@@ -9,6 +8,7 @@ import type {
   TaskSpec,
 } from "../types.ts";
 import { compareTables, type TableComparison } from "./compare.ts";
+import type { CounterexampleOutcome } from "./counterexample.ts";
 
 type AuditFailure = Exclude<
   Extract<Correctness, { readonly stage: "strict_ex" }>["error"],
@@ -29,15 +29,23 @@ export interface ExecutedSubmission {
   readonly catalog: SchemaCatalog;
 }
 
-// A null witness means the counterexample check found nothing or has not run yet.
+// "executed" is the evidence before the counterexample check has run. It can fail a submission
+// but never verify one.
 export type FunnelEvidence =
   | { readonly reached: "no_submission" | "parse_rejected" }
   | { readonly reached: "exec_failed"; readonly error: DbError }
+  | { readonly reached: "executed"; readonly submission: ExecutedSubmission }
   | {
-      readonly reached: "executed";
+      readonly reached: "counterexample_checked";
       readonly submission: ExecutedSubmission;
-      readonly witness: CounterexampleWitness | null;
+      readonly outcome: CounterexampleOutcome;
     };
+
+// detail is the text for GradeRecord.detail. awaiting_counterexample means the submission passed
+// the audit, so the caller runs findCounterexample and grades again with its outcome.
+export type FunnelVerdict =
+  | { readonly kind: "graded"; readonly correctness: Correctness; readonly detail: string | null }
+  | { readonly kind: "awaiting_counterexample" };
 
 interface Provenance {
   readonly text: string;
@@ -135,31 +143,49 @@ function compareToGolds(submission: ExecutedSubmission): TableComparison {
   return best;
 }
 
-function gradeExecuted(
-  submission: ExecutedSubmission,
-  witness: CounterexampleWitness | null,
-): Correctness {
-  const comparison = compareToGolds(submission);
-  if (!comparison.strictEx) {
-    return { stage: "exec_valid", error: comparison.mismatch, relaxedEx: comparison.relaxedEx };
+const graded = (correctness: Correctness, detail: string | null = null): FunnelVerdict => {
+  return { kind: "graded", correctness, detail };
+};
+
+function gradeOutcome(outcome: CounterexampleOutcome): FunnelVerdict {
+  switch (outcome.kind) {
+    case "refuted":
+      return graded({ stage: "strict_ex", error: "coincidental_fp", witness: outcome.witness });
+    case "survived":
+      if (outcome.instancesChecked < 1) {
+        throw new Error("a survived counterexample check needs at least one checked instance");
+      }
+      return graded({ stage: "verified_ex" });
+    case "not_applicable":
+      return graded({ stage: "verified_ex" }, `no counterexample check: ${outcome.reason}`);
   }
-  const failure = auditSubmission(submission);
-  if (failure !== null) return { stage: "strict_ex", error: failure };
-  if (witness !== null) return { stage: "strict_ex", error: "coincidental_fp", witness };
-  return { stage: "verified_ex" };
 }
 
-export function gradeCorrectness(evidence: FunnelEvidence): Correctness {
+function gradeExecuted(
+  evidence: Extract<FunnelEvidence, { readonly submission: ExecutedSubmission }>,
+): FunnelVerdict {
+  const comparison = compareToGolds(evidence.submission);
+  if (!comparison.strictEx) {
+    const { mismatch: error, relaxedEx, detail } = comparison;
+    return graded({ stage: "exec_valid", error, relaxedEx }, detail);
+  }
+  const failure = auditSubmission(evidence.submission);
+  if (failure !== null) return graded({ stage: "strict_ex", error: failure });
+  if (evidence.reached === "executed") return { kind: "awaiting_counterexample" };
+  return gradeOutcome(evidence.outcome);
+}
+
+export function gradeCorrectness(evidence: FunnelEvidence): FunnelVerdict {
   switch (evidence.reached) {
     case "no_submission":
     case "parse_rejected":
-      return { stage: "none", error: evidence.reached };
-    case "exec_failed":
-      return {
-        stage: "submitted",
-        error: evidence.error.kind === "timeout" ? "timeout" : "exec_error",
-      };
+      return graded({ stage: "none", error: evidence.reached });
+    case "exec_failed": {
+      const error = evidence.error.kind === "timeout" ? "timeout" : "exec_error";
+      return graded({ stage: "submitted", error }, evidence.error.message);
+    }
     case "executed":
-      return gradeExecuted(evidence.submission, evidence.witness);
+    case "counterexample_checked":
+      return gradeExecuted(evidence);
   }
 }

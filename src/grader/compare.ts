@@ -2,7 +2,9 @@ import type { CanonicalTable, CanonicalValue, MismatchCategory, OrderByKey } fro
 
 const RELATIVE_TOLERANCE = 1e-5;
 const ABSOLUTE_TOLERANCE = 1e-6;
-const MAX_COLUMN_MAPPING_STEPS = 1_000;
+// Enough for five judged mappings over 50,000 rows. Spending it all measured 0.2 to 0.6 s.
+const MAX_COLUMN_MAPPING_ROW_COMPARISONS = 250_000;
+const CUT_OFF_DETAIL = `column mapping search cut off after ${MAX_COLUMN_MAPPING_ROW_COMPARISONS} row comparisons`;
 
 export type TableComparison =
   | { readonly strictEx: true; readonly relaxedEx: true }
@@ -217,8 +219,13 @@ interface Compared {
 
 interface MappingSearch extends Compared {
   readonly candidates: readonly Mapping[];
-  stepsLeft: number;
+  rowComparisonsLeft: number;
   best: Verdict;
+}
+
+interface Searched {
+  readonly verdict: Verdict;
+  readonly cutOff: boolean;
 }
 
 // A mapping shorter than the gold width is a prefix, which only has to match as a bag.
@@ -231,37 +238,46 @@ function judgeMapping({ gold, pred, keys }: Compared, mapping: Mapping): Verdict
   return keys.length > 0 ? "order_mismatch" : "match";
 }
 
+// Judging a mapping reads every row, so it costs one comparison per gold row. A mapping the
+// budget refuses reads as rows_differ, and the negative balance marks the search as cut off.
+function judgeWithinBudget(search: MappingSearch, mapping: Mapping): Verdict {
+  search.rowComparisonsLeft -= search.gold.rows.length;
+  return search.rowComparisonsLeft < 0 ? "rows_differ" : judgeMapping(search, mapping);
+}
+
 // Matching rows under some column permutation is graph-isomorphism hard in general. Look-alike
-// columns are pruned as soon as the mapped prefix stops matching, and the step budget caps the rest.
+// columns are pruned as soon as the mapped prefix stops matching, and the budget caps the rest.
 function explore(search: MappingSearch, mapping: Mapping): void {
-  if (search.best === "match" || search.stepsLeft <= 0) return;
-  search.stepsLeft -= 1;
   const options = search.candidates[mapping.length];
   if (options === undefined) {
-    const verdict = judgeMapping(search, mapping);
+    const verdict = judgeWithinBudget(search, mapping);
     if (verdict !== "rows_differ") search.best = verdict;
     return;
   }
   for (const column of options) {
+    if (search.best === "match" || search.rowComparisonsLeft < 0) return;
+    if (mapping.includes(column)) continue;
     const next = [...mapping, column];
-    const viable = options.length === 1 || judgeMapping(search, next) !== "rows_differ";
-    if (!mapping.includes(column) && viable) explore(search, next);
+    const viable = options.length === 1 || judgeWithinBudget(search, next) !== "rows_differ";
+    if (viable) explore(search, next);
   }
 }
 
-function bestVerdict(gold: Prepared, pred: Prepared, keys: readonly OrderByKey[]): Verdict {
-  if (pred.width < gold.width || pred.rows.length !== gold.rows.length) return "rows_differ";
+function searchMapping(gold: Prepared, pred: Prepared, keys: readonly OrderByKey[]): Searched {
+  if (pred.width < gold.width || pred.rows.length !== gold.rows.length) {
+    return { verdict: "rows_differ", cutOff: false };
+  }
   const compared = { gold, pred, keys };
   const identity = Array.from({ length: gold.width }, (_, column) => column);
-  if (judgeMapping(compared, identity) === "match") return "match";
+  if (judgeMapping(compared, identity) === "match") return { verdict: "match", cutOff: false };
   const search: MappingSearch = {
     ...compared,
     candidates: candidateColumns(gold, pred),
-    stepsLeft: MAX_COLUMN_MAPPING_STEPS,
+    rowComparisonsLeft: MAX_COLUMN_MAPPING_ROW_COMPARISONS,
     best: "rows_differ",
   };
   explore(search, []);
-  return search.best;
+  return { verdict: search.best, cutOff: search.best !== "match" && search.rowComparisonsLeft < 0 };
 }
 
 function distinctRows(table: Prepared): Prepared {
@@ -285,7 +301,7 @@ function describeMismatch(
   }
   const duplicated =
     gold.width === pred.width &&
-    bestVerdict(distinctRows(gold), distinctRows(pred), []) === "match";
+    searchMapping(distinctRows(gold), distinctRows(pred), []).verdict === "match";
   if (duplicated) return ["duplicate_rows", `distinct rows agree but ${counts}`];
   return sameCount
     ? ["value_mismatch", "no column mapping makes the predicted rows equal the gold rows"]
@@ -299,8 +315,9 @@ export function compareTables(
 ): TableComparison {
   const gold = prepare(goldTable);
   const pred = prepare(predTable);
-  const verdict = bestVerdict(gold, pred, options.orderByKeys);
+  const { verdict, cutOff } = searchMapping(gold, pred, options.orderByKeys);
   if (verdict === "match" && gold.width === pred.width) return { strictEx: true, relaxedEx: true };
-  const [mismatch, detail] = describeMismatch(gold, pred, verdict);
+  const [mismatch, found] = describeMismatch(gold, pred, verdict);
+  const detail = cutOff ? CUT_OFF_DETAIL : found;
   return { strictEx: false, relaxedEx: verdict === "match", mismatch, detail };
 }

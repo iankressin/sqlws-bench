@@ -55,11 +55,17 @@ export interface CounterexampleRequest {
   readonly candidate: ParsedQuery;
 }
 
-// instancesChecked counts instances where a gold query ran, so 0 means the check proved nothing.
-interface CounterexampleReport {
-  readonly witness: CounterexampleWitness | null;
-  readonly instancesChecked: number;
-}
+// survived counts the instances where a gold query ran and is never 0. not_applicable means no
+// gold query ran on any instance, so the check could not judge the candidate at all.
+export type CounterexampleOutcome =
+  | { readonly kind: "refuted"; readonly witness: CounterexampleWitness }
+  | { readonly kind: "survived"; readonly instancesChecked: number }
+  | { readonly kind: "not_applicable"; readonly reason: string };
+
+type InstanceVerdict =
+  | Extract<CounterexampleOutcome, { readonly kind: "refuted" }>
+  | { readonly kind: "agrees" }
+  | { readonly kind: "invalid"; readonly reason: string };
 
 interface GeneratedTable {
   readonly table: TableSchema;
@@ -314,47 +320,63 @@ export function generateInstances(request: CounterexampleRequest): SyntheticInst
   });
 }
 
-// A candidate timeout says nothing about semantics. Any other candidate error on data the gold
-// query handles is a divergence.
+const invalid = (what: string, error?: DbError): InstanceVerdict => {
+  const cause = error === undefined ? "" : `: ${error.kind}: ${error.message}`;
+  return { kind: "invalid", reason: `${what}${cause}` };
+};
+
+// A handful of rows that the gold query handles gives an honest query no reason to fail or time
+// out, so any candidate error there is a divergence. No gold result means no judgment.
 function judgeInstance(
   request: CounterexampleRequest,
   instance: SyntheticInstance,
   results: readonly Evaluated[],
-): CounterexampleWitness | "agrees" | "invalid" {
+): InstanceVerdict {
+  const queries = request.golds.length + 1;
   const candidate = results[request.golds.length];
+  if (candidate === undefined) {
+    throw new Error(`the adapter returned ${results.length} of ${queries} results`);
+  }
   const golds = request.golds.flatMap((gold, index) => {
     const result = results[index];
     return result?.ok === true ? [{ table: result.value, orderByKeys: gold.ast.orderByKeys }] : [];
   });
   const [firstGold] = golds;
-  if (candidate === undefined || firstGold === undefined) return "invalid";
-  if (!candidate.ok) {
-    return candidate.error.kind === "timeout"
-      ? "agrees"
-      : { instance, gold: firstGold.table, candidate };
+  if (firstGold === undefined) {
+    const goldResults = results.slice(0, request.golds.length);
+    const [error] = goldResults.flatMap((result) => (result.ok ? [] : [result.error]));
+    return invalid("no gold query ran on the synthetic data", error);
   }
-  const agrees = golds.some(
-    ({ table, orderByKeys }) => compareTables(table, candidate.value, { orderByKeys }).strictEx,
-  );
-  return agrees ? "agrees" : { instance, gold: firstGold.table, candidate };
+  const agrees =
+    candidate.ok &&
+    golds.some(
+      ({ table, orderByKeys }) => compareTables(table, candidate.value, { orderByKeys }).strictEx,
+    );
+  if (agrees) return { kind: "agrees" };
+  return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
 }
 
 export async function findCounterexample(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
-): Promise<CounterexampleReport> {
+): Promise<CounterexampleOutcome> {
   const sqls = [...request.golds.map((gold) => gold.sql), request.candidate.sql];
   let instancesChecked = 0;
+  let reason = "no query names a catalog table";
   for (const instance of generateInstances(request)) {
     const evaluated = await evaluator.evalOnSyntheticInstance(
       instance,
       sqls,
       SYNTHETIC_EVAL_TIMEOUT_MS,
     );
-    const verdict = evaluated.ok ? judgeInstance(request, instance, evaluated.value) : "invalid";
-    if (verdict === "invalid") continue;
-    instancesChecked += 1;
-    if (verdict !== "agrees") return { witness: verdict, instancesChecked };
+    const verdict = evaluated.ok
+      ? judgeInstance(request, instance, evaluated.value)
+      : invalid("the synthetic instance did not load", evaluated.error);
+    if (verdict.kind === "refuted") return verdict;
+    if (verdict.kind === "invalid") reason = verdict.reason;
+    else instancesChecked += 1;
   }
-  return { witness: null, instancesChecked };
+  return instancesChecked > 0
+    ? { kind: "survived", instancesChecked }
+    : { kind: "not_applicable", reason };
 }

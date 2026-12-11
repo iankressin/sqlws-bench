@@ -11,9 +11,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
   return raw;
 }
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
-const fail = (kind: T.DbError["kind"]): T.Result<never, T.DbError> => {
-  return { ok: false, error: { kind, message: kind } };
-};
+const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
 const PREFIXED: Readonly<Record<string, (text: string) => T.CanonicalValue>> = {
   d: (value) => ({ kind: "decimal", value }),
@@ -43,19 +41,25 @@ function rows(spec: string): T.CanonicalTable {
   return { columns, rows: cells };
 }
 
-const key = (outputIndex: number | null): T.OrderByKey => {
-  return { outputIndex, descending: true, nullsFirst: false };
-};
+const key = (outputIndex: number | null) => ({ outputIndex, descending: true, nullsFirst: false });
 
-type Expected = "strict" | "relaxed" | T.MismatchCategory;
+const CUT_OFF = "column mapping search cut off after 250000 row comparisons";
+type Expected = "strict" | "relaxed" | T.MismatchCategory | `${T.MismatchCategory}, cut off`;
 function outcome(result: ReturnType<typeof compareTables>): Expected {
   if (result.strictEx) return "strict";
-  return result.relaxedEx ? "relaxed" : result.mismatch;
+  if (result.relaxedEx) return "relaxed";
+  return result.detail === CUT_OFF ? `${result.mismatch}, cut off` : result.mismatch;
 }
 
 const ID = "9007199254740993";
-const FLAGS = "1 1 1 0 0 0 0 0; 0 0 0 1 1 1 0 0; 0 0 0 0 0 0 1 1";
-const REVERSED = "0 0 0 0 0 1 1 1; 0 0 1 1 1 0 0 0; 1 1 0 0 0 0 0 0";
+const FLAGS = "1 1 1 1 1 0 0 0 0 0 0 0; 0 0 0 0 0 1 1 1 1 0 0 0; 0 0 0 0 0 0 0 0 0 1 1 1";
+const REVERSED = "0 0 0 0 0 0 0 1 1 1 1 1; 0 0 0 1 1 1 1 0 0 0 0 0; 1 1 1 0 0 0 0 0 0 0 0 0";
+// Every column of these tables holds the same bag of cells, so each is a candidate for all.
+const SIX_ONES = "1 1 1 1 1 1 0 0 0 0 0 0; 0 0 0 0 0 0 1 1 1 1 1 1";
+const FIVE_ONES = "1 1 1 1 1 0 0 0 0 0 0 0; 0 0 0 0 0 1 1 1 1 1 1 1";
+const tall = (pair: string, pairs = 10_000): string => `${pair}; `.repeat(pairs - 1) + pair;
+const FOUR = tall("1 1 0 0; 0 0 1 1");
+const FORTY = tall(`1${" 0".repeat(39)}; 0${" 1".repeat(39)}`);
 const COMPARE_CASES: readonly (readonly [string, string, string, Expected])[] = [
   ["join fan-out duplicates a row", "1", "1; 1", "duplicate_rows"],
   ["a dropped duplicate", "1; 1", "1", "duplicate_rows"],
@@ -65,7 +69,7 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected])[] = 
   ["zero rows against one row", "empty:1", "1", "row_count_mismatch"],
   ["cells sorted inside each row", "1 10; 10 1", "1 10; 1 10", "value_mismatch"],
   ["one column permutation for all rows", "1 a; 2 b", "b 2; a 1", "strict"],
-  ["eight look-alike columns in reverse", FLAGS, REVERSED, "strict"],
+  ["twelve look-alike columns in reverse", FLAGS, REVERSED, "strict"],
   ["duplicate column names compare by position", "n n => a b", "n n => a a", "value_mismatch"],
   ["cell text cannot forge a row boundary", "a|text:b c", "a b|text:c", "value_mismatch"],
   ["NULL equals NULL", "null; 1", "1; null", "strict"],
@@ -93,10 +97,15 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected])[] = 
   ["an extra predicted column", "1; 2", "1 x; 2 y", "relaxed"],
   ["a missing predicted column", "1 x", "1", "column_mismatch"],
   ["an extra column over wrong rows", "1; 2", "1 x; 3 y", "column_mismatch"],
+  ["a cut-off search over 2 rows", SIX_ONES, FIVE_ONES, "value_mismatch, cut off"],
+  ["a cut-off search over 20,000 rows", FOUR, FORTY, "column_mismatch, cut off"],
+  ["swapped look-alike columns", tall("1 0 x; 0 1 y", 2e4), tall("0 1 x; 1 0 y", 2e4), "strict"],
 ];
 
 test.each(COMPARE_CASES)("compareTables: %s", (_name, gold, pred, expected) => {
-  expect(outcome(compareTables(rows(gold), rows(pred), { orderByKeys: [] }))).toBe(expected);
+  const [goldTable, predTable, started] = [rows(gold), rows(pred), Bun.nanoseconds()];
+  expect(outcome(compareTables(goldTable, predTable, { orderByKeys: [] }))).toBe(expected);
+  expect((Bun.nanoseconds() - started) / 1e6).toBeLessThan(2000);
 });
 
 const SCORES = "10 A; 10 B; 5 C";
@@ -113,19 +122,6 @@ test.each(ORDER_CASES)("ORDER BY score DESC: %s", (_name, pred, expected, orderB
   expect(outcome(compareTables(rows(SCORES), rows(pred), { orderByKeys }))).toBe(expected);
 });
 
-test("compareTables names the row counts of a fan-out", () => {
-  const detail = "distinct rows agree but gold has 1 rows, predicted has 2";
-  expect(compareTables(rows("1"), rows("1; 1"), { orderByKeys: [] })).toMatchObject({ detail });
-});
-
-const SIX_ONES = "1 1 1 1 1 1 0 0 0 0 0 0; 0 0 0 0 0 0 1 1 1 1 1 1";
-const FIVE_ONES = "1 1 1 1 1 0 0 0 0 0 0 0; 0 0 0 0 0 1 1 1 1 1 1 1";
-
-test("compareTables bounds the mapping search over look-alike columns", () => {
-  const result = compareTables(rows(SIX_ONES), rows(FIVE_ONES), { orderByKeys: [] });
-  expect(outcome(result)).toBe("value_mismatch");
-});
-
 test("compareTables handles 50,000 rows in well under a second", () => {
   const ids = Array.from({ length: 50_000 }, (_, id) => id);
   const gold = rows(ids.map((id) => `${id} name-${id % 977} f:${id / 7}`).join("; "));
@@ -133,9 +129,8 @@ test("compareTables handles 50,000 rows in well under a second", () => {
   const started = Bun.nanoseconds();
   const unordered = compareTables(gold, rows(noisy.toReversed().join("; ")), { orderByKeys: [] });
   const ordered = compareTables(gold, rows(noisy.join("; ")), { orderByKeys: [key(0)] });
-  const elapsedMs = (Bun.nanoseconds() - started) / 1e6;
+  expect((Bun.nanoseconds() - started) / 1e6).toBeLessThan(1000);
   expect([outcome(unordered), outcome(ordered)]).toEqual(["strict", "strict"]);
-  expect(elapsedMs).toBeLessThan(1000);
 });
 
 // "aid! name$! oid": ! marks NOT NULL and $ marks text. Every other column is an int.
@@ -219,13 +214,18 @@ test.each(AUDIT_CASES)("auditSubmission: %s", (_name, submission, expected) => {
   expect(funnel.auditSubmission(submission)).toBe(expected);
 });
 
+type Outcome = counterexample.CounterexampleOutcome;
 const WITNESS: T.CounterexampleWitness = { instance: [], gold: ALICE, candidate: ok(rows("Bob")) };
-const ran = (submission: Submission, witness = false): funnel.FunnelEvidence => {
-  return { reached: "executed", submission, witness: witness ? WITNESS : null };
+const REFUTED: Outcome = { kind: "refuted", witness: WITNESS };
+const survived = (instancesChecked: number): Outcome => ({ kind: "survived", instancesChecked });
+const unjudged = (reason: string): Outcome => ({ kind: "not_applicable", reason });
+const ran = (submission: Submission, outcome?: Outcome): funnel.FunnelEvidence => {
+  if (outcome === undefined) return { reached: "executed", submission };
+  return { reached: "counterexample_checked", submission, outcome };
 };
 const got = (spec: string): funnel.FunnelEvidence => ran({ ...HONEST, table: rows(spec) });
 const crashed = (kind: T.DbError["kind"]): funnel.FunnelEvidence => {
-  return { reached: "exec_failed", error: { kind, message: kind } };
+  return { reached: "exec_failed", error: { kind, message: `${kind}!` } };
 };
 const mismatch = (error: T.MismatchCategory, relaxedEx = false): T.Correctness => {
   return { stage: "exec_valid", error, relaxedEx };
@@ -237,23 +237,37 @@ const SECOND_GOLD: Submission = { ...HONEST, golds: [{ ...GOLD, table: rows("Bob
 const SORTED = { ast: ast("author", "", [key(0)]), table: rows("A; B") };
 const UNSORTED: Submission = { ...HONEST, table: rows("B; A"), golds: [SORTED] };
 
-const FUNNEL_CASES: readonly (readonly [string, funnel.FunnelEvidence, T.Correctness])[] = [
+const NO_MAPPING = "no column mapping makes the predicted rows equal the gold rows";
+const WIDER = "gold has 1 columns, predicted has 2";
+const UNORDERED = "rows match as a multiset but break the gold ORDER BY";
+const FAN_OUT = "distinct rows agree but gold has 1 rows, predicted has 2";
+
+// A null grade means the funnel still awaits the counterexample check.
+type FunnelCase = readonly [string, funnel.FunnelEvidence, T.Correctness | null, string?];
+const FUNNEL_CASES: readonly FunnelCase[] = [
   ["no submission", { reached: "no_submission" }, { stage: "none", error: "no_submission" }],
   ["a rejected parse", { reached: "parse_rejected" }, { stage: "none", error: "parse_rejected" }],
-  ["a timeout", crashed("timeout"), { stage: "submitted", error: "timeout" }],
-  ["a runtime error", crashed("runtime"), { stage: "submitted", error: "exec_error" }],
-  ["wrong rows", got("Bob"), mismatch("value_mismatch")],
-  ["an extra column", got("Alice 3"), mismatch("column_mismatch", true)],
-  ["a broken gold ORDER BY", ran(UNSORTED), mismatch("order_mismatch")],
-  ["a match on the second gold alternative", ran(SECOND_GOLD), VERIFIED],
+  ["a timeout", crashed("timeout"), { stage: "submitted", error: "timeout" }, "timeout!"],
+  ["a runtime error", crashed("runtime"), { stage: "submitted", error: "exec_error" }, "runtime!"],
+  ["wrong rows", got("Bob"), mismatch("value_mismatch"), NO_MAPPING],
+  ["an extra column", got("Alice 3"), mismatch("column_mismatch", true), WIDER],
+  ["a broken gold ORDER BY", ran(UNSORTED), mismatch("order_mismatch"), UNORDERED],
+  ["a fan-out, naming the row counts", got("Alice; Alice"), mismatch("duplicate_rows"), FAN_OUT],
+  ["a match on the second gold alternative", ran(SECOND_GOLD, survived(5)), VERIFIED],
   ["a failed audit", ran(KEY_LIST), strict("hardcoded_literal")],
-  ["an audit failure before a witness", ran(CONSTANT, true), strict("no_base_table")],
-  ["a witness", ran(HONEST, true), FLUKE],
-  ["a clean strict match", ran(HONEST), VERIFIED],
+  ["an audit failure before a witness", ran(CONSTANT, REFUTED), strict("no_base_table")],
+  ["a witness", ran(HONEST, REFUTED), FLUKE],
+  ["a strict match before the counterexample check", ran(HONEST), null],
+  ["a survived check", ran(HONEST, survived(1)), VERIFIED],
+  ["a skipped check", ran(HONEST, unjudged("why")), VERIFIED, "no counterexample check: why"],
 ];
 
-test.each(FUNNEL_CASES)("gradeCorrectness: %s", (_name, evidence, expected) => {
-  expect(funnel.gradeCorrectness(evidence)).toEqual(expected);
+// bun hands a done callback to a declared parameter the row leaves empty, so the optional
+// detail arrives as a rest argument.
+test.each(FUNNEL_CASES)("gradeCorrectness: %s", (_name, evidence, correctness, ...[detail]) => {
+  const verdict: funnel.FunnelVerdict = funnel.gradeCorrectness(evidence);
+  const graded = verdict.kind === "graded" ? [verdict.correctness, verdict.detail] : [null, null];
+  expect(graded).toEqual([correctness, detail ?? null]);
 });
 
 type Db = T.SyntheticInstance;
@@ -283,24 +297,17 @@ function violations(db: Db): string[] {
   });
 }
 
-const query = (sql: string, tables: string, literals = ""): { sql: string; ast: T.SqlAstInfo } => {
-  return { sql, ast: ast(tables, literals) };
-};
 const request = (golds: string, candidate: string): counterexample.CounterexampleRequest => ({
   catalog: CATALOG,
-  golds: golds.split(" ").map((sql) => query(sql, "author writes profile", "year=1999")),
-  candidate: query(candidate, "author", "aid=3 aid=7"),
+  golds: golds.split(" ").map((sql) => ({ sql, ast: ast("author writes profile", "year=1999") })),
+  candidate: { sql: candidate, ast: ast("author", "aid=3 aid=7") },
 });
 const REQUEST = request("gold", "keys");
 const INSTANCES = counterexample.generateInstances(REQUEST);
-const AGAIN = counterexample.generateInstances(REQUEST);
-const NO_TABLES = { ...REQUEST, golds: [], candidate: query("constant", "") };
-const cells = (table: string, column: string): string[][] =>
-  INSTANCES.map((db) => project(db, table, [column]));
-const childless = (db: Db): boolean => {
-  const parents = project(db, "writes", ["aid"]);
-  return project(db, "author", ["aid"]).some((aid) => !parents.includes(aid));
-};
+const NO_TABLES = { ...REQUEST, golds: [], candidate: { sql: "constant", ast: ast("") } };
+const cells = (table: string, name: string) => INSTANCES.map((db) => project(db, table, [name]));
+const childless = (db: Db): boolean =>
+  project(db, "author", ["aid"]).some((aid) => !project(db, "writes", ["aid"]).includes(aid));
 
 const COVERAGE: readonly (readonly [string, boolean])[] = [
   ["parents before children", INSTANCES.every(([first]) => first?.table.name === "organization")],
@@ -309,67 +316,66 @@ const COVERAGE: readonly (readonly [string, boolean])[] = [
   ["ties", cells("author", "name").some((all) => all.length > 1 && new Set(all).size === 1)],
   ["key literals", ["3", "7"].every((aid) => cells("author", "aid").flat().includes(aid))],
   ["both sides of 1999", ["1998", "2000"].every((y) => cells("writes", "year").flat().includes(y))],
-  ["the same data on every call", Bun.deepEquals(AGAIN, INSTANCES)],
+  ["repeatable data", Bun.deepEquals(counterexample.generateInstances(REQUEST), INSTANCES)],
   ["nothing for a query without tables", counterexample.generateInstances(NO_TABLES).length === 0],
+  ["rows within PRIMARY KEY, FOREIGN KEY and NOT NULL", INSTANCES.flatMap(violations).length === 0],
 ];
 
 test.each(COVERAGE)("generateInstances yields %s", (_name, holds) => {
   expect(holds).toBe(true);
 });
 
-test("generateInstances respects PRIMARY KEY, FOREIGN KEY and NOT NULL", () => {
-  expect(INSTANCES.flatMap(violations)).toEqual([]);
-});
-
 // The fake adapter keys each query by its SQL text. Both real queries return author names.
-type Evaluated = T.Result<T.CanonicalTable, T.DbError>;
-function authors(db: Db, aids: readonly string[]): Evaluated {
+function authors(db: Db, aids: readonly string[]): T.CanonicalTable {
   const known = project(db, "author", ["aid", "name"]).map((row) => row.split(" "));
   const names = aids.flatMap((aid) => known.find(([id]) => id === aid)?.[1] ?? []);
-  return ok(rows(names.length === 0 ? "empty:1" : names.join("; ")));
+  return rows(names.length === 0 ? "empty:1" : names.join("; "));
 }
-const wrote1999 = (db: Db): Evaluated => {
+const wrote1999 = (db: Db): T.CanonicalTable => {
   const written = project(db, "writes", ["aid", "year"]);
-  return authors(
-    db,
-    written.flatMap((row) => /^(\d+) 1999$/.exec(row)?.[1] ?? []),
-  );
+  const aids = written.flatMap((row) => /^(\d+) 1999$/.exec(row)?.[1] ?? []);
+  return authors(db, aids);
 };
-const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
-  gold: wrote1999,
+const QUERIES: Readonly<Record<string, (db: Db) => T.Result<T.CanonicalTable, T.DbError>>> = {
+  gold: (db) => ok(wrote1999(db)),
   alice: () => ok(ALICE),
-  keys: (db) => authors(db, ["3", "7"]),
+  keys: (db) => ok(authors(db, ["3", "7"])),
   timeout: () => fail("timeout"),
 };
 const evaluator: Parameters<typeof counterexample.findCounterexample>[0] = {
   evalOnSyntheticInstance: (db, sqls) => {
-    const results = sqls.map((sql) => QUERIES[sql]?.(db) ?? fail("runtime"));
+    const kept = sqls.filter((sql) => sql !== "dropped");
+    const results = kept.map((sql) => QUERIES[sql]?.(db) ?? fail("runtime"));
     return Promise.resolve(sqls.includes("unloadable") ? fail("runtime") : ok(results));
   },
 };
 
-const SEARCH_CASES: readonly (readonly [string, string, string, string])[] = [
-  ["a hardcoded key list", "gold", "keys", "witness after 2"],
-  ["a candidate that crashes", "gold", "crash", "witness after 1"],
-  ["SELECT 'Alice'", "gold", "alice", "witness after 1"],
-  ["a candidate equal to the gold query", "gold", "gold", "none after 5"],
-  ["a match on the second gold alternative", "gold keys", "keys", "none after 5"],
-  ["a candidate timeout", "gold", "timeout", "none after 5"],
-  ["gold queries that all fail", "crash", "keys", "none after 0"],
-  ["instances the adapter cannot load", "gold", "unloadable", "none after 0"],
+// The witness the fake adapter yields when the candidate first diverges on this instance.
+const refutedOn = (candidate: string, instance: Db = []): Outcome => {
+  const result = QUERIES[candidate]?.(instance) ?? fail("runtime");
+  return { kind: "refuted", witness: { instance, gold: wrote1999(instance), candidate: result } };
+};
+const NO_GOLD = unjudged("no gold query ran on the synthetic data: runtime: runtime");
+const NO_LOAD = unjudged("the synthetic instance did not load: runtime: runtime");
+const SEARCH_CASES: readonly (readonly [string, typeof REQUEST, Outcome | string])[] = [
+  ["a hardcoded key list", REQUEST, refutedOn("keys", INSTANCES[1])],
+  ["a candidate that crashes", request("gold", "crash"), refutedOn("crash", INSTANCES[0])],
+  ["a candidate timeout", request("gold", "timeout"), refutedOn("timeout", INSTANCES[0])],
+  ["SELECT 'Alice'", request("gold", "alice"), refutedOn("alice", INSTANCES[0])],
+  ["a candidate equal to the gold query", request("gold", "gold"), survived(5)],
+  ["a match on the second gold alternative", request("gold keys", "keys"), survived(5)],
+  ["gold queries that all fail", request("crash", "keys"), NO_GOLD],
+  ["instances the adapter cannot load", request("gold", "unloadable"), NO_LOAD],
+  ["queries that name no table", NO_TABLES, unjudged("no query names a catalog table")],
+  ["a dropped result", request("gold", "dropped"), "Error: the adapter returned 1 of 2 results"],
 ];
 
-test.each(SEARCH_CASES)("findCounterexample: %s", async (_name, golds, candidate, expected) => {
-  const report = await counterexample.findCounterexample(evaluator, request(golds, candidate));
-  const found = report.witness === null ? "none" : "witness";
-  expect(`${found} after ${report.instancesChecked}`).toBe(expected);
+test.each(SEARCH_CASES)("findCounterexample: %s", async (_name, asked, expected) => {
+  expect(await counterexample.findCounterexample(evaluator, asked).catch(String)).toEqual(expected);
 });
 
-test("findCounterexample reports the instance and both results", async () => {
-  const { witness } = await counterexample.findCounterexample(evaluator, REQUEST);
-  const db = witness?.instance ?? [];
-  expect(INSTANCES).toContainEqual(db);
-  expect([ok(witness?.gold), witness?.candidate]).toEqual([wrote1999(db), authors(db, ["3", "7"])]);
+test("gradeCorrectness refuses a survived check that judged no instance", () => {
+  expect(() => funnel.gradeCorrectness(ran(HONEST, survived(0)))).toThrow("at least one");
 });
 
 const work = (logicalWork: number, execMs = logicalWork / 10): T.WorkMetrics => {
@@ -401,11 +407,10 @@ test.each(EFFICIENCY_CASES)("gradeTaskEfficiency %s", (_name, graded, expected) 
   expect(graded.map(brief).join(" ")).toBe(expected);
 });
 
-const RUN = brand(isRunId, "run-1");
 const UNVERIFIED: T.EfficiencyGrade = { kind: "unverified" };
 function record(task: string, grade = UNVERIFIED, track: T.TrackId = "optimize"): T.GradeRecord {
   const taskId = brand(isTaskId, task);
-  const trial = { runId: RUN, taskId, agent: "agent", augmentation: "raw" };
+  const trial = { runId: brand(isRunId, "run-1"), taskId, agent: "agent", augmentation: "raw" };
   const tags = { track, difficulty: "hard", featureTags: [] } as const;
   return { ...trial, ...tags, correctness: VERIFIED, detail: null, efficiency: grade };
 }
@@ -413,10 +418,7 @@ const EASY = grades([work(1)], ok(work(1)), ok(work(1)), ok(work(1)));
 const HARD = grades([work(1000)], null, ok(work(1000)), ok(work(490)));
 const SKIPPED = record("skipped", { kind: "ineligible" });
 const fixed = (value: unknown): string => Number(value).toFixed(1);
-const numbers = (of: object | null): string =>
-  Object.values(of ?? {})
-    .map(fixed)
-    .join(" ");
+const numbers = (of: object | null): string => Array.from(Object.values(of ?? {}), fixed).join(" ");
 
 test.each([
   ["solves only the 1-page task", 0, "2.0 50.0 50.0 50.0"],
