@@ -4,6 +4,9 @@
   "workspaces": {
     "": {
       "name": "sqlbench",
+      "dependencies": {
+        "libpg-query": "^18.3.0",
+      },
       "devDependencies": {
         "@types/bun": "^1.4.5",
         "knip": "^6.55.0",
@@ -150,6 +153,8 @@
 
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.97.0", "", { "os": "win32", "cpu": "x64" }, "sha512-zLJxu29XS+qosbfcKiwCap8tuHmSpGAWY3HYKSg60rd4xaEOucVqqlJaU6Ee60zPivahQGOHrfKxro5n5p59ww=="],
 
+    "@pgsql/types": ["@pgsql/types@18.0.0", "", {}, "sha512-jtAY4JU7jdVYZ/Vv3zlZqVP+FRWZokyCLKPPCnAApiaJAElpyyiMC3HRiquBu29kSrVs+rkqZD50SUIb/zyEGw=="],
+
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
     "@tybys/wasm-util": ["@tybys/wasm-util@0.10.5", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA=="],
@@ -211,6 +216,8 @@
     "jiti": ["jiti@2.7.0", "", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
 
     "knip": ["knip@6.55.0", "", { "dependencies": { "formatly": "^0.12.3", "get-tsconfig": "4.14.6", "globster": "^1.0.1", "jiti": "^2.7.0", "oxc-parser": "^0.161.0", "oxc-resolver": "11.25.0", "picomatch": "^4.0.7", "smol-toml": "^1.9.1", "strip-json-comments": "5.0.3", "unbash": "^6.0.5", "yaml": "^2.9.1" }, "bin": { "knip": "bin/knip.js", "knip-bun": "bin/knip-bun.js" } }, "sha512-in9W70/o85y4Ogy060DARmwvzVkvqfurrVX0yOyOFyMV2qlqVXIAt9GumiG5pIH1WfK5ZjUZllLNQ253N5HxXQ=="],
+
+    "libpg-query": ["libpg-query@18.3.0", "", { "dependencies": { "@pgsql/types": "^18.0.0" } }, "sha512-JHoTTsuDC85VBQj74iUo61+k74dNU/ef/s3nTPnld7wX+jPUq8oNrAPi1g+CNtj0TK8YoRTQn9ROPGN4/RGVsQ=="],
 
     "oxc-parser": ["oxc-parser@0.161.0", "", { "dependencies": { "@oxc-project/types": "^0.161.0" }, "optionalDependencies": { "@oxc-parser/binding-android-arm-eabi": "0.161.0", "@oxc-parser/binding-android-arm64": "0.161.0", "@oxc-parser/binding-darwin-arm64": "0.161.0", "@oxc-parser/binding-darwin-x64": "0.161.0", "@oxc-parser/binding-freebsd-x64": "0.161.0", "@oxc-parser/binding-linux-arm-gnueabihf": "0.161.0", "@oxc-parser/binding-linux-arm-musleabihf": "0.161.0", "@oxc-parser/binding-linux-arm64-gnu": "0.161.0", "@oxc-parser/binding-linux-arm64-musl": "0.161.0", "@oxc-parser/binding-linux-ppc64-gnu": "0.161.0", "@oxc-parser/binding-linux-riscv64-gnu": "0.161.0", "@oxc-parser/binding-linux-riscv64-musl": "0.161.0", "@oxc-parser/binding-linux-s390x-gnu": "0.161.0", "@oxc-parser/binding-linux-x64-gnu": "0.161.0", "@oxc-parser/binding-linux-x64-musl": "0.161.0", "@oxc-parser/binding-openharmony-arm64": "0.161.0", "@oxc-parser/binding-win32-arm64-msvc": "0.161.0", "@oxc-parser/binding-win32-ia32-msvc": "0.161.0", "@oxc-parser/binding-win32-x64-msvc": "0.161.0" } }, "sha512-l1gf4O5aRXIAcrxqknUJMWH+qVTG9v2AeBNrHz7EDxn8ncoZa/1qy/6Wy8M8EGngcZrxK4Jt00kIH3yebLWiGA=="],
 

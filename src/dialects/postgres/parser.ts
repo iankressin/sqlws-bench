@@ -1,0 +1,340 @@
+import { parse, type Node, type ParseResult, type ResTarget, type SelectStmt } from "libpg-query";
+import type {
+  OrderByKey,
+  Result,
+  SqlAstInfo,
+  SqlFeatureTag,
+  SqlLiteral,
+  SqlRejection,
+} from "../../types.ts";
+
+type AstRecord = Readonly<Record<string, unknown>>;
+type LiteralContext = SqlLiteral["context"];
+interface Frame {
+  readonly context: LiteralContext;
+  readonly column: string | null;
+}
+interface AstNode {
+  readonly tag: string;
+  readonly body: AstRecord;
+  readonly frame: Frame;
+}
+
+// A prefix also covers its variants, such as pg_sleep_for, dblink_exec and query_to_xmlschema.
+const FORBIDDEN_FUNCTION_PREFIXES = [
+  "pg_sleep",
+  "pg_read_",
+  "pg_ls_",
+  "pg_stat_file",
+  "dblink",
+  "lo_",
+  "query_to_xml",
+  "table_to_xml",
+  "cursor_to_xml",
+  "set_config",
+  "pg_advisory",
+  "pg_cancel_backend",
+  "pg_terminate_backend",
+  "pg_stat_get_activity",
+  "pg_stat_statements",
+];
+// Every trial logs in as the same role, so these would show one agent another trial's SQL.
+const FORBIDDEN_RELATION_PREFIXES = ["pg_stat_activity", "pg_stat_statements"];
+const WRITE_OR_LOCK_TAGS = new Set([
+  "InsertStmt",
+  "UpdateStmt",
+  "DeleteStmt",
+  "MergeStmt",
+  "IntoClause",
+  "LockingClause",
+]);
+const AGGREGATE_FUNCTIONS = new Set(["count", "sum", "avg", "min", "max"]);
+const MIN_JOINS_FOR_TAG = 3;
+const LOCATION_KEYS = new Set([
+  "location",
+  "rexpr_list_start",
+  "rexpr_list_end",
+  "list_start",
+  "list_end",
+]);
+
+// libpg-query emits these fields as bare structs, so the walker names them for the rules below.
+const UNTAGGED_FIELD_TAGS = new Map([
+  ["SelectStmt.larg", "SelectStmt"],
+  ["SelectStmt.rarg", "SelectStmt"],
+  ["SelectStmt.intoClause", "IntoClause"],
+  ["SelectStmt.withClause", "WithClause"],
+  ["FuncCall.over", "WindowDef"],
+]);
+const CONTEXT_BY_FIELD = new Map<string, LiteralContext>([
+  ["targetList", "projection"],
+  ["whereClause", "predicate"],
+  ["havingClause", "predicate"],
+  ["quals", "predicate"],
+  ["agg_filter", "predicate"],
+  ["limitCount", "limit"],
+  ["limitOffset", "limit"],
+  ["fromClause", "other"],
+  ["groupClause", "other"],
+  ["sortClause", "other"],
+  ["distinctClause", "other"],
+  ["windowClause", "other"],
+]);
+const ROOT_FRAME: Frame = { context: "other", column: null };
+
+export function isRecord(value: unknown): value is AstRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isList(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+export function field(value: unknown, key: string): unknown {
+  return isRecord(value) ? value[key] : undefined;
+}
+
+function stringNode(value: unknown): string | null {
+  const text = field(field(value, "String"), "sval");
+  return typeof text === "string" ? text : null;
+}
+
+function lastName(names: unknown): string | null {
+  return isList(names) ? stringNode(names.at(-1)) : null;
+}
+
+function columnRefName(value: unknown): string | null {
+  return lastName(field(field(value, "ColumnRef"), "fields"));
+}
+
+function collect(value: unknown, frame: Frame, out: AstNode[]): void {
+  if (isList(value)) {
+    for (const item of value) collect(item, frame, out);
+    return;
+  }
+  if (!isRecord(value)) return;
+  for (const [key, child] of Object.entries(value)) {
+    if (/^[A-Z]/.test(key) && isRecord(child)) visitNode(key, child, frame, out);
+    else collect(child, frame, out);
+  }
+}
+
+function visitNode(tag: string, body: AstRecord, frame: Frame, out: AstNode[]): void {
+  out.push({ tag, body, frame });
+  for (const [key, child] of Object.entries(body)) {
+    const childFrame = frameForField(tag, key, body, frame);
+    const untaggedTag = UNTAGGED_FIELD_TAGS.get(`${tag}.${key}`);
+    if (untaggedTag !== undefined && isRecord(child))
+      visitNode(untaggedTag, child, childFrame, out);
+    else collect(child, childFrame, out);
+  }
+}
+
+function frameForField(tag: string, key: string, body: AstRecord, frame: Frame): Frame {
+  const context = CONTEXT_BY_FIELD.get(key);
+  if (context !== undefined) return { context, column: null };
+  if (tag !== "A_Expr" || (key !== "lexpr" && key !== "rexpr")) return frame;
+  const column = columnRefName(body[key === "lexpr" ? "rexpr" : "lexpr"]);
+  return column === null ? frame : { context: frame.context, column };
+}
+
+function reject(reason: SqlRejection["reason"], message: string): Result<never, SqlRejection> {
+  return { ok: false, error: { reason, message } };
+}
+
+export async function parseSelectStatement(sql: string): Promise<Result<SelectStmt, SqlRejection>> {
+  const parsed = await parse(sql).then(
+    (tree): Result<ParseResult, SqlRejection> => ({ ok: true, value: tree }),
+    (error: unknown) => reject("syntax", error instanceof Error ? error.message : String(error)),
+  );
+  if (!parsed.ok) return parsed;
+  const statements = parsed.value.stmts ?? [];
+  const statement = statements[0]?.stmt;
+  if (statements.length !== 1 || statement === undefined || !("SelectStmt" in statement)) {
+    return reject("not_single_select", "Submit exactly one SELECT or WITH ... SELECT statement.");
+  }
+  return { ok: true, value: statement.SelectStmt };
+}
+
+function hasPrefix(name: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => name.startsWith(prefix));
+}
+
+function rejectionFor(node: AstNode): SqlRejection | null {
+  if (WRITE_OR_LOCK_TAGS.has(node.tag)) {
+    return { reason: "writes_or_locks", message: `${node.tag} writes or locks rows.` };
+  }
+  const name = node.tag === "FuncCall" ? lastName(node.body["funcname"])?.toLowerCase() : undefined;
+  if (name !== undefined && hasPrefix(name, FORBIDDEN_FUNCTION_PREFIXES)) {
+    return { reason: "forbidden_function", message: `Function ${name} is not allowed.` };
+  }
+  const relation = node.tag === "RangeVar" ? node.body["relname"] : undefined;
+  if (
+    typeof relation === "string" &&
+    hasPrefix(relation.toLowerCase(), FORBIDDEN_RELATION_PREFIXES)
+  ) {
+    return { reason: "forbidden_function", message: `Relation ${relation} is not allowed.` };
+  }
+  return null;
+}
+
+function referencedTables(nodes: readonly AstNode[]): string[] {
+  const cteNames = new Set(
+    nodes.filter((node) => node.tag === "CommonTableExpr").map((node) => node.body["ctename"]),
+  );
+  const tables = new Set<string>();
+  for (const { tag, body } of nodes) {
+    const relation = body["relname"];
+    if (tag !== "RangeVar" || typeof relation !== "string") continue;
+    const schema = body["schemaname"];
+    if (typeof schema === "string") tables.add(`${schema}.${relation}`);
+    else if (!cteNames.has(relation)) tables.add(relation);
+  }
+  return [...tables].sort();
+}
+
+function constLiteral(body: AstRecord): Pick<SqlLiteral, "kind" | "text"> {
+  if (body["isnull"] === true) return { kind: "null", text: "NULL" };
+  if (isRecord(body["ival"])) {
+    // The protobuf encoding omits zero, so 0 arrives as an empty ival object.
+    const value = body["ival"]["ival"];
+    return { kind: "integer", text: typeof value === "number" ? String(value) : "0" };
+  }
+  const decimal = field(body["fval"], "fval");
+  if (typeof decimal === "string") {
+    return { kind: /^-?\d+$/.test(decimal) ? "integer" : "decimal", text: decimal };
+  }
+  if (isRecord(body["boolval"])) {
+    return { kind: "boolean", text: field(body["boolval"], "boolval") === true ? "true" : "false" };
+  }
+  const text = field(body["sval"], "sval") ?? field(body["bsval"], "bsval");
+  return { kind: "string", text: typeof text === "string" ? text : "" };
+}
+
+function literals(nodes: readonly AstNode[]): SqlLiteral[] {
+  return nodes
+    .filter((node) => node.tag === "A_Const")
+    .map(({ body, frame }) => ({ ...constLiteral(body), ...frame }));
+}
+
+function joinCount(nodes: readonly AstNode[]): number {
+  let joins = 0;
+  for (const { tag, body } of nodes) {
+    if (tag === "JoinExpr") joins += 1;
+    const from = body["fromClause"];
+    if (tag === "SelectStmt" && isList(from)) joins += Math.max(0, from.length - 1);
+  }
+  return joins;
+}
+
+function isConditionalAggregate(node: AstNode): boolean {
+  if (node.tag !== "FuncCall" || node.body["over"] !== undefined) return false;
+  const name = lastName(node.body["funcname"]);
+  if (name === null || !AGGREGATE_FUNCTIONS.has(name)) return false;
+  if (node.body["agg_filter"] !== undefined) return true;
+  const inner: AstNode[] = [];
+  collect(node.body["args"], ROOT_FRAME, inner);
+  return inner.some((child) => child.tag === "CaseExpr");
+}
+
+const hasTag = (tag: string) => (nodes: readonly AstNode[]) => nodes.some((n) => n.tag === tag);
+
+const FEATURE_RULES: readonly (readonly [SqlFeatureTag, (nodes: readonly AstNode[]) => boolean])[] =
+  [
+    ["joins>=3", (nodes) => joinCount(nodes) >= MIN_JOINS_FOR_TAG],
+    ["window", hasTag("WindowDef")],
+    ["cte", hasTag("WithClause")],
+    ["subquery", (nodes) => hasTag("SubLink")(nodes) || hasTag("RangeSubselect")(nodes)],
+    [
+      "set_op",
+      (nodes) =>
+        nodes.some(
+          (n) => n.tag === "SelectStmt" && (n.body["op"] ?? "SETOP_NONE") !== "SETOP_NONE",
+        ),
+    ],
+    ["case_agg", (nodes) => nodes.some(isConditionalAggregate)],
+    [
+      "ratio_div",
+      (nodes) => nodes.some((n) => n.tag === "A_Expr" && lastName(n.body["name"]) === "/"),
+    ],
+  ];
+
+function expressionKey(node: Node | undefined): string {
+  return JSON.stringify(node, (key: string, value: unknown) =>
+    LOCATION_KEYS.has(key) ? undefined : value,
+  );
+}
+
+function outputName(target: ResTarget): string | null {
+  return target.name ?? columnRefName(target.val) ?? lastName(field(target.val, "FuncCall"));
+}
+
+function isStar(target: ResTarget): boolean {
+  const fields = field(field(target.val, "ColumnRef"), "fields");
+  return isList(fields) && field(fields.at(-1), "A_Star") !== undefined;
+}
+
+function targetIndex(node: Node | undefined, targets: readonly ResTarget[]): number {
+  if (node !== undefined && "A_Const" in node && node.A_Const.ival !== undefined) {
+    return (node.A_Const.ival.ival ?? 0) - 1;
+  }
+  const fields = field(field(node, "ColumnRef"), "fields");
+  const name = isList(fields) && fields.length === 1 ? stringNode(fields[0]) : null;
+  const byName = name === null ? -1 : targets.findIndex((target) => outputName(target) === name);
+  if (byName >= 0) return byName;
+  const key = expressionKey(node);
+  return targets.findIndex((target) => expressionKey(target.val) === key);
+}
+
+function outputIndex(node: Node | undefined, targets: readonly ResTarget[]): number | null {
+  const index = targetIndex(node, targets);
+  if (index < 0 || index >= targets.length) return null;
+  // A star before the key expands to an unknown number of columns.
+  return targets.slice(0, index).some(isStar) ? null : index;
+}
+
+function orderByKeys(select: SelectStmt): OrderByKey[] {
+  let leftmost = select;
+  while (leftmost.larg !== undefined) leftmost = leftmost.larg;
+  const targets = (leftmost.targetList ?? []).flatMap((n) =>
+    "ResTarget" in n ? [n.ResTarget] : [],
+  );
+  return (select.sortClause ?? []).flatMap((item) => {
+    if (!("SortBy" in item)) return [];
+    const descending = item.SortBy.sortby_dir === "SORTBY_DESC";
+    const nulls = item.SortBy.sortby_nulls;
+    // PostgreSQL sorts NULL as larger than every value, so it comes first only when descending.
+    const nullsFirst =
+      nulls === "SORTBY_NULLS_FIRST" || (nulls !== "SORTBY_NULLS_LAST" && descending);
+    return [{ outputIndex: outputIndex(item.SortBy.node, targets), descending, nullsFirst }];
+  });
+}
+
+function hasLimit(select: SelectStmt): boolean {
+  const count = select.limitCount;
+  if (count === undefined) return false;
+  return !("A_Const" in count && count.A_Const.isnull === true);
+}
+
+export async function parseAndValidateSelect(
+  sql: string,
+): Promise<Result<SqlAstInfo, SqlRejection>> {
+  const statement = await parseSelectStatement(sql);
+  if (!statement.ok) return statement;
+  const nodes: AstNode[] = [];
+  collect({ SelectStmt: statement.value }, ROOT_FRAME, nodes);
+  for (const node of nodes) {
+    const rejection = rejectionFor(node);
+    if (rejection !== null) return { ok: false, error: rejection };
+  }
+  return {
+    ok: true,
+    value: {
+      tables: referencedTables(nodes),
+      orderByKeys: orderByKeys(statement.value),
+      hasLimit: hasLimit(statement.value),
+      literals: literals(nodes),
+      features: FEATURE_RULES.filter(([, matches]) => matches(nodes)).map(([tag]) => tag),
+    },
+  };
+}
