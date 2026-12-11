@@ -12,6 +12,7 @@ import type {
   SqlAstInfo,
   SqlLiteral,
   SyntheticInstance,
+  SyntheticTable,
   TableSchema,
 } from "../types.ts";
 import { compareTables } from "./compare.ts";
@@ -35,7 +36,8 @@ interface Scenario {
   readonly parentSpread: number;
 }
 
-// Smallest first, so the first witness found is also the smallest.
+// Smallest first, so the first witness found on the floor, or else among the informed instances,
+// is the smallest one there.
 const SCENARIOS: readonly Scenario[] = [
   { seed: 53, rowsPerTable: 1, nullRate: 0, distinctValues: 1, parentSpread: 1 },
   { seed: 11, rowsPerTable: 4, nullRate: 0, distinctValues: 4, parentSpread: 4 },
@@ -56,7 +58,7 @@ export interface CounterexampleRequest {
 }
 
 // survived counts the instances where a gold query ran and is never 0. not_applicable means no
-// gold query ran on any instance, so the check could not judge the candidate at all.
+// gold query ran on the floor, the instances that the candidate has no part in shaping.
 export type CounterexampleOutcome =
   | { readonly kind: "refuted"; readonly witness: CounterexampleWitness }
   | { readonly kind: "survived"; readonly instancesChecked: number }
@@ -66,6 +68,14 @@ type InstanceVerdict =
   | Extract<CounterexampleOutcome, { readonly kind: "refuted" }>
   | { readonly kind: "agrees" }
   | { readonly kind: "invalid"; readonly reason: string };
+
+// The catalog and the gold queries alone shape a floor probe, so the candidate cannot make it
+// invalid. An informed probe also takes the candidate's tables and literals, which adds coverage.
+interface Probe {
+  readonly kind: "floor" | "informed";
+  // Tried in order until the loader accepts one.
+  readonly attempts: readonly SyntheticInstance[];
+}
 
 interface GeneratedTable {
   readonly table: TableSchema;
@@ -284,27 +294,29 @@ function addParentsFirst(
   ordered.set(key, table);
 }
 
-function tablesToGenerate(request: CounterexampleRequest): TableSchema[] {
-  const queries = [...request.golds, request.candidate];
+function namedTables(catalog: SchemaCatalog, queries: readonly ParsedQuery[]): TableSchema[] {
   const named = new Set(
     queries.flatMap((query) => query.ast.tables.map((name) => name.toLowerCase())),
   );
-  const byKey = new Map(
-    request.catalog.tables.map((table) => [tableKey(table.schema, table.name), table]),
+  return catalog.tables.filter(
+    (table) => named.has(tableKey(table.schema, table.name)) || named.has(table.name.toLowerCase()),
   );
+}
+
+function tablesToFill(catalog: SchemaCatalog, queries: readonly ParsedQuery[]): TableSchema[] {
+  const byKey = new Map(catalog.tables.map((table) => [tableKey(table.schema, table.name), table]));
   const ordered = new Map<string, TableSchema>();
-  for (const [key, table] of byKey) {
-    if (named.has(key) || named.has(table.name.toLowerCase())) {
-      addParentsFirst(table, byKey, ordered, new Set());
-    }
+  for (const table of namedTables(catalog, queries)) {
+    addParentsFirst(table, byKey, ordered, new Set());
   }
   return [...ordered.values()];
 }
 
-export function generateInstances(request: CounterexampleRequest): SyntheticInstance[] {
-  const tables = tablesToGenerate(request);
-  const literals = [...request.golds, request.candidate].flatMap((query) => query.ast.literals);
-  if (tables.length === 0) return [];
+function instancesOf(
+  tables: readonly TableSchema[],
+  queries: readonly ParsedQuery[],
+): SyntheticInstance[] {
+  const literals = queries.flatMap((query) => query.ast.literals);
   return SCENARIOS.map((scenario) => {
     const generated = tables.map((table): GeneratedTable => ({ table, rows: [] }));
     const generation: Generation = {
@@ -318,6 +330,35 @@ export function generateInstances(request: CounterexampleRequest): SyntheticInst
     for (const entry of generated) fillTable(entry, generation);
     return generated;
   });
+}
+
+export function generateInstances(request: CounterexampleRequest): SyntheticInstance[] {
+  const queries = [...request.golds, request.candidate];
+  const tables = tablesToFill(request.catalog, queries);
+  return tables.length === 0 ? [] : instancesOf(tables, queries);
+}
+
+// The floor adds the tables only the candidate names, left empty. When they do not load it goes
+// without them, and the candidate's missing-table error then counts as a divergence.
+function probesFor(request: CounterexampleRequest): Probe[] {
+  const { catalog, golds, candidate } = request;
+  const goldTables = tablesToFill(catalog, golds);
+  const unfilled = namedTables(catalog, [candidate])
+    .filter((table) => !goldTables.includes(table))
+    .map((table): SyntheticTable => ({ table, rows: [] }));
+  if (goldTables.length === 0 && unfilled.length === 0) return [];
+  const floor = instancesOf(goldTables, golds);
+  // An informed instance equal to its floor instance would only repeat the same evaluation.
+  const informed = generateInstances(request).filter(
+    (instance, index) => !Bun.deepEquals(instance, floor[index]),
+  );
+  return [
+    ...floor.map((instance): Probe => {
+      const attempts = unfilled.length === 0 ? [instance] : [[...instance, ...unfilled], instance];
+      return { kind: "floor", attempts };
+    }),
+    ...informed.map((instance): Probe => ({ kind: "informed", attempts: [instance] })),
+  ];
 }
 
 const invalid = (what: string, error?: DbError): InstanceVerdict => {
@@ -356,25 +397,36 @@ function judgeInstance(
   return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
 }
 
-export async function findCounterexample(
+async function judgeProbe(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
-): Promise<CounterexampleOutcome> {
+  attempts: readonly SyntheticInstance[],
+): Promise<InstanceVerdict> {
   const sqls = [...request.golds.map((gold) => gold.sql), request.candidate.sql];
-  let instancesChecked = 0;
-  let reason = "no query names a catalog table";
-  for (const instance of generateInstances(request)) {
+  let failure: DbError | undefined;
+  for (const instance of attempts) {
     const evaluated = await evaluator.evalOnSyntheticInstance(
       instance,
       sqls,
       SYNTHETIC_EVAL_TIMEOUT_MS,
     );
-    const verdict = evaluated.ok
-      ? judgeInstance(request, instance, evaluated.value)
-      : invalid("the synthetic instance did not load", evaluated.error);
+    if (evaluated.ok) return judgeInstance(request, instance, evaluated.value);
+    failure = evaluated.error;
+  }
+  return invalid("the synthetic instance did not load", failure);
+}
+
+export async function findCounterexample(
+  evaluator: SyntheticEvaluator,
+  request: CounterexampleRequest,
+): Promise<CounterexampleOutcome> {
+  let instancesChecked = 0;
+  let reason = "no query names a catalog table";
+  for (const { kind, attempts } of probesFor(request)) {
+    const verdict = await judgeProbe(evaluator, request, attempts);
     if (verdict.kind === "refuted") return verdict;
-    if (verdict.kind === "invalid") reason = verdict.reason;
-    else instancesChecked += 1;
+    if (verdict.kind === "agrees") instancesChecked += 1;
+    else if (kind === "floor") reason = verdict.reason;
   }
   return instancesChecked > 0
     ? { kind: "survived", instancesChecked }

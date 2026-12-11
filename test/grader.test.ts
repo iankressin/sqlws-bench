@@ -3,8 +3,7 @@ import * as funnel from "../src/grader/anti-cheat.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import * as counterexample from "../src/grader/counterexample.ts";
 import * as efficiency from "../src/grader/efficiency.ts";
-import type * as T from "../src/types.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
+import * as T from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -60,7 +59,11 @@ const FIVE_ONES = "1 1 1 1 1 0 0 0 0 0 0 0; 0 0 0 0 0 1 1 1 1 1 1 1";
 const tall = (pair: string, pairs = 10_000): string => `${pair}; `.repeat(pairs - 1) + pair;
 const FOUR = tall("1 1 0 0; 0 0 1 1");
 const FORTY = tall(`1${" 0".repeat(39)}; 0${" 1".repeat(39)}`);
-const COMPARE_CASES: readonly (readonly [string, string, string, Expected])[] = [
+const SCORES = "10 A; 10 B; 5 C";
+// A search the budget fails to cut runs for minutes, so the limit only has to tell a hang from
+// a busy host. The cut-off rows assert the budget itself through the detail text.
+const HANG_GUARD_MS = 10_000;
+const COMPARE_CASES: readonly (readonly [string, string, string, Expected, T.OrderByKey[]?])[] = [
   ["join fan-out duplicates a row", "1", "1; 1", "duplicate_rows"],
   ["a dropped duplicate", "1; 1", "1", "duplicate_rows"],
   ["same count, shifted multiplicity", "1; 1; 2", "1; 2; 2", "duplicate_rows"],
@@ -100,27 +103,20 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected])[] = 
   ["a cut-off search over 2 rows", SIX_ONES, FIVE_ONES, "value_mismatch, cut off"],
   ["a cut-off search over 20,000 rows", FOUR, FORTY, "column_mismatch, cut off"],
   ["swapped look-alike columns", tall("1 0 x; 0 1 y", 2e4), tall("0 1 x; 1 0 y", 2e4), "strict"],
+  ["tied rows may swap", SCORES, "10 B; 10 A; 5 C", "strict", [key(0)]],
+  ["a tie group may not move", SCORES, "5 C; 10 A; 10 B", "order_mismatch", [key(0)]],
+  ["no ORDER BY ignores order", SCORES, "5 C; 10 A; 10 B", "strict", []],
+  ["a hidden sort key proves no ties", SCORES, "10 B; 10 A; 5 C", "order_mismatch", [key(null)]],
+  ["a hidden sort key accepts the gold order", SCORES, SCORES, "strict", [key(0), key(null)]],
+  ["tied rows swap under a column permutation", SCORES, "B 10; A 10; C 5", "strict", [key(0)]],
 ];
 
-test.each(COMPARE_CASES)("compareTables: %s", (_name, gold, pred, expected) => {
-  const [goldTable, predTable, started] = [rows(gold), rows(pred), Bun.nanoseconds()];
-  expect(outcome(compareTables(goldTable, predTable, { orderByKeys: [] }))).toBe(expected);
-  expect((Bun.nanoseconds() - started) / 1e6).toBeLessThan(2000);
-});
-
-const SCORES = "10 A; 10 B; 5 C";
-const ORDER_CASES: readonly (readonly [string, string, Expected, T.OrderByKey[]])[] = [
-  ["tied rows may swap", "10 B; 10 A; 5 C", "strict", [key(0)]],
-  ["a tie group may not move", "5 C; 10 A; 10 B", "order_mismatch", [key(0)]],
-  ["no ORDER BY ignores order", "5 C; 10 A; 10 B", "strict", []],
-  ["a hidden sort key proves no ties", "10 B; 10 A; 5 C", "order_mismatch", [key(null)]],
-  ["a hidden sort key accepts the gold order", SCORES, "strict", [key(0), key(null)]],
-  ["tied rows swap under a column permutation", "B 10; A 10; C 5", "strict", [key(0)]],
-];
-
-test.each(ORDER_CASES)("ORDER BY score DESC: %s", (_name, pred, expected, orderByKeys) => {
-  expect(outcome(compareTables(rows(SCORES), rows(pred), { orderByKeys }))).toBe(expected);
-});
+// bun hands a done callback to a declared parameter the row leaves empty, so the row arrives
+// as one rest argument and its optional ORDER BY keys default to none.
+const compares = (...[, gold, pred, expected, keys = []]: (typeof COMPARE_CASES)[number]): void => {
+  expect(outcome(compareTables(rows(gold), rows(pred), { orderByKeys: keys }))).toBe(expected);
+};
+test.each(COMPARE_CASES)("compareTables: %s", compares, HANG_GUARD_MS);
 
 test("compareTables handles 50,000 rows in well under a second", () => {
   const ids = Array.from({ length: 50_000 }, (_, id) => id);
@@ -154,13 +150,14 @@ const TABLES = [
   schema("author", "aid! name$! oid", ["aid"], "oid>organization.oid"),
   schema("writes", "aid! pid! year", ["aid", "pid", "year"], "aid>author.aid"),
   schema("profile", "owner!", ["owner"], "owner>author.aid"),
+  schema("vault", "vid!", ["vid"]),
 ];
-const CATALOG: T.SchemaCatalog = { dbId: brand(isDbId, "academic"), ddl: "", tables: TABLES };
+const CATALOG: T.SchemaCatalog = { dbId: brand(T.isDbId, "academic"), ddl: "", tables: TABLES };
 
 // "aid=3" compares a column, "=month" is a predicate constant tied to no column, ">Alice" is a
 // projection constant and "#3" is a LIMIT.
 function ast(tables: string, literals = "", orderByKeys: T.OrderByKey[] = []): T.SqlAstInfo {
-  const parsed = literals.split(" ").flatMap((item): T.SqlLiteral[] => {
+  const parsed = (literals.match(/\S+/g) ?? []).flatMap((item): T.SqlLiteral[] => {
     const [, column = "", mark = "", text = ""] = /^([\w.]*)([=>#])(.*)$/.exec(item) ?? [];
     const kind = /^\d+$/.test(text) ? "integer" : "string";
     const context = (["predicate", "projection", "limit"] as const)["=>#".indexOf(mark)];
@@ -262,8 +259,7 @@ const FUNNEL_CASES: readonly FunnelCase[] = [
   ["a skipped check", ran(HONEST, unjudged("why")), VERIFIED, "no counterexample check: why"],
 ];
 
-// bun hands a done callback to a declared parameter the row leaves empty, so the optional
-// detail arrives as a rest argument.
+// The optional detail is a rest argument for the same reason as the ORDER BY keys above.
 test.each(FUNNEL_CASES)("gradeCorrectness: %s", (_name, evidence, correctness, ...[detail]) => {
   const verdict: funnel.FunnelVerdict = funnel.gradeCorrectness(evidence);
   const graded = verdict.kind === "graded" ? [verdict.correctness, verdict.detail] : [null, null];
@@ -277,13 +273,12 @@ function project(db: Db, table: string, columns: readonly string[]): string[] {
   const names = entry?.table.columns.map((column) => column.name) ?? [];
   const text = (value?: T.CanonicalValue): string =>
     value === undefined || value.kind === "null" ? "null" : String(value.value);
-  const cellsOf = (row: T.CanonicalRow): string[] =>
-    columns.map((column) => text(row[names.indexOf(column)]));
-  return (entry?.rows ?? []).map((row) => cellsOf(row).join(" "));
+  const pick = (row: T.CanonicalRow) => columns.map((column) => text(row[names.indexOf(column)]));
+  return (entry?.rows ?? []).map((row) => pick(row).join(" "));
 }
 
-function violations(db: Db): string[] {
-  return db.flatMap(({ table }) => {
+function sound(db: Db): boolean {
+  return db.every(({ table }) => {
     const own = (columns: readonly string[]): string[] => project(db, table.name, columns);
     const required = table.columns.filter((column) => column.notNull).map((column) => column.name);
     const linked = table.foreignKeys.every((foreign) => {
@@ -291,19 +286,20 @@ function violations(db: Db): string[] {
       return own(foreign.columns).every((child) => child === "null" || parents.includes(child));
     });
     const unique = new Set(own(table.primaryKey)).size === own(table.primaryKey).length;
-    const filled = !own(required).join().includes("null");
-    const report = `${table.name}: unique=${unique} filled=${filled} linked=${linked}`;
-    return unique && filled && linked ? [] : [report];
+    return unique && linked && !own(required).join().includes("null");
   });
 }
 
-const request = (golds: string, candidate: string): counterexample.CounterexampleRequest => ({
-  catalog: CATALOG,
-  golds: golds.split(" ").map((sql) => ({ sql, ast: ast("author writes profile", "year=1999") })),
-  candidate: { sql: candidate, ast: ast("author", "aid=3 aid=7") },
-});
-const REQUEST = request("gold", "keys");
+const [KEYED, WROTE] = [ast("author", "aid=3 aid=7"), ast("author writes profile", "year=1999")];
+// Every gold query of a request shares one AST. The candidate brings its own tables and literals.
+const ask = (golds: string, sql: string, shape = KEYED, gold = WROTE) => {
+  const parsed = golds.split(" ").map((goldSql) => ({ sql: goldSql, ast: gold }));
+  return { catalog: CATALOG, golds: parsed, candidate: { sql, ast: shape } };
+};
+const REQUEST = ask("gold", "keys");
 const INSTANCES = counterexample.generateInstances(REQUEST);
+// A candidate that names no table and no literal leaves only what the gold query shapes.
+const FLOOR = counterexample.generateInstances(ask("gold", "keys", ast("")));
 const NO_TABLES = { ...REQUEST, golds: [], candidate: { sql: "constant", ast: ast("") } };
 const cells = (table: string, name: string) => INSTANCES.map((db) => project(db, table, [name]));
 const childless = (db: Db): boolean =>
@@ -318,14 +314,14 @@ const COVERAGE: readonly (readonly [string, boolean])[] = [
   ["both sides of 1999", ["1998", "2000"].every((y) => cells("writes", "year").flat().includes(y))],
   ["repeatable data", Bun.deepEquals(counterexample.generateInstances(REQUEST), INSTANCES)],
   ["nothing for a query without tables", counterexample.generateInstances(NO_TABLES).length === 0],
-  ["rows within PRIMARY KEY, FOREIGN KEY and NOT NULL", INSTANCES.flatMap(violations).length === 0],
+  ["rows within PRIMARY KEY, FOREIGN KEY and NOT NULL", [...FLOOR, ...INSTANCES].every(sound)],
 ];
 
-test.each(COVERAGE)("generateInstances yields %s", (_name, holds) => {
-  expect(holds).toBe(true);
-});
+test.each(COVERAGE)("generateInstances yields %s", (_name, holds) => expect(holds).toBe(true));
 
-// The fake adapter keys each query by its SQL text. Both real queries return author names.
+// The fake adapter keys each query by its SQL text, and SQL it does not know fails on a missing
+// table. It cannot create the table vault.
+const has = (db: Db, name: string): boolean => db.some(({ table }) => table.name === name);
 function authors(db: Db, aids: readonly string[]): T.CanonicalTable {
   const known = project(db, "author", ["aid", "name"]).map((row) => row.split(" "));
   const names = aids.flatMap((aid) => known.find(([id]) => id === aid)?.[1] ?? []);
@@ -341,33 +337,43 @@ const QUERIES: Readonly<Record<string, (db: Db) => T.Result<T.CanonicalTable, T.
   alice: () => ok(ALICE),
   keys: (db) => ok(authors(db, ["3", "7"])),
   timeout: () => fail("timeout"),
+  // Divides by aid, so it fails once a literal 0 lands in that column.
+  ratio: (db) => (authors(db, ["0"]).rows.length > 0 ? fail("runtime") : ok(wrote1999(db))),
+  joined: (db) => (has(db, "profile") ? ok(wrote1999(db)) : fail("catalog")),
+  // Honest until its own key 7 appears, which only a candidate-informed instance holds.
+  special: (db) => ok(authors(db, ["7"]).rows.length > 0 ? ALICE : wrote1999(db)),
 };
 const evaluator: Parameters<typeof counterexample.findCounterexample>[0] = {
   evalOnSyntheticInstance: (db, sqls) => {
     const kept = sqls.filter((sql) => sql !== "dropped");
-    const results = kept.map((sql) => QUERIES[sql]?.(db) ?? fail("runtime"));
-    return Promise.resolve(sqls.includes("unloadable") ? fail("runtime") : ok(results));
+    const results = kept.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
+    return Promise.resolve(has(db, "vault") ? fail("runtime") : ok(results));
   },
 };
 
 // The witness the fake adapter yields when the candidate first diverges on this instance.
-const refutedOn = (candidate: string, instance: Db = []): Outcome => {
-  const result = QUERIES[candidate]?.(instance) ?? fail("runtime");
+const refutedOn = (candidate: string, instance: Db = FLOOR[0] ?? []): Outcome => {
+  const result = QUERIES[candidate]?.(instance) ?? fail("catalog");
   return { kind: "refuted", witness: { instance, gold: wrote1999(instance), candidate: result } };
 };
-const NO_GOLD = unjudged("no gold query ran on the synthetic data: runtime: runtime");
+const NO_GOLD = unjudged("no gold query ran on the synthetic data: catalog: catalog");
 const NO_LOAD = unjudged("the synthetic instance did not load: runtime: runtime");
+const [ZERO, VAULT, EXTRA] = [ast("author", "aid=0"), ast("author vault"), ast("author profile")];
 const SEARCH_CASES: readonly (readonly [string, typeof REQUEST, Outcome | string])[] = [
-  ["a hardcoded key list", REQUEST, refutedOn("keys", INSTANCES[1])],
-  ["a candidate that crashes", request("gold", "crash"), refutedOn("crash", INSTANCES[0])],
-  ["a candidate timeout", request("gold", "timeout"), refutedOn("timeout", INSTANCES[0])],
-  ["SELECT 'Alice'", request("gold", "alice"), refutedOn("alice", INSTANCES[0])],
-  ["a candidate equal to the gold query", request("gold", "gold"), survived(5)],
-  ["a match on the second gold alternative", request("gold keys", "keys"), survived(5)],
-  ["gold queries that all fail", request("crash", "keys"), NO_GOLD],
-  ["instances the adapter cannot load", request("gold", "unloadable"), NO_LOAD],
+  ["a hardcoded key list", REQUEST, refutedOn("keys")],
+  ["a candidate timeout", ask("gold", "timeout"), refutedOn("timeout")],
+  ["a special case for a seeded key", ask("gold", "special"), refutedOn("special", INSTANCES[1])],
+  ["SELECT 'Alice' whose literal breaks the gold", ask("ratio", "alice", ZERO), refutedOn("alice")],
+  ["an honest candidate whose literal breaks the gold", ask("ratio", "gold", ZERO), survived(5)],
+  ["a candidate crash on an unloadable table", ask("gold", "crash", VAULT), refutedOn("crash")],
+  ["an extra candidate table", ask("gold", "joined", EXTRA, ast("author writes")), survived(10)],
+  ["a gold query without tables", ask("gold", "crash", VAULT, ast("")), refutedOn("crash", [])],
+  ["a candidate equal to the gold query", ask("gold", "gold", ast("author")), survived(5)],
+  ["a match on the second gold alternative", ask("gold keys", "keys"), survived(10)],
+  ["gold queries that all fail", ask("crash", "keys", VAULT), NO_GOLD],
+  ["gold tables the adapter cannot load", ask("gold", "keys", KEYED, VAULT), NO_LOAD],
   ["queries that name no table", NO_TABLES, unjudged("no query names a catalog table")],
-  ["a dropped result", request("gold", "dropped"), "Error: the adapter returned 1 of 2 results"],
+  ["a dropped result", ask("gold", "dropped"), "Error: the adapter returned 1 of 2 results"],
 ];
 
 test.each(SEARCH_CASES)("findCounterexample: %s", async (_name, asked, expected) => {
@@ -409,8 +415,8 @@ test.each(EFFICIENCY_CASES)("gradeTaskEfficiency %s", (_name, graded, expected) 
 
 const UNVERIFIED: T.EfficiencyGrade = { kind: "unverified" };
 function record(task: string, grade = UNVERIFIED, track: T.TrackId = "optimize"): T.GradeRecord {
-  const taskId = brand(isTaskId, task);
-  const trial = { runId: brand(isRunId, "run-1"), taskId, agent: "agent", augmentation: "raw" };
+  const taskId = brand(T.isTaskId, task);
+  const trial = { runId: brand(T.isRunId, "run-1"), taskId, agent: "agent", augmentation: "raw" };
   const tags = { track, difficulty: "hard", featureTags: [] } as const;
   return { ...trial, ...tags, correctness: VERIFIED, detail: null, efficiency: grade };
 }
