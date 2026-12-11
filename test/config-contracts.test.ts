@@ -258,6 +258,9 @@ describe("contracts", () => {
     expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[T.SandboxHandle, T.SandboxCommand]>();
     expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<T.ExecOutcome>>();
     expectTypeOf<Parameters<T.AgentHarness["runTrial"]>>().toEqualTypeOf<[T.TrialContext]>();
+    expectTypeOf<Parameters<T.DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
+      [T.DbId, readonly string[], number]
+    >();
     expectTypeOf<T.AugmentationMaterializer>().parameters.toEqualTypeOf<[T.AugmentationRequest]>();
     expectTypeOf<T.AugmentationMaterializer>().returns.toEqualTypeOf<Materialized>();
   });

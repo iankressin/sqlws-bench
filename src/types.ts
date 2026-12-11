@@ -177,6 +177,13 @@ export interface DialectAdapter {
 
 export type DialectFactory = (config: DialectConnectionConfig) => Promise<DialectAdapter>;
 
+// Only prepare uses this. buildDatabase drops and recreates dbId, runs each script file in order,
+// then grants bench_ro read access and freezes planner statistics.
+export interface DatabaseAdmin {
+  buildDatabase(dbId: DbId, scriptPaths: readonly string[], timeoutMs: number): DbResult<void>;
+  close(): Promise<void>;
+}
+
 // The five token buckets are disjoint: outputTokens excludes reasoning and uncachedInputTokens
 // excludes cache reads and writes, whatever the provider's own usage fields overlap.
 export interface ModelTokenUsage {
@@ -382,9 +389,7 @@ export interface HarnessExitInfo {
   readonly cliReportedUsage: UsageByModel | null;
 }
 
-export interface AgentHarness {
-  runTrial(ctx: TrialContext): Promise<HarnessExitInfo>;
-}
+export type AgentHarness = { runTrial(ctx: TrialContext): Promise<HarnessExitInfo> };
 
 export type TaskSource = { readonly repo: string; readonly path: string; readonly id: string };
 
