@@ -1,7 +1,6 @@
 import { type ReservedSQL, SQL } from "bun";
 import type {
   CanonicalRow,
-  CanonicalTable,
   CanonicalValue,
   ColumnSchema,
   DbError,
@@ -18,7 +17,6 @@ import { field, isList, isRecord, parseAndValidateSelect } from "./parser.ts";
 
 type CanonicalKind = CanonicalValue["kind"];
 export type DbResult<T> = Promise<Result<T, DbError>>;
-type RowCaps = Pick<ExecCaps, "maxRows" | "maxBytes">;
 
 const POOL_MAX_CONNECTIONS = 4;
 const POOL_IDLE_TIMEOUT_S = 30;
@@ -27,6 +25,7 @@ const NANOS_PER_MS = 1_000_000;
 const MAX_ENUM_VALUES = 20;
 const MIN_ENUM_COVERAGE_FRACTION = 0.999;
 const CURSOR_NAME = "bench_rows";
+const QUERY_CANCELED = "57014";
 // The host reads at most one batch past the byte cap before it stops.
 export const FETCH_BATCH_ROWS = 8;
 const SESSION_SETTINGS = {
@@ -57,7 +56,7 @@ const KIND_BY_OID = new Map<number, CanonicalKind>([
 // Prefixes are matched in order, so specific SQLSTATEs precede their class. "fault" means the
 // connection or server failed, which is not an answer about the query.
 const SQLSTATE_KINDS: readonly (readonly [string, DbError["kind"] | "fault"])[] = [
-  ["57014", "timeout"],
+  [QUERY_CANCELED, "timeout"],
   ["25006", "rejected"],
   ["42501", "rejected"],
   ["42601", "syntax"],
@@ -122,6 +121,20 @@ export function toDbError(error: unknown): DbError {
   throw new Error("PostgreSQL failed outside the query", { cause: error });
 }
 
+// statement_timeout can fire after a statement's last check for a cancel, and the cancel then
+// lands on the next statement. A rollback still works in the aborted transaction, so retry once.
+export async function rollBack(
+  conn: SQL,
+  statement: "ROLLBACK" | `ROLLBACK TO SAVEPOINT ${string}`,
+): Promise<void> {
+  try {
+    await conn.unsafe(statement);
+  } catch (error) {
+    if (!(error instanceof SQL.PostgresError && error.errno === QUERY_CANCELED)) throw error;
+    await conn.unsafe(statement);
+  }
+}
+
 export async function inTransaction<T>(
   pool: SQL,
   mode: "READ ONLY" | "READ WRITE",
@@ -140,7 +153,7 @@ export async function inTransaction<T>(
   } catch (error) {
     return { ok: false, error: toDbError(error) };
   } finally {
-    await conn.unsafe("ROLLBACK");
+    await rollBack(conn, "ROLLBACK");
     await conn.release();
   }
 }
@@ -209,28 +222,34 @@ function wireCell(cell: unknown): Uint8Array | null {
   throw new Error(`Bun.SQL .raw() returned a ${typeof cell} cell instead of bytes`);
 }
 
-interface QueryRows {
-  readonly table: CanonicalTable;
-  readonly truncated: boolean;
-}
-
-// .raw() keeps duplicate column names, int8 and numeric digits, and timestamp microseconds,
-// all of which .values() would lose.
-export async function fetchCapped(conn: SQL, sql: string, caps: RowCaps): Promise<QueryRows> {
+// .raw() keeps duplicate names, exact digits, and microseconds that .values() would lose.
+// statement_timeout bounds one FETCH, so each FETCH gets only what is left of the read's budget.
+export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbResult<QueryResult> {
+  const startNs = Bun.nanoseconds();
   await conn.unsafe(`DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${sql}`);
   const rows: CanonicalRow[] = [];
   let bytes = 0;
   for (;;) {
+    const remainingMs = caps.timeoutMs - elapsedMs(startNs);
+    if (remainingMs <= 0) {
+      const message = `Reading the result ran past its ${caps.timeoutMs} ms budget.`;
+      return { ok: false, error: { kind: "timeout", message } };
+    }
+    await conn.unsafe("SELECT set_config('statement_timeout', $1, true)", [
+      String(Math.ceil(remainingMs)),
+    ]);
     const batch = await conn
       .unsafe<unknown[][]>(`FETCH FORWARD ${FETCH_BATCH_ROWS} FROM ${CURSOR_NAME}`)
       .raw();
     const columns = (batch.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
+    const done = (truncated: boolean): Result<QueryResult, DbError> => ({
+      ok: true,
+      value: { table: { columns, rows }, truncated, execMs: elapsedMs(startNs) },
+    });
     for (const wireRow of batch) {
       const cells = wireRow.map(wireCell);
       bytes += cells.reduce((sum, cell) => sum + (cell?.byteLength ?? 0), 0);
-      if (rows.length >= caps.maxRows || bytes > caps.maxBytes) {
-        return { table: { columns, rows }, truncated: true };
-      }
+      if (rows.length >= caps.maxRows || bytes > caps.maxBytes) return done(true);
       rows.push(
         cells.map((cell, i): CanonicalValue => {
           if (cell === null) return { kind: "null" };
@@ -238,7 +257,7 @@ export async function fetchCapped(conn: SQL, sql: string, caps: RowCaps): Promis
         }),
       );
     }
-    if (batch.length < FETCH_BATCH_ROWS) return { table: { columns, rows }, truncated: false };
+    if (batch.length < FETCH_BATCH_ROWS) return done(false);
   }
 }
 
@@ -267,11 +286,10 @@ export async function executeReadOnly(
   sql: string,
   caps: ExecCaps,
 ): DbResult<QueryResult> {
-  return inReadOnlyQuery(pool, sql, caps.timeoutMs, async (conn) => {
-    const startNs = Bun.nanoseconds();
-    const rows = await fetchCapped(conn, sql, caps);
-    return { ...rows, execMs: elapsedMs(startNs) };
-  });
+  const read = await inReadOnlyQuery(pool, sql, caps.timeoutMs, (conn) =>
+    fetchCapped(conn, sql, caps),
+  );
+  return read.ok ? read.value : read;
 }
 
 const CATALOG_SQL = `

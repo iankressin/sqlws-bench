@@ -2,12 +2,21 @@ import type { SQL } from "bun";
 import type {
   CanonicalTable,
   CanonicalValue,
+  ColumnSchema,
   DbError,
   Result,
   SyntheticInstance,
   SyntheticTable,
 } from "../../types.ts";
-import { fetchCapped, inTransaction, quoteIdent, toDbError, validateSelect } from "./driver.ts";
+import {
+  type DbResult,
+  fetchCapped,
+  inTransaction,
+  quoteIdent,
+  rollBack,
+  toDbError,
+  validateSelect,
+} from "./driver.ts";
 
 type TableResult = Result<CanonicalTable, DbError>;
 
@@ -18,14 +27,44 @@ interface SyntheticTarget {
 
 const SYNTHETIC_CAPS = { maxRows: 10_000, maxBytes: 16 * 1024 * 1024 };
 const SAVEPOINT = "bench_query";
-const WORD = "[a-z_][a-z0-9_]*";
-const MODIFIER = String.raw`(?:\(\d+(?:,\d+)?\))?`;
-const SCHEMA = `(?:(?:"[^"]+"|${WORD})\\.)?`;
-// DDL and casts paste the type text, so only format_type spellings such as numeric(10,2),
-// timestamp(3) with time zone, or pg_catalog.int4[] may pass.
-const SQL_TYPE_RE = new RegExp(
-  `^${SCHEMA}${WORD}${MODIFIER}(?:(?: ${WORD})+${MODIFIER})?(?:\\[\\])?$`,
-);
+const CANONICAL_TYPE_SQL = "SELECT format_type(to_regtype($1), to_regtypemod($1))";
+
+// to_regtype returns NULL for an unknown type and raises an error for text that is no type name.
+async function canonicalType(conn: SQL, sqlType: string): Promise<Result<string, string>> {
+  try {
+    const rows = await conn.unsafe<unknown[][]>(CANONICAL_TYPE_SQL, [sqlType]).values();
+    const name = rows[0]?.[0];
+    return typeof name === "string"
+      ? { ok: true, value: name }
+      : { ok: false, error: "no such type" };
+  } catch (error) {
+    return { ok: false, error: toDbError(error).message };
+  }
+}
+
+// DDL and casts paste the type text, so only the server's spelling of a type it knows reaches them.
+async function withCanonicalTypes(
+  conn: SQL,
+  instance: SyntheticInstance,
+): DbResult<SyntheticInstance> {
+  const canonical = new Map<string, Result<string, string>>();
+  const tables: SyntheticTable[] = [];
+  for (const { table, rows } of instance) {
+    const columns: ColumnSchema[] = [];
+    for (const column of table.columns) {
+      const resolved = canonical.get(column.sqlType) ?? (await canonicalType(conn, column.sqlType));
+      if (!resolved.ok) {
+        const type = JSON.stringify(column.sqlType);
+        const message = `Column ${table.name}.${column.name} has unsupported type ${type}: ${resolved.error}.`;
+        return { ok: false, error: { kind: "rejected", message } };
+      }
+      canonical.set(column.sqlType, resolved);
+      columns.push({ ...column, sqlType: resolved.value });
+    }
+    tables.push({ table: { ...table, columns }, rows });
+  }
+  return { ok: true, value: tables };
+}
 
 function paramText(value: CanonicalValue): string | null {
   switch (value.kind) {
@@ -76,17 +115,18 @@ function insertSql(schema: string, { table, rows }: SyntheticTable): string {
 }
 
 // Rolling back to the savepoint after every query also undoes any setting the query changed.
-async function runIsolated(conn: SQL, sql: string): Promise<TableResult> {
+async function runIsolated(conn: SQL, sql: string, timeoutMs: number): Promise<TableResult> {
   await conn.unsafe(`SAVEPOINT ${SAVEPOINT}`);
   try {
-    const rows = await fetchCapped(conn, sql, SYNTHETIC_CAPS);
-    if (!rows.truncated) return { ok: true, value: rows.table };
+    const read = await fetchCapped(conn, sql, { ...SYNTHETIC_CAPS, timeoutMs });
+    if (!read.ok) return read;
+    if (!read.value.truncated) return { ok: true, value: read.value.table };
     const message = `Result exceeds ${SYNTHETIC_CAPS.maxRows} rows or ${SYNTHETIC_CAPS.maxBytes} bytes.`;
     return { ok: false, error: { kind: "runtime", message } };
   } catch (error) {
     return { ok: false, error: toDbError(error) };
   } finally {
-    await conn.unsafe(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
+    await rollBack(conn, `ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
   }
 }
 
@@ -106,31 +146,31 @@ export async function evalOnSyntheticInstance(
   instance: SyntheticInstance,
   sqls: readonly string[],
   timeoutMs: number,
-): Promise<Result<readonly TableResult[], DbError>> {
-  const odd = instance
-    .flatMap(({ table }) => table.columns.map((column) => ({ table: table.name, column })))
-    .find(({ column }) => !SQL_TYPE_RE.test(column.sqlType));
-  if (odd !== undefined) {
-    const type = JSON.stringify(odd.column.sqlType);
-    const message = `Column ${odd.table}.${odd.column.name} has unsupported type ${type}.`;
-    return { ok: false, error: { kind: "rejected", message } };
-  }
+): DbResult<readonly TableResult[]> {
   const checked = await Promise.all(
     sqls.map(async (sql) => ({ sql, verdict: await validateSelect(sql) })),
   );
   const schema = quoteIdent(`bench_synth_${crypto.randomUUID().replaceAll("-", "")}`);
   const role = quoteIdent(target.readOnlyRole);
-  return inTransaction(target.pool, "READ WRITE", timeoutMs, async (conn) => {
-    await loadInstance(conn, schema, instance);
-    await conn.unsafe(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
-    await conn.unsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO ${role}`);
-    await conn.unsafe(`SET LOCAL ROLE ${role}`);
-    await conn.unsafe(`SET LOCAL search_path TO ${schema}`);
-    await conn.unsafe("SET TRANSACTION READ ONLY");
-    const results: TableResult[] = [];
-    for (const { sql, verdict } of checked) {
-      results.push(verdict.ok ? await runIsolated(conn, sql) : verdict);
-    }
-    return results;
-  });
+  const evaluated = await inTransaction(
+    target.pool,
+    "READ WRITE",
+    timeoutMs,
+    async (conn): DbResult<readonly TableResult[]> => {
+      const canonical = await withCanonicalTypes(conn, instance);
+      if (!canonical.ok) return canonical;
+      await loadInstance(conn, schema, canonical.value);
+      await conn.unsafe(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+      await conn.unsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO ${role}`);
+      await conn.unsafe(`SET LOCAL ROLE ${role}`);
+      await conn.unsafe(`SET LOCAL search_path TO ${schema}`);
+      await conn.unsafe("SET TRANSACTION READ ONLY");
+      const results: TableResult[] = [];
+      for (const { sql, verdict } of checked) {
+        results.push(verdict.ok ? await runIsolated(conn, sql, timeoutMs) : verdict);
+      }
+      return { ok: true, value: results };
+    },
+  );
+  return evaluated.ok ? evaluated.value : evaluated;
 }
