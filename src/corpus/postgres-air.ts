@@ -1,16 +1,16 @@
-import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
   brandDbId,
   brandTaskId,
   cached,
   fetchPinned,
+  type GatedScript,
   globFiles,
   type IngestContext,
   jsonField,
   jsonString,
+  openScript,
   type PinnedUrl,
-  psqlRestriction,
   quoteIdent,
   quoteLiteral,
   runChecked,
@@ -132,42 +132,51 @@ function routeLine<D>(
   return statementLine(state, line, classify);
 }
 
+function dumpState<D>(file: string): DumpState<D> {
+  return { file, line: 0, lex: CODE, pending: [], copying: null, restrictKey: null };
+}
+
+function assertDumpEnd<D>(state: DumpState<D>): void {
+  if (state.pending.length > 0 || state.copying !== null || state.restrictKey !== null) {
+    throw rejectAt(state, "dump ends inside a statement, COPY data or \\restrict block");
+  }
+}
+
 // Streams a plain-format pg_dump into one restricted script per route; "all" statements (session
 // settings) go to every file. Comments and ownership statements are dropped.
 export async function splitPgDump<D>(
   dumpFile: string,
   outputs: ReadonlyMap<D, string>,
   classify: (statement: string) => DumpRoute<D>,
-): Promise<void> {
-  const sinks = [...outputs].map(([route, file]) => ({
-    route,
-    sink: Bun.file(file).writer(),
-    ...psqlRestriction(),
-  }));
-  for (const { sink, open } of sinks) await sink.write(open);
-  const state: DumpState<D> = {
-    file: dumpFile,
-    line: 0,
-    lex: CODE,
-    pending: [],
-    copying: null,
-    restrictKey: null,
-  };
+): Promise<Map<D, GatedScript>> {
+  const sinks = await Promise.all(
+    [...outputs].map(async ([route, file]) => ({ route, script: await openScript(file) })),
+  );
+  const state = dumpState<D>(dumpFile);
   for await (const line of fileLines(dumpFile)) {
     state.line += 1;
     const out = routeLine(state, line, classify);
     if (out === null) continue;
-    for (const { route, sink } of sinks) {
-      if (out.route === "all" || out.route === route) await sink.write(out.text);
+    for (const { route, script } of sinks) {
+      if (out.route === "all" || out.route === route) await script.write(out.text);
     }
   }
-  if (state.pending.length > 0 || state.copying !== null || state.restrictKey !== null) {
-    throw rejectAt(state, "dump ends inside a statement, COPY data or \\restrict block");
+  assertDumpEnd(state);
+  return new Map(
+    await Promise.all(sinks.map(async ({ route, script }) => [route, await script.end()] as const)),
+  );
+}
+
+// A corpus SQL file reaches psql only as this \restrict copy, written after the dump gate accepts it.
+export async function gateScript(source: string, dest: string): Promise<GatedScript> {
+  const text = (await Bun.file(source).text()).replace(/\n$/, "");
+  const state = dumpState<never>(source);
+  for (const line of text.split("\n")) {
+    state.line += 1;
+    routeLine(state, line, () => "all");
   }
-  for (const { sink, close } of sinks) {
-    await sink.write(close);
-    await sink.end();
-  }
+  assertDumpEnd(state);
+  return writeScript(dest, [text]);
 }
 
 function describe(entry: unknown, where: string): string {
@@ -242,14 +251,11 @@ export async function ingestPostgresAir(context: IngestContext): Promise<TrackIn
   const datasetDir = path.join(context.corpusDir, EVAL_REPO, DATASET_DIR);
   const dir = path.join(context.cacheDir, "postgres_air");
   const dump = await fetchDump(context, dir);
-  const load = await cached(path.join(dir, "load.sql"), async (tmp) => {
-    await mkdir(dir, { recursive: true });
-    await splitPgDump(dump, new Map([[DB_ID, tmp]]), () => DB_ID);
-  });
+  const load = await splitPgDump(dump, new Map([[DB_ID, path.join(dir, "load.sql")]]), () => DB_ID);
   const catalog = await Bun.file(path.join(datasetDir, CATALOG_FILE)).text();
   const comments = await writeScript(path.join(dir, "comments.sql"), postgresAirComments(catalog));
   return {
-    databases: [{ dbId: DB_ID, scripts: [load, comments] }],
+    databases: [{ dbId: DB_ID, scripts: [...load.values(), comments] }],
     tasks: await evalTasks(datasetDir),
     quarantined: [],
     notes: [],

@@ -8,7 +8,7 @@ import { expandDefogGold, ingestDefog } from "../src/corpus/defog.ts";
 import * as M from "../src/corpus/manifest.ts";
 import { ingestPostgresAir, postgresAirComments, splitPgDump } from "../src/corpus/postgres-air.ts";
 import * as P from "../src/corpus/prepare.ts";
-import { copyCommand, ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
+import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
 import type * as T from "../src/types.ts";
 
@@ -64,46 +64,41 @@ test("Defog templates expand to every column subset and repeat it in GROUP BY {}
 
 test("pg_dump splitting routes statements per database and passes COPY data through", async () => {
   const dir = await tempDir();
+  const set = "SET statement_timeout = 0;\n";
+  const orderTable = 'CREATE TABLE public."order" (\n    order_id bigint NOT NULL\n);\n';
+  const orderRows =
+    'COPY public."order" (order_id) FROM stdin;\n7\tsemi; colon\n-- not a comment inside COPY\n\\.\n';
+  const cardsObjects =
+    "CREATE SEQUENCE public.cards_id_seq\n    START WITH 1;\nCREATE TABLE public.cards (id integer, note text DEFAULT 'a;b');\n";
   const dump = `--
 -- PostgreSQL database dump
 \\restrict k3y
-SET statement_timeout = 0;
-CREATE TABLE public."order" (
-    order_id bigint NOT NULL
-);
-ALTER TABLE public."order" OWNER TO someone;
-CREATE SEQUENCE public.cards_id_seq
-    START WITH 1;
-CREATE TABLE public.cards (id integer, note text DEFAULT 'a;b');
-COPY public."order" (order_id) FROM stdin;
-7\tsemi; colon
--- not a comment inside COPY
-\\.
-GRANT ALL ON SCHEMA public TO PUBLIC;
+${set}${orderTable}ALTER TABLE public."order" OWNER TO someone;
+${cardsObjects}${orderRows}GRANT ALL ON SCHEMA public TO PUBLIC;
+\\unrestrict k3y
 `;
-  await Bun.write(path.join(dir, "dump.sql"), `${dump}\\unrestrict k3y\n`);
+  await Bun.write(path.join(dir, "dump.sql"), dump);
   const out = (db: string): string => path.join(dir, `${db}.sql`);
+  await Bun.write(out("financial"), "\\! touch /tmp/pwned\n".repeat(99));
   const outputs = new Map(["financial", "card_games"].map((db) => [db, out(db)] as const));
   const owners = new Map(Object.entries({ order: "financial", cards: "card_games" }));
   await splitPgDump(path.join(dir, "dump.sql"), outputs, B.birdDumpRoute(owners));
   const [, key, financial] = await restricted(out("financial"));
   const [, cardsKey, cards] = await restricted(out("card_games"));
   expect(key).not.toBe(cardsKey);
-  expect(financial).toBe(`SET statement_timeout = 0;
-CREATE TABLE public."order" (
-    order_id bigint NOT NULL
-);
-COPY public."order" (order_id) FROM stdin;
-7\tsemi; colon
--- not a comment inside COPY
-\\.
-`);
-  expect(cards).toBe(`SET statement_timeout = 0;
-CREATE SEQUENCE public.cards_id_seq
-    START WITH 1;
-CREATE TABLE public.cards (id integer, note text DEFAULT 'a;b');
-`);
+  expect([financial, cards]).toEqual([set + orderTable + orderRows, set + cardsObjects]);
 });
+
+const CORPUS_SQL = [
+  ["dbolympics/dbolympics/schema/ddl/postgres.sql", ingestTrack4],
+  ["sfu-db/ParSEval/example/postgres/schema/dss.sql", ingestTrack4],
+  ["sfu-db/ParSEval/example/postgres/schema/dss_ri.sql", ingestTrack4],
+  ["defog-ai/defog-data/defog_data/x/x.sql", ingestDefog],
+] as const;
+// Readers take only the columns they name, so one CSV feeds Defog questions and ParSEval pairs.
+const CSV = ["questions_gen", "instruct_basic", "instruct_advanced"]
+  .map((stem) => `defog-ai/sql-eval/data/${stem}_postgres.csv`)
+  .concat("sfu-db/ParSEval/example/postgres/GPT-5.4 (1).csv");
 
 test.each([
   ["SET a = 1;\n\\! touch /tmp/pwned\n", 2],
@@ -119,11 +114,21 @@ test.each([
   ["COPY t (a) FROM stdin;\n\\.\r\n\\! touch /tmp/pwned\n\\.\n", 2],
   ["\\restrict a1\nSELECT 1;\n\\unrestrict b2\n", 3],
   ["\\restrict a1\nSELECT 1;\n", 2],
-])("pg_dump splitting rejects psql meta-commands it cannot rule out: %j", async (dump, line) => {
-  const file = path.join(await tempDir(), "dump.sql");
-  await Bun.write(file, dump);
-  const split = splitPgDump(file, new Map([["db", `${file}.out`]]), () => "db");
-  expect(await failure(split)).toStartWith(`Error: ${file}:${line}: `);
+])("the dump gate and every corpus ingester reject psql meta-commands: %j", async (dump, line) => {
+  const [corpusDir, cacheDir] = [await tempDir(), await tempDir()];
+  const header = "db_name,question,query,db_id,val_id,original_sql,equiv,rewritten_sql,speedup";
+  for (const file of CSV)
+    await Bun.write(path.join(corpusDir, file), `${header}\nx,q,1,tpch,1,1,True,1,2`);
+  for (const [source, ingest] of CORPUS_SQL) {
+    for (const [other] of CORPUS_SQL)
+      await Bun.write(path.join(corpusDir, other), other === source ? dump : "SELECT 1;\n");
+    const file = path.join(corpusDir, source);
+    const split = await failure(splitPgDump(file, new Map([["db", `${file}.out`]]), () => "db"));
+    expect(split).toStartWith(`Error: ${file}:${line}: `);
+    expect(await failure(ingest(context(cacheDir, { corpusDir })))).toBe(split);
+  }
+  expect((await restricted(path.join(cacheDir, "dbolympics/postgres.sql")))[2]).toBe("SELECT 1;\n");
+  expect<string extends M.DatabasePlan["scripts"][number] ? 1 : 0>(0).toBe(0);
 });
 
 test.each([
@@ -132,7 +137,7 @@ test.each([
   ["c/nation.csv", null, "path"],
   ["/c/it's/nation.csv", null, "path"],
 ] as const)("\\copy lines refuse names and paths psql could misparse: %j", (csv, columns, bad) => {
-  expect(() => copyCommand(csv, columns)).toThrow(`unsafe \\copy ${bad}`);
+  expect(() => M.copyCommand(csv, columns)).toThrow(`unsafe \\copy ${bad}`);
 });
 
 test("dbolympics rendering expands all 18 points innermost first, skipping strings", () => {
@@ -169,12 +174,11 @@ test("reference results compare the way dbolympics' own checker does", () => {
   ];
   const table: T.CanonicalTable = { columns: [], rows: [row] };
   const reference = '9.43347|0.1000|2023-01-03 09:00:00.41114|t||{"a": [1, 2], "b": 1}'.split("|");
-  expect(P.referenceMismatch(table, [["9007199254740993", ...reference]])).toBeNull();
-  expect(P.referenceMismatch(table, [["9007199254740992", ...reference]])).toStartWith("row 1: ");
-  expect(
-    P.referenceMismatch(table, [["9007199254740993", "9.4346", ...reference.slice(1)]]),
-  ).not.toBeNull();
-  expect(P.referenceMismatch(table, [])).toBe("1 rows, reference has 0");
+  const mismatch = (...rows: string[][]) => P.referenceMismatch(table, rows);
+  expect(mismatch(["9007199254740993", ...reference])).toBeNull();
+  expect(mismatch(["9007199254740992", ...reference])).toStartWith("row 1: ");
+  expect(mismatch(["9007199254740993", "9.4346", ...reference.slice(1)])).not.toBeNull();
+  expect(mismatch()).toBe("1 rows, reference has 0");
 });
 
 test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name and line", async () => {
@@ -244,10 +248,8 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
   test("BIRD overlays the noise-study fixes and quarantines wrong gold", async () => {
     const { tasks, quarantined } = await B.birdTasks(CORPUS);
     const byId = (id: string) => tasks.find((t) => t.id === id);
-    expect(byId("bird:186")?.goldSql).toEqual([
+    expect(["bird:186", "bird:192"].map((id) => byId(id)?.goldSql.join(" | "))).toEqual([
       "SELECT CAST(SUM(CASE WHEN a.frequency = 'POPLATEK TYDNE' THEN 1 ELSE 0 END) AS REAL) * 100 / COUNT(DISTINCT c.client_id) AS percentage FROM account a JOIN disp d ON a.account_id = d.account_id JOIN client c ON d.client_id = c.client_id WHERE c.gender = 'M'",
-    ]);
-    expect(byId("bird:192")?.goldSql).toEqual([
       "SELECT AVG(T2.amount) FROM account AS T1 INNER JOIN loan AS T2 ON T1.account_id = T2.account_id WHERE T2.status IN ('C', 'D') AND T1.frequency = 'POPLATEK PO OBRATU'",
     ]);
     expect(byId("bird:129")?.question).toContain("by district ids");
@@ -326,12 +328,11 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const actual = M.sha256Hex("fake");
     expect(await M.fetchPinned(fake, { url: "u", sha256: actual }, `${dir}/u`)).toBe(`${dir}/u`);
     await Bun.write(path.join(dir, "bird/minidev.zip"), "fake");
-    expect(await failure(B.ingestBird(fake))).toContain(
-      `expected cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f, actual ${actual}`,
-    );
-    expect(await failure(ingestTrack4(fake))).toContain(
-      `expected 25f9d893c54f903366e0c263f88db0d429dbc2b159d4987ebc1e203242a7e988, actual ${actual}`,
-    );
+    for (const [ingest, digest] of [
+      [B.ingestBird, "cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f"],
+      [ingestTrack4, "25f9d893c54f903366e0c263f88db0d429dbc2b159d4987ebc1e203242a7e988"],
+    ] as const)
+      expect(await failure(ingest(fake))).toContain(`expected ${digest}, actual ${actual}`);
     expect(await failure(ingestPostgresAir(fake))).toContain(`set sha256: "${actual}"`);
   });
 
@@ -340,9 +341,8 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const calls: string[] = [];
     const fakes: Readonly<Record<string, (args: readonly string[]) => Promise<unknown>>> = {
       duckdb: async ([, script = ""]) => {
-        for (const m of script.matchAll(/EXPORT DATABASE '([^']+)'/g)) {
+        for (const m of script.matchAll(/EXPORT DATABASE '([^']+)'/g))
           await Bun.write(path.join(m[1] ?? "", "nation.csv"), "n_nationkey,n_name\n0,ALGERIA\n");
-        }
         for (const m of script.matchAll(/ TO '([^']+)'/g)) await Bun.write(m[1] ?? "", "code\nx\n");
       },
       cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), ""),
@@ -364,13 +364,12 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       "parseval_imdb_job parseval_tpcds parseval_tpch dbolympics_sf1",
     );
     const tpch = first.databases.find((d) => d.dbId === "parseval_tpch")?.scripts ?? [];
-    expect(tpch.map((f) => path.basename(f)).join(" ")).toBe("dss.sql tpch.copy.sql dss_ri.sql");
-    expect(await Bun.file(tpch[1] ?? "").text()).toBe(
+    expect(tpch.map((s) => path.basename(s.file)).join()).toBe("dss.sql,tpch.copy.sql,dss_ri.sql");
+    const copies = [tpch[1]?.file ?? "", path.join(cacheDir, "parseval/imdb_job.copy.sql")];
+    expect(await Promise.all(copies.map((file) => Bun.file(file).text()))).toEqual([
       `\\copy "nation" ("n_nationkey", "n_name") FROM '${cacheDir}/parseval/tpch/csv/nation.csv' WITH (FORMAT csv, HEADER true)\n`,
-    );
-    expect(await Bun.file(path.join(cacheDir, "parseval/imdb_job.copy.sql")).text()).toBe(
       `\\copy "aka_name" FROM '${cacheDir}/parseval/imdb/csv/aka_name.csv' WITH (FORMAT csv, ESCAPE '\\')\n`,
-    );
+    ]);
     expect(first.tasks.length).toBe(180 + 409);
     expect(new Set(first.quarantined.map((q) => q.reason))).toEqual(
       new Set(["parseval: no data generator for dsb", "parseval: no data generator for so"]),
@@ -385,7 +384,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const builds: string[] = [];
     const admin: T.DatabaseAdmin = {
       buildDatabase: async (dbId, scripts) => {
-        builds.push(dbId, ...scripts.filter((file) => !existsSync(file)));
+        builds.push(dbId, ...scripts.filter((f) => !existsSync(f) || !f.startsWith(cacheDir)));
         return ok(undefined);
       },
       close: async () => {},
@@ -410,11 +409,10 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const options = { corpusDir: CORPUS, cacheDir, tasksFile, tracks: ["functional" as const] };
     const deps = { adapter, admin, download: refuse, run: refuse };
     const report = await P.prepareCorpus(options, deps);
-    expect(builds.length).toBe(11);
     expect([...new Set(report.quarantined.map((q) => q.reason))]).toEqual(["gold 1 failed: boom"]);
     expect(await M.readTaskManifest(tasksFile)).toEqual(ok(report.manifest));
     const core = report.manifest.tasks.filter((t) => t.profiles.includes("core"));
-    expect(core.length).toBe(30);
+    expect([builds.length, core.length]).toEqual([11, 30]);
     expect(core.some((t) => t.dbId === "defog_broker")).toBe(false);
     expect(report.manifest.tasks.some((t) => t.dbId === "defog_broker")).toBe(true);
     expect(report.manifest.tasks.some((t) => t.efficiencyEligible)).toBe(false);

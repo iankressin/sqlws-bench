@@ -369,7 +369,8 @@ async function prepareTrack(
   rowsOf: (dbId: T.DbId) => Promise<ReadonlyMap<string, number>>,
 ): Promise<TrackOutcome> {
   for (const db of ingest.databases) {
-    const built = await deps.admin.buildDatabase(db.dbId, db.scripts, BUILD_DATABASE_TIMEOUT_MS);
+    const files = db.scripts.map((script) => script.file);
+    const built = await deps.admin.buildDatabase(db.dbId, files, BUILD_DATABASE_TIMEOUT_MS);
     if (!built.ok) throw new Error(`build ${db.dbId} failed: ${built.error.message}`);
   }
   const outcome: TrackOutcome = {

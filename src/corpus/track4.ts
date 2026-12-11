@@ -5,6 +5,8 @@ import {
   brandDbId,
   brandTaskId,
   cached,
+  copyScript,
+  type CsvLayout,
   type DatabasePlan,
   fetchPinned,
   globFiles,
@@ -14,12 +16,12 @@ import {
   parseCsv,
   type PinnedUrl,
   type Quarantine,
-  quoteIdent,
   quoteLiteral,
   runChecked,
   type TaskDraft,
   type TrackIngest,
 } from "./manifest.ts";
+import { gateScript } from "./postgres-air.ts";
 import { readParsevalPairs } from "./verify-datasets.ts";
 
 const DUCKDB_TIMEOUT_MS = 30 * 60_000;
@@ -30,16 +32,12 @@ const IMDB_TGZ: PinnedUrl = {
   url: "https://event.cwi.nl/da/job/imdb.tgz",
   sha256: "25f9d893c54f903366e0c263f88db0d429dbc2b159d4987ebc1e203242a7e988",
 };
-const COPY_NAME = /^[a-z][a-z0-9_]{0,62}$/;
-const COPY_PATH_UNSAFE = /[\n\r\\'"]/;
 const PARSEVAL_REPO = "sfu-db/ParSEval";
 const PARSEVAL_SCHEMA_DIR = "sfu-db/ParSEval/example/postgres/schema";
 const DBOLYMPICS_REPO = "dbolympics/dbolympics";
 const REFERENCE_DIR = "workload/results/sf1/through-2025-Q4";
 const OPTIMIZE_QUESTION =
   "Rewrite the baseline query so that it returns exactly the same result with less work on PostgreSQL 17.";
-
-type CsvLayout = "header" | "backslash_escaped";
 
 // ParSEval's dsb and so pairs have no public data generator, so only these three load.
 const PARSEVAL_DATABASES: Readonly<
@@ -132,42 +130,6 @@ export function renderDbolympics(sql: string): string {
   }
 }
 
-async function headerColumns(csvFile: string): Promise<string[]> {
-  const head = await Bun.file(csvFile)
-    .slice(0, 1 << 16)
-    .text();
-  const [columns] = parseCsv(head.slice(0, head.indexOf("\n")));
-  if (columns === undefined) throw new Error(`${csvFile}: no header line`);
-  return columns;
-}
-
-// A \copy script cannot run under \restrict, so every value in a line must be inert to psql's
-// meta-command parser; columns are null for headerless, backslash-escaped CSV.
-export function copyCommand(csv: string, columns: readonly string[] | null): string {
-  const table = path.basename(csv, ".csv").toLowerCase();
-  const bad = [table, ...(columns ?? [])].find((name) => !COPY_NAME.test(name));
-  if (bad !== undefined) {
-    throw new Error(`unsafe \\copy name ${JSON.stringify(bad)} from ${JSON.stringify(csv)}`);
-  }
-  if (!path.isAbsolute(csv) || COPY_PATH_UNSAFE.test(csv)) {
-    throw new Error(`unsafe \\copy path ${JSON.stringify(csv)}`);
-  }
-  const list = columns === null ? "" : ` (${columns.map(quoteIdent).join(", ")})`;
-  const options = columns === null ? "ESCAPE '\\'" : "HEADER true";
-  return `\\copy ${quoteIdent(table)}${list} FROM ${quoteLiteral(csv)} WITH (FORMAT csv, ${options})`;
-}
-
-// psql's \copy reads the files client-side, so the loader needs no server file access.
-async function copyScript(file: string, csvDir: string, layout: CsvLayout): Promise<string> {
-  const lines: string[] = [];
-  for (const csv of await globFiles(csvDir, "*.csv")) {
-    const columns = layout === "header" ? await headerColumns(csv) : null;
-    lines.push(`${copyCommand(path.resolve(csv), columns)}\n`);
-  }
-  await Bun.write(file, lines.join(""));
-  return file;
-}
-
 async function parsevalData(
   context: IngestContext,
   data: string,
@@ -233,16 +195,20 @@ async function ingestParseval(context: IngestContext): Promise<TrackIngest> {
   for (const name of used) {
     const spec = PARSEVAL_DATABASES[name];
     if (spec === undefined) continue;
-    const schema = (file: string): string =>
-      path.join(context.corpusDir, PARSEVAL_SCHEMA_DIR, file);
+    const schema = (file: string) =>
+      gateScript(
+        path.join(context.corpusDir, PARSEVAL_SCHEMA_DIR, file),
+        path.join(context.cacheDir, "parseval", "schema", file),
+      );
+    const ddl = await schema(spec.ddl);
+    const ri = spec.ri === null ? [] : [await schema(spec.ri)];
     const data = await parsevalData(context, spec.data);
     const copy = await copyScript(
       path.join(context.cacheDir, "parseval", `${name}.copy.sql`),
       data.dir,
       data.layout,
     );
-    const scripts = [schema(spec.ddl), copy, ...(spec.ri === null ? [] : [schema(spec.ri)])];
-    databases.push({ dbId: brandDbId(`parseval_${name}`), scripts });
+    databases.push({ dbId: brandDbId(`parseval_${name}`), scripts: [ddl, copy, ...ri] });
   }
   return { databases, tasks, quarantined, notes: [] };
 }
@@ -325,8 +291,12 @@ async function dbolympicsTasks(repo: string, dbId: DbId): Promise<TaskDraft[]> {
 }
 
 export async function ingestTrack4(context: IngestContext): Promise<TrackIngest> {
-  const parseval = await ingestParseval(context);
   const repo = path.join(context.corpusDir, DBOLYMPICS_REPO);
+  const ddl = await gateScript(
+    path.join(repo, "schema/ddl/postgres.sql"),
+    path.join(context.cacheDir, "dbolympics", "postgres.sql"),
+  );
+  const parseval = await ingestParseval(context);
   const dbId = brandDbId("dbolympics_sf1");
   const csvDir = await dbolympicsCsv(context, repo);
   const copy = await copyScript(
@@ -335,10 +305,7 @@ export async function ingestTrack4(context: IngestContext): Promise<TrackIngest>
     "header",
   );
   return {
-    databases: [
-      ...parseval.databases,
-      { dbId, scripts: [path.join(repo, "schema/ddl/postgres.sql"), copy] },
-    ],
+    databases: [...parseval.databases, { dbId, scripts: [ddl, copy] }],
     tasks: [...parseval.tasks, ...(await dbolympicsTasks(repo, dbId))],
     quarantined: parseval.quarantined,
     notes: [],

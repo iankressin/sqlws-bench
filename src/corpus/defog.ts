@@ -14,6 +14,7 @@ import {
   type TrackIngest,
   writeScript,
 } from "./manifest.ts";
+import { gateScript } from "./postgres-air.ts";
 import { splitSqlStatements } from "./verify-datasets.ts";
 
 const SQL_EVAL_REPO = "defog-ai/sql-eval";
@@ -70,15 +71,17 @@ function columnComments(metadata: unknown, where: string): string[] {
 
 async function databasePlan(context: IngestContext, database: string): Promise<DatabasePlan> {
   const dir = path.join(context.corpusDir, DEFOG_DATA_DIR, database);
+  const cache = path.join(context.cacheDir, "defog");
+  const schema = await gateScript(
+    path.join(dir, `${database}.sql`),
+    path.join(cache, `${database}.sql`),
+  );
   const metadata: unknown = await Bun.file(path.join(dir, `${database}.json`)).json();
   const comments = await writeScript(
-    path.join(context.cacheDir, "defog", `${database}.comments.sql`),
+    path.join(cache, `${database}.comments.sql`),
     columnComments(metadata, `${database}.json`),
   );
-  return {
-    dbId: brandDbId(`defog_${database}`),
-    scripts: [path.join(dir, `${database}.sql`), comments],
-  };
+  return { dbId: brandDbId(`defog_${database}`), scripts: [schema, comments] };
 }
 
 async function questionDrafts(context: IngestContext, stem: string): Promise<TaskDraft[]> {

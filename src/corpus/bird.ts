@@ -1,4 +1,3 @@
-import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { Difficulty } from "../types.ts";
 import {
@@ -8,6 +7,7 @@ import {
   csvRows,
   type DatabasePlan,
   fetchPinned,
+  type GatedScript,
   globFiles,
   type IngestContext,
   jsonField,
@@ -284,33 +284,32 @@ async function splitBirdDump(
   extracted: string,
   cacheDir: string,
   schema: BirdSchema,
-): Promise<string> {
+): Promise<ReadonlyMap<string, GatedScript>> {
   const [dump] = await globFiles(extracted, "**/MINIDEV_postgresql/BIRD_dev.sql");
   if (dump === undefined) throw new Error(`${extracted}: minidev.zip held no BIRD_dev.sql`);
   const owners = new Map(
     [...schema].flatMap(([db, tables]) => [...tables.keys()].map((table) => [table, db] as const)),
   );
-  return cached(path.join(cacheDir, "bird", "split"), async (tmp) => {
-    await mkdir(tmp, { recursive: true });
-    const created = new Set<string>();
-    const route = birdDumpRoute(owners);
-    const outputs = new Map(
-      [...schema.keys()].map((db) => [db, path.join(tmp, `bird_${db}.sql`)] as const),
-    );
-    await splitPgDump(dump, outputs, (statement) => {
-      if (statement.startsWith("CREATE TABLE ")) created.add(publicRelations(statement)[0] ?? "");
-      return route(statement);
-    });
-    const missing = [...owners.keys()].filter((table) => !created.has(table));
-    if (missing.length > 0) throw new Error(`${dump} lacks tables: ${missing.join(", ")}`);
+  const created = new Set<string>();
+  const route = birdDumpRoute(owners);
+  const split = path.join(cacheDir, "bird", "split");
+  const outputs = new Map(
+    [...schema.keys()].map((db) => [db, path.join(split, `bird_${db}.sql`)] as const),
+  );
+  const scripts = await splitPgDump(dump, outputs, (statement) => {
+    if (statement.startsWith("CREATE TABLE ")) created.add(publicRelations(statement)[0] ?? "");
+    return route(statement);
   });
+  const missing = [...owners.keys()].filter((table) => !created.has(table));
+  if (missing.length > 0) throw new Error(`${dump} lacks tables: ${missing.join(", ")}`);
+  return scripts;
 }
 
 export async function ingestBird(context: IngestContext): Promise<TrackIngest> {
   const schema = await readBirdSchema(context.corpusDir);
   const { tasks, quarantined } = await birdTasks(context.corpusDir);
   const extracted = await extractMinidev(context);
-  const splitDir = await splitBirdDump(extracted, context.cacheDir, schema);
+  const splits = await splitBirdDump(extracted, context.cacheDir, schema);
   const notes: string[] = [];
   const databases: DatabasePlan[] = [];
   for (const [database, tables] of schema) {
@@ -318,8 +317,9 @@ export async function ingestBird(context: IngestContext): Promise<TrackIngest> {
     notes.push(...comments.unmatched.map((name) => `bird: no column for description ${name}`));
     const file = path.join(context.cacheDir, "bird", `bird_${database}.comments.sql`);
     const commentFile = await writeScript(file, comments.statements);
-    const dbId = brandDbId(`bird_${database}`);
-    databases.push({ dbId, scripts: [path.join(splitDir, `${dbId}.sql`), commentFile] });
+    const load = splits.get(database);
+    if (load === undefined) throw new Error(`no BIRD split script for ${database}`);
+    databases.push({ dbId: brandDbId(`bird_${database}`), scripts: [load, commentFile] });
   }
   return { databases, tasks, quarantined, notes };
 }
