@@ -1,14 +1,16 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { splitPgDump } from "./bird.ts";
 import {
   brandDbId,
   brandTaskId,
   cached,
+  fetchPinned,
   globFiles,
   type IngestContext,
   jsonField,
   jsonString,
+  type PinnedUrl,
+  psqlRestriction,
   quoteIdent,
   quoteLiteral,
   runChecked,
@@ -16,14 +18,157 @@ import {
   type TrackIngest,
   writeScript,
 } from "./manifest.ts";
+import { CODE, type LexState, scanSql, stripLeadingComments } from "./verify-datasets.ts";
 
-const DUMP_ZIP_URL = "https://popsql-misc.s3.us-east-1.amazonaws.com/postgres_air_2024.sql.zip";
-const DUMP_ZIP_NAME = "postgres_air_2024.sql.zip";
+// The S3 mirror answered 403 when the other downloads were pinned, so no digest could be
+// verified; the ingester refuses the zip and prints its digest until someone pins it here.
+const DUMP_ZIP: PinnedUrl = {
+  url: "https://popsql-misc.s3.us-east-1.amazonaws.com/postgres_air_2024.sql.zip",
+  sha256: null,
+};
 const UNZIP_TIMEOUT_MS = 20 * 60_000;
 const EVAL_REPO = "timescale/text-to-sql-eval";
 const DATASET_DIR = "datasets/postgres_air";
 const CATALOG_FILE = "catalogs/default/postgres_air.yaml";
 const DB_ID = brandDbId("postgres_air");
+
+async function* fileLines(file: string): AsyncGenerator<string> {
+  const decoder = new TextDecoder();
+  let carry = "";
+  for await (const chunk of Bun.file(file).stream()) {
+    const parts = (carry + decoder.decode(chunk, { stream: true })).split("\n");
+    carry = parts.pop() ?? "";
+    yield* parts;
+  }
+  const last = carry + decoder.decode();
+  if (last !== "") yield last;
+}
+
+// The loader runs as its own role, so the dump author's ownership and grants cannot apply.
+const OWNERSHIP = /^(?:GRANT|REVOKE|ALTER DEFAULT PRIVILEGES)\b|\bOWNER TO\b/i;
+const NAME = String.raw`(?:"(?:[^"]|"")+"|[a-z_][a-z0-9_]*)`;
+const COPY_FROM_STDIN = new RegExp(
+  String.raw`^COPY\s+${NAME}(?:\.${NAME})?(?:\s*\(\s*${NAME}(?:\s*,\s*${NAME})*\s*\))?\s+FROM\s+stdin$`,
+  "i",
+);
+// pg_dump's COPY text rows hold only these escapes and no raw CR, so psql can end COPY data
+// only at the lone \. line where the splitter ends it too.
+const COPY_ROW = /^(?:[^\\\r]|\\[\\bfnrtvN])*$/;
+const PG_DUMP_RESTRICT = /^\\(un)?restrict ([A-Za-z0-9]+)$/;
+const BLANK_REST = /^[ \t\r\f\v]*$/;
+
+export type DumpRoute<D> = D | "all";
+type DumpState<D> = {
+  readonly file: string;
+  line: number;
+  lex: LexState;
+  pending: string[];
+  copying: DumpRoute<D> | null;
+  restrictKey: string | null;
+};
+type Routed<D> = { readonly route: DumpRoute<D>; readonly text: string };
+
+function rejectAt<D>(state: DumpState<D>, reason: string): Error {
+  return new Error(`${state.file}:${state.line}: ${reason}`);
+}
+
+// pg_dump 17.6+ wraps its output in \restrict KEY ... \unrestrict KEY. Each output gets its own
+// pair, so the splitter drops this one and refuses every other meta-command.
+function pairRestrict<D>(state: DumpState<D>, line: string): void {
+  const [, un, key = ""] = PG_DUMP_RESTRICT.exec(line) ?? [];
+  if (key !== "" && un === undefined && state.restrictKey === null) state.restrictKey = key;
+  else if (key !== "" && un !== undefined && key === state.restrictKey) state.restrictKey = null;
+  else throw rejectAt(state, `psql meta-command ${JSON.stringify(line.slice(0, 80))}`);
+}
+
+function startsCopyData<D>(state: DumpState<D>, statement: string): boolean {
+  const text = stripLeadingComments(statement);
+  if (!/^COPY\b/i.test(text)) return false;
+  if (COPY_FROM_STDIN.test(text.trimEnd())) return true;
+  throw rejectAt(state, "COPY is not of the form COPY <relation> [(<columns>)] FROM stdin");
+}
+
+function statementLine<D>(
+  state: DumpState<D>,
+  line: string,
+  classify: (statement: string) => DumpRoute<D>,
+): Routed<D> | null {
+  state.pending.push(line);
+  const scan = scanSql(line, state.lex);
+  state.lex = scan.state;
+  if (scan.hazards.length > 0) {
+    throw rejectAt(state, "backslash or ambiguous quoting outside strings, comments and COPY data");
+  }
+  const [end] = scan.ends;
+  if (end === undefined) return null;
+  if (!BLANK_REST.test(line.slice(end + 1))) throw rejectAt(state, "text follows a semicolon");
+  const statement = state.pending.splice(0).join("\n");
+  if (OWNERSHIP.test(statement)) return null;
+  const route = classify(statement);
+  const body = statement.slice(0, statement.length - line.length + end);
+  if (startsCopyData(state, body)) state.copying = route;
+  return { route, text: `${statement}\n` };
+}
+
+function routeLine<D>(
+  state: DumpState<D>,
+  line: string,
+  classify: (statement: string) => DumpRoute<D>,
+): Routed<D> | null {
+  if (line.includes("\0")) throw rejectAt(state, "NUL byte");
+  const copying = state.copying;
+  if (copying !== null) {
+    if (line === "\\.") state.copying = null;
+    else if (!COPY_ROW.test(line))
+      throw rejectAt(state, "COPY data row is not in COPY text format");
+    return { route: copying, text: `${line}\n` };
+  }
+  if (state.pending.length > 0) return statementLine(state, line, classify);
+  if (line.startsWith("\\")) {
+    pairRestrict(state, line);
+    return null;
+  }
+  if (line.trim() === "" || line.startsWith("--")) return null;
+  return statementLine(state, line, classify);
+}
+
+// Streams a plain-format pg_dump into one restricted script per route; "all" statements (session
+// settings) go to every file. Comments and ownership statements are dropped.
+export async function splitPgDump<D>(
+  dumpFile: string,
+  outputs: ReadonlyMap<D, string>,
+  classify: (statement: string) => DumpRoute<D>,
+): Promise<void> {
+  const sinks = [...outputs].map(([route, file]) => ({
+    route,
+    sink: Bun.file(file).writer(),
+    ...psqlRestriction(),
+  }));
+  for (const { sink, open } of sinks) await sink.write(open);
+  const state: DumpState<D> = {
+    file: dumpFile,
+    line: 0,
+    lex: CODE,
+    pending: [],
+    copying: null,
+    restrictKey: null,
+  };
+  for await (const line of fileLines(dumpFile)) {
+    state.line += 1;
+    const out = routeLine(state, line, classify);
+    if (out === null) continue;
+    for (const { route, sink } of sinks) {
+      if (out.route === "all" || out.route === route) await sink.write(out.text);
+    }
+  }
+  if (state.pending.length > 0 || state.copying !== null || state.restrictKey !== null) {
+    throw rejectAt(state, "dump ends inside a statement, COPY data or \\restrict block");
+  }
+  for (const { sink, close } of sinks) {
+    await sink.write(close);
+    await sink.end();
+  }
+}
 
 function describe(entry: unknown, where: string): string {
   return jsonString(entry, "description", where).replace(/\s+/g, " ").trim();
@@ -76,28 +221,19 @@ async function evalTasks(datasetDir: string): Promise<TaskDraft[]> {
   );
 }
 
-// The upstream S3 mirror now answers 403; an operator can drop the zip into the cache instead.
 async function fetchDump(context: IngestContext, dir: string): Promise<string> {
-  const zip = await cached(path.join(dir, DUMP_ZIP_NAME), async (tmp) => {
-    try {
-      await context.download(DUMP_ZIP_URL, tmp);
-    } catch (cause) {
-      throw new Error(`download ${DUMP_ZIP_URL} failed; place ${DUMP_ZIP_NAME} in ${dir}`, {
-        cause,
-      });
-    }
-  });
-  const extracted = await cached(path.join(dir, "extracted"), (tmp) =>
-    runChecked(context, {
+  const extracted = await cached(path.join(dir, "extracted"), async (tmp) => {
+    const zip = await fetchPinned(context, DUMP_ZIP, path.join(dir, "postgres_air_2024.sql.zip"));
+    await runChecked(context, {
       argv: ["unzip", "-q", "-o", zip, "-d", tmp],
       cwd: dir,
       timeoutMs: UNZIP_TIMEOUT_MS,
-    }),
-  );
+    });
+  });
   const dumps = await globFiles(extracted, "**/*.sql");
   const [dump, ...extra] = dumps;
   if (dump === undefined || extra.length > 0) {
-    throw new Error(`${zip}: expected one .sql dump, found ${dumps.length}`);
+    throw new Error(`${extracted}: expected one .sql dump, found ${dumps.length}`);
   }
   return dump;
 }

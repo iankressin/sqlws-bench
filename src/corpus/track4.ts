@@ -6,18 +6,19 @@ import {
   brandTaskId,
   cached,
   type DatabasePlan,
+  fetchPinned,
   globFiles,
   type IngestContext,
   jsonField,
   jsonString,
   parseCsv,
+  type PinnedUrl,
   type Quarantine,
   quoteIdent,
   quoteLiteral,
   runChecked,
   type TaskDraft,
   type TrackIngest,
-  writeScript,
 } from "./manifest.ts";
 import { readParsevalPairs } from "./verify-datasets.ts";
 
@@ -25,7 +26,12 @@ const DUCKDB_TIMEOUT_MS = 30 * 60_000;
 const CARGO_BUILD_TIMEOUT_MS = 45 * 60_000;
 const GENERATE_TIMEOUT_MS = 60 * 60_000;
 const UNTAR_TIMEOUT_MS = 20 * 60_000;
-const IMDB_TGZ_URL = "https://event.cwi.nl/da/job/imdb.tgz";
+const IMDB_TGZ: PinnedUrl = {
+  url: "https://event.cwi.nl/da/job/imdb.tgz",
+  sha256: "25f9d893c54f903366e0c263f88db0d429dbc2b159d4987ebc1e203242a7e988",
+};
+const COPY_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+const COPY_PATH_UNSAFE = /[\n\r\\'"]/;
 const PARSEVAL_REPO = "sfu-db/ParSEval";
 const PARSEVAL_SCHEMA_DIR = "sfu-db/ParSEval/example/postgres/schema";
 const DBOLYMPICS_REPO = "dbolympics/dbolympics";
@@ -135,17 +141,31 @@ async function headerColumns(csvFile: string): Promise<string[]> {
   return columns;
 }
 
+// A \copy script cannot run under \restrict, so every value in a line must be inert to psql's
+// meta-command parser; columns are null for headerless, backslash-escaped CSV.
+export function copyCommand(csv: string, columns: readonly string[] | null): string {
+  const table = path.basename(csv, ".csv").toLowerCase();
+  const bad = [table, ...(columns ?? [])].find((name) => !COPY_NAME.test(name));
+  if (bad !== undefined) {
+    throw new Error(`unsafe \\copy name ${JSON.stringify(bad)} from ${JSON.stringify(csv)}`);
+  }
+  if (!path.isAbsolute(csv) || COPY_PATH_UNSAFE.test(csv)) {
+    throw new Error(`unsafe \\copy path ${JSON.stringify(csv)}`);
+  }
+  const list = columns === null ? "" : ` (${columns.map(quoteIdent).join(", ")})`;
+  const options = columns === null ? "ESCAPE '\\'" : "HEADER true";
+  return `\\copy ${quoteIdent(table)}${list} FROM ${quoteLiteral(csv)} WITH (FORMAT csv, ${options})`;
+}
+
 // psql's \copy reads the files client-side, so the loader needs no server file access.
 async function copyScript(file: string, csvDir: string, layout: CsvLayout): Promise<string> {
   const lines: string[] = [];
   for (const csv of await globFiles(csvDir, "*.csv")) {
-    const table = quoteIdent(path.basename(csv, ".csv").toLowerCase());
-    const columns =
-      layout === "header" ? ` (${(await headerColumns(csv)).map(quoteIdent).join(", ")})` : "";
-    const options = layout === "header" ? "HEADER true" : "ESCAPE '\\'";
-    lines.push(`\\copy ${table}${columns} FROM ${quoteLiteral(csv)} WITH (FORMAT csv, ${options})`);
+    const columns = layout === "header" ? await headerColumns(csv) : null;
+    lines.push(`${copyCommand(path.resolve(csv), columns)}\n`);
   }
-  return writeScript(file, lines);
+  await Bun.write(file, lines.join(""));
+  return file;
 }
 
 async function parsevalData(
@@ -154,10 +174,8 @@ async function parsevalData(
 ): Promise<{ dir: string; layout: CsvLayout }> {
   const dir = path.join(context.cacheDir, "parseval", data);
   if (data === "imdb") {
-    const tgz = await cached(path.join(dir, "imdb.tgz"), (tmp) =>
-      context.download(IMDB_TGZ_URL, tmp),
-    );
     const csvDir = await cached(path.join(dir, "csv"), async (tmp) => {
+      const tgz = await fetchPinned(context, IMDB_TGZ, path.join(dir, "imdb.tgz"));
       await mkdir(tmp, { recursive: true });
       await runChecked(context, {
         argv: ["tar", "-xzf", tgz, "-C", tmp],

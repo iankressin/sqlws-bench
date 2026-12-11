@@ -9,17 +9,26 @@ export type LexState =
 
 export const CODE: LexState = { kind: "code" };
 
-type Step = { readonly state: LexState; readonly next: number; readonly end: number | null };
+// A hazard is an offset where psql may start a meta-command that this lexer cannot rule out.
+type Step = {
+  readonly state: LexState;
+  readonly next: number;
+  readonly end: number | null;
+  readonly hazard?: number;
+};
 
-const CODE_SPECIAL = /;|--|\/\*|'|"|\$/g;
+const CODE_SPECIAL = /;|--|\/\*|'|"|\$|\\/g;
 const COMMENT_MARK = /\/\*|\*\//g;
 const BACKSLASH_OR_QUOTE = /[\\']/g;
-const DOLLAR_TAG = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/;
-const IDENT_CHAR = /[A-Za-z0-9_$]/;
+// psql, like the server, treats every non-ASCII character as a letter in names and dollar tags.
+const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y;
+const IDENT_CHAR = /[A-Za-z0-9_$\u0080-\uffff]/;
+// PostgreSQL ends a -- comment at a carriage return as well as at a newline.
+const LINE_BREAK = /[\r\n]/g;
 
 function lineEnd(text: string, from: number): number {
-  const at = text.indexOf("\n", from);
-  return at < 0 ? text.length : at;
+  LINE_BREAK.lastIndex = from;
+  return LINE_BREAK.exec(text)?.index ?? text.length;
 }
 
 function openQuote(text: string, at: number, quote: string): Step {
@@ -29,8 +38,12 @@ function openQuote(text: string, at: number, quote: string): Step {
   return { state, next: at + 1, end: null };
 }
 
+// After a word character psql may read `$` as part of a name or as a dollar quote after a number.
 function openDollar(text: string, at: number): Step {
-  const tag = IDENT_CHAR.test(text[at - 1] ?? "") ? null : DOLLAR_TAG.exec(text.slice(at, at + 64));
+  if (IDENT_CHAR.test(text[at - 1] ?? ""))
+    return { state: CODE, next: at + 1, end: null, hazard: at };
+  DOLLAR_TAG.lastIndex = at;
+  const tag = DOLLAR_TAG.exec(text);
   if (tag === null) return { state: CODE, next: at + 1, end: null };
   return { state: { kind: "dollar", tag: tag[0] }, next: at + tag[0].length, end: null };
 }
@@ -49,6 +62,8 @@ function stepCode(text: string, from: number): Step {
       return { state: { kind: "comment", depth: 1 }, next: at + 2, end: null };
     case "$":
       return openDollar(text, at);
+    case "\\":
+      return { state: CODE, next: at + 1, end: null, hazard: at };
     default:
       return openQuote(text, at, hit[0]);
   }
@@ -60,8 +75,14 @@ function stepQuoted(text: string, from: number, state: LexState & { kind: "quote
     ? (BACKSLASH_OR_QUOTE.exec(text)?.index ?? -1)
     : text.indexOf(state.close, from);
   if (at < 0) return { state, next: text.length, end: null };
-  if (text[at] === "\\" || text[at + 1] === state.close) return { state, next: at + 2, end: null };
-  return { state: CODE, next: at + 1, end: null };
+  const backslash = text[at] === "\\";
+  // Whether \' closes a string depends on standard_conforming_strings, which a dump can change.
+  const ambiguous =
+    state.close === "'" && (backslash ? text[at + 1] === "'" : text[at - 1] === "\\");
+  const hazard = ambiguous ? { hazard: at } : {};
+  if (backslash || text[at + 1] === state.close)
+    return { state, next: at + 2, end: null, ...hazard };
+  return { state: CODE, next: at + 1, end: null, ...hazard };
 }
 
 function stepComment(text: string, from: number, depth: number): Step {
@@ -89,17 +110,23 @@ function step(text: string, from: number, state: LexState): Step {
   }
 }
 
-// Reports the offset of every top-level semicolon, skipping strings, comments and dollar quotes.
-export function scanSql(text: string, start: LexState): { state: LexState; ends: number[] } {
+// Reports the offset of every top-level semicolon and hazard, skipping strings, comments and
+// dollar quotes.
+export function scanSql(
+  text: string,
+  start: LexState,
+): { state: LexState; ends: number[]; hazards: number[] } {
   let state = start;
   const ends: number[] = [];
+  const hazards: number[] = [];
   for (let i = 0; i < text.length;) {
     const next = step(text, i, state);
     if (next.end !== null) ends.push(next.end);
+    if (next.hazard !== undefined) hazards.push(next.hazard);
     state = next.state;
     i = next.next;
   }
-  return { state, ends };
+  return { state, ends, hazards };
 }
 
 function afterBlockComment(sql: string): string {
@@ -113,7 +140,7 @@ function afterBlockComment(sql: string): string {
   return sql.slice(i);
 }
 
-function stripLeadingComments(sql: string): string {
+export function stripLeadingComments(sql: string): string {
   let rest = sql.trimStart();
   while (rest.startsWith("--") || rest.startsWith("/*")) {
     rest = (

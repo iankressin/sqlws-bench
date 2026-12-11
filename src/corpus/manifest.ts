@@ -161,9 +161,17 @@ export async function globFiles(root: string, pattern: string): Promise<string[]
   return hits.sort().map((hit) => path.join(root, hit));
 }
 
+// psql 17.6+ refuses every meta-command between \restrict KEY and \unrestrict KEY, so a script
+// that carries downloaded or corpus text cannot reach a host shell even if a lexer check misses.
+export function psqlRestriction(): { readonly open: string; readonly close: string } {
+  const key = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString("hex");
+  return { open: `\\restrict ${key}\n`, close: `\\unrestrict ${key}\n` };
+}
+
 export async function writeScript(file: string, statements: readonly string[]): Promise<string> {
+  const { open, close } = psqlRestriction();
   await mkdir(path.dirname(file), { recursive: true });
-  await Bun.write(file, statements.map((statement) => `${statement}\n`).join(""));
+  await Bun.write(file, [open, ...statements.map((statement) => `${statement}\n`), close].join(""));
   return file;
 }
 
@@ -180,6 +188,44 @@ export async function cached(
   await produce(tmp);
   await rename(tmp, dest);
   return dest;
+}
+
+export interface PinnedUrl {
+  readonly url: string;
+  readonly sha256: string | null;
+}
+
+async function fileSha256(file: string): Promise<string> {
+  const hasher = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(file).stream()) hasher.update(chunk);
+  return hasher.digest("hex");
+}
+
+// Hashes the cached file on every use, so a file an operator placed by hand is checked too.
+export async function fetchPinned(
+  context: IngestContext,
+  pin: PinnedUrl,
+  dest: string,
+): Promise<string> {
+  const file = await cached(dest, async (tmp) => {
+    try {
+      await context.download(pin.url, tmp);
+    } catch (cause) {
+      throw new Error(`download ${pin.url} failed; place the file at ${dest} instead`, { cause });
+    }
+  });
+  const actual = await fileSha256(file);
+  if (pin.sha256 === null) {
+    throw new Error(
+      `${file}: no SHA-256 is pinned for ${pin.url}; check the file, then set sha256: "${actual}" in its PinnedUrl under src/corpus`,
+    );
+  }
+  if (actual !== pin.sha256) {
+    throw new Error(
+      `${file}: SHA-256 mismatch for ${pin.url}: expected ${pin.sha256}, actual ${actual}`,
+    );
+  }
+  return file;
 }
 
 export async function runChecked(context: IngestContext, spec: ProcessSpec): Promise<void> {

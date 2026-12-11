@@ -3,12 +3,12 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { birdColumnComments, birdDumpRoute, birdTasks, splitPgDump } from "../src/corpus/bird.ts";
+import * as B from "../src/corpus/bird.ts";
 import { expandDefogGold, ingestDefog } from "../src/corpus/defog.ts";
 import * as M from "../src/corpus/manifest.ts";
-import { ingestPostgresAir, postgresAirComments } from "../src/corpus/postgres-air.ts";
+import { ingestPostgresAir, postgresAirComments, splitPgDump } from "../src/corpus/postgres-air.ts";
 import * as P from "../src/corpus/prepare.ts";
-import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
+import { copyCommand, ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
 import type * as T from "../src/types.ts";
 
@@ -17,6 +17,8 @@ const scratch: string[] = [];
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
 const refuse = (): Promise<never> => Promise.reject(new Error("unexpected external call"));
 const ids = (items: readonly { readonly id: string }[]): string[] => items.map((i) => i.id);
+const failure = (work: Promise<unknown>): Promise<string> => work.then(String, String);
+const fakeDownload = (_: string, dest: string) => Bun.write(dest, "fake").then(() => undefined);
 
 function spec(id: string, extra: Partial<T.TaskSpec> = {}): T.TaskSpec {
   return {
@@ -43,6 +45,9 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
+const restricted = async (file: string): Promise<string[]> =>
+  /^\\restrict ([0-9a-f]{32})\n([\s\S]*)\\unrestrict \1\n$/.exec(await Bun.file(file).text()) ?? [];
+
 function context(cacheDir: string, ports: Partial<M.IngestContext> = {}): M.IngestContext {
   return { corpusDir: CORPUS, cacheDir, download: refuse, run: refuse, ...ports };
 }
@@ -52,12 +57,9 @@ afterAll(async () => {
 });
 
 test("Defog templates expand to every column subset and repeat it in GROUP BY {}", () => {
-  expect(expandDefogGold("SELECT {a, b}, COUNT(*) FROM t GROUP BY {}; SELECT 1")).toEqual([
-    "SELECT a, COUNT(*) FROM t GROUP BY a",
-    "SELECT b, COUNT(*) FROM t GROUP BY b",
-    "SELECT a, b, COUNT(*) FROM t GROUP BY a, b",
-    "SELECT 1",
-  ]);
+  expect(expandDefogGold("SELECT {a, b}, COUNT(*) FROM t GROUP BY {}; SELECT 1").join(" | ")).toBe(
+    "SELECT a, COUNT(*) FROM t GROUP BY a | SELECT b, COUNT(*) FROM t GROUP BY b | SELECT a, b, COUNT(*) FROM t GROUP BY a, b | SELECT 1",
+  );
 });
 
 test("pg_dump splitting routes statements per database and passes COPY data through", async () => {
@@ -79,12 +81,15 @@ COPY public."order" (order_id) FROM stdin;
 \\.
 GRANT ALL ON SCHEMA public TO PUBLIC;
 `;
-  await Bun.write(path.join(dir, "dump.sql"), dump);
+  await Bun.write(path.join(dir, "dump.sql"), `${dump}\\unrestrict k3y\n`);
   const out = (db: string): string => path.join(dir, `${db}.sql`);
   const outputs = new Map(["financial", "card_games"].map((db) => [db, out(db)] as const));
   const owners = new Map(Object.entries({ order: "financial", cards: "card_games" }));
-  await splitPgDump(path.join(dir, "dump.sql"), outputs, birdDumpRoute(owners));
-  expect(await Bun.file(out("financial")).text()).toBe(`SET statement_timeout = 0;
+  await splitPgDump(path.join(dir, "dump.sql"), outputs, B.birdDumpRoute(owners));
+  const [, key, financial] = await restricted(out("financial"));
+  const [, cardsKey, cards] = await restricted(out("card_games"));
+  expect(key).not.toBe(cardsKey);
+  expect(financial).toBe(`SET statement_timeout = 0;
 CREATE TABLE public."order" (
     order_id bigint NOT NULL
 );
@@ -93,11 +98,41 @@ COPY public."order" (order_id) FROM stdin;
 -- not a comment inside COPY
 \\.
 `);
-  expect(await Bun.file(out("card_games")).text()).toBe(`SET statement_timeout = 0;
+  expect(cards).toBe(`SET statement_timeout = 0;
 CREATE SEQUENCE public.cards_id_seq
     START WITH 1;
 CREATE TABLE public.cards (id integer, note text DEFAULT 'a;b');
 `);
+});
+
+test.each([
+  ["SET a = 1;\n\\! touch /tmp/pwned\n", 2],
+  ["CREATE TABLE t (\n\\! touch /tmp/pwned\n);\n", 2],
+  ["SELECT 1 \\! touch /tmp/pwned\n;\n", 1],
+  ["CREATE TABLE t ( -- note\r\\! touch /tmp/pwned\n);\n", 1],
+  ["SELECT 'a\0'\n' \\! touch /tmp/pwned';\n", 1],
+  ["SET standard_conforming_strings = off;\nSELECT 'a\\'' \\! touch /tmp/pwned #'\n;\n", 2],
+  ["SELECT é$t$ \\! touch /tmp/pwned $t$;\n", 1],
+  ["SELECT 1$t$ ' $t$;\n\\! touch /tmp/pwned\n';\n", 1],
+  ["SELECT 1; COPY t FROM stdin;\nx'\n\\.\n\\! touch /tmp/pwned\n';\n", 1],
+  ["COPY/**/t FROM stdin;\n\\! touch /tmp/pwned\n\\.\n", 1],
+  ["COPY t (a) FROM stdin;\n\\.\r\n\\! touch /tmp/pwned\n\\.\n", 2],
+  ["\\restrict a1\nSELECT 1;\n\\unrestrict b2\n", 3],
+  ["\\restrict a1\nSELECT 1;\n", 2],
+])("pg_dump splitting rejects psql meta-commands it cannot rule out: %j", async (dump, line) => {
+  const file = path.join(await tempDir(), "dump.sql");
+  await Bun.write(file, dump);
+  const split = splitPgDump(file, new Map([["db", `${file}.out`]]), () => "db");
+  expect(await failure(split)).toStartWith(`Error: ${file}:${line}: `);
+});
+
+test.each([
+  ["/c/nation\n\\! touch pwned.csv", null, "name"],
+  ["/c/nation.csv", ["n_name\n\\! touch /tmp/pwned"], "name"],
+  ["c/nation.csv", null, "path"],
+  ["/c/it's/nation.csv", null, "path"],
+] as const)("\\copy lines refuse names and paths psql could misparse: %j", (csv, columns, bad) => {
+  expect(() => copyCommand(csv, columns)).toThrow(`unsafe \\copy ${bad}`);
 });
 
 test("dbolympics rendering expands all 18 points innermost first, skipping strings", () => {
@@ -133,14 +168,7 @@ test("reference results compare the way dbolympics' own checker does", () => {
     { kind: "json", value: '{"b":1,"a":[1,2]}' },
   ];
   const table: T.CanonicalTable = { columns: [], rows: [row] };
-  const reference = [
-    "9.43347",
-    "0.1000",
-    "2023-01-03 09:00:00.41114",
-    "t",
-    "",
-    '{"a": [1, 2], "b": 1}',
-  ];
+  const reference = '9.43347|0.1000|2023-01-03 09:00:00.41114|t||{"a": [1, 2], "b": 1}'.split("|");
   expect(P.referenceMismatch(table, [["9007199254740993", ...reference]])).toBeNull();
   expect(P.referenceMismatch(table, [["9007199254740992", ...reference]])).toStartWith("row 1: ");
   expect(
@@ -151,10 +179,8 @@ test("reference results compare the way dbolympics' own checker does", () => {
 
 test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name and line", async () => {
   const file = path.join(await tempDir(), "tasks.jsonl");
-  const written = await M.writeTaskManifest(file, [
-    spec("d:b", { difficulty: "hard" }),
-    spec("d:a"),
-  ]);
+  const tasks = [spec("d:b", { difficulty: "hard" }), spec("d:a")];
+  const written = await M.writeTaskManifest(file, tasks);
   expect(ids(written.tasks)).toEqual(["d:a", "d:b"]);
   expect(await M.readTaskManifest(file)).toEqual(ok(written));
   const good = JSON.stringify(spec("d:a"));
@@ -208,17 +234,15 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const defog = await ingestDefog(context(cacheDir));
     expect([defog.tasks.length, defog.databases.length]).toEqual([314, 11]);
     const merchant = defog.tasks.find((t) => t.id === "defog:instruct_advanced:53");
-    expect(merchant?.goldSql.map((sql) => /GROUP BY ([^)]*)\)/.exec(sql)?.[1])).toEqual([
-      "m.mid, m.category",
-      "m.name, m.category",
-      "m.mid, m.name, m.category",
-    ]);
-    const comments = await Bun.file(path.join(cacheDir, "defog/academic.comments.sql")).text();
-    expect(comments.match(/^COMMENT ON COLUMN /gm)?.length).toBe(42);
+    expect(merchant?.goldSql.map((sql) => /GROUP BY ([^)]*)\)/.exec(sql)?.[1]).join(" | ")).toBe(
+      "m.mid, m.category | m.name, m.category | m.mid, m.name, m.category",
+    );
+    const [, , comments] = await restricted(path.join(cacheDir, "defog/academic.comments.sql"));
+    expect(comments?.match(/^COMMENT ON COLUMN /gm)?.length).toBe(42);
   });
 
   test("BIRD overlays the noise-study fixes and quarantines wrong gold", async () => {
-    const { tasks, quarantined } = await birdTasks(CORPUS);
+    const { tasks, quarantined } = await B.birdTasks(CORPUS);
     const byId = (id: string) => tasks.find((t) => t.id === id);
     expect(byId("bird:186")?.goldSql).toEqual([
       "SELECT CAST(SUM(CASE WHEN a.frequency = 'POPLATEK TYDNE' THEN 1 ELSE 0 END) AS REAL) * 100 / COUNT(DISTINCT c.client_id) AS percentage FROM account a JOIN disp d ON a.account_id = d.account_id JOIN client c ON d.client_id = c.client_id WHERE c.gender = 'M'",
@@ -241,7 +265,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const dir = "niklaswretblad/the-effects-of-noise-in-text-to-SQL/datasets/database_description";
     const text = await Bun.file(path.join(CORPUS, dir, "loan.csv")).text();
     const columns = ["loan_id", "account_id", "date", "amount", "duration", "payments", "status"];
-    const { statements, unmatched } = birdColumnComments(text, "loan", columns);
+    const { statements, unmatched } = B.birdColumnComments(text, "loan", columns);
     expect(unmatched).toEqual([]);
     expect(statements.map((s) => /"loan"\."([^"]+)"/.exec(s)?.[1])).toEqual(columns);
     expect(statements[3]).toBe(
@@ -273,17 +297,13 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const text =
       "-- truth: not-equivalent\n-- binding: gather\nSELECT 1 /* a; /* b; */ c; */;\nSELECT $$;$$;";
     const nested = V.parseSqleqPair(text, "x.sql");
-    expect([nested.truth, nested.binding, nested.q1, nested.q2]).toEqual([
-      "not-equivalent",
-      "gather",
-      "SELECT 1 /* a; /* b; */ c; */",
-      "SELECT $$;$$",
-    ]);
+    expect([nested.truth, nested.binding, nested.q1, nested.q2].join(" | ")).toBe(
+      "not-equivalent | gather | SELECT 1 /* a; /* b; */ c; */ | SELECT $$;$$",
+    );
     const flex = await V.readFlexPairs(CORPUS);
     const negatives = flex.filter((p) => !p.executionMatch && p.verdict === "correct");
-    expect([flex.length, flex.filter((p) => p.executionMatch).length, negatives.length]).toEqual([
-      200, 100, 17,
-    ]);
+    const matched = flex.filter((p) => p.executionMatch).length;
+    expect([flex.length, matched, negatives.length]).toEqual([200, 100, 17]);
     const parseval = await V.readParsevalPairs(CORPUS);
     expect([parseval.length, parseval.filter((p) => p.equivalent).length]).toEqual([280, 224]);
   });
@@ -297,11 +317,22 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       `COMMENT ON TABLE "postgres_air"."booking_leg" IS 'Each row in booking_leg represents an individual flight segment tied to a booking and flight.';`,
     );
     const failing = context(await tempDir(), { download: () => Promise.reject(new Error("403")) });
-    const outcome = await ingestPostgresAir(failing).then(
-      () => "resolved",
-      (error: unknown) => String(error),
+    expect(await failure(ingestPostgresAir(failing))).toContain("sql.zip instead");
+  });
+
+  test("downloads must match their pinned SHA-256; an unpinned one prints its digest", async () => {
+    const dir = await tempDir();
+    const fake = context(dir, { download: fakeDownload });
+    const actual = M.sha256Hex("fake");
+    expect(await M.fetchPinned(fake, { url: "u", sha256: actual }, `${dir}/u`)).toBe(`${dir}/u`);
+    await Bun.write(path.join(dir, "bird/minidev.zip"), "fake");
+    expect(await failure(B.ingestBird(fake))).toContain(
+      `expected cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f, actual ${actual}`,
     );
-    expect(outcome).toContain("place postgres_air_2024.sql.zip in");
+    expect(await failure(ingestTrack4(fake))).toContain(
+      `expected 25f9d893c54f903366e0c263f88db0d429dbc2b159d4987ebc1e203242a7e988, actual ${actual}`,
+    );
+    expect(await failure(ingestPostgresAir(fake))).toContain(`set sha256: "${actual}"`);
   });
 
   test("Track 4 runs each external step once and reuses the cache after", async () => {
@@ -314,7 +345,6 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
         }
         for (const m of script.matchAll(/ TO '([^']+)'/g)) await Bun.write(m[1] ?? "", "code\nx\n");
       },
-      tar: (args) => Bun.write(path.join(args[3] ?? "", "aka_name.csv"), '1,2,"S, J",,a,b,c,d\n'),
       cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), ""),
       generate: (args) => mkdir(path.join(args[4] ?? "", "user_statuses"), { recursive: true }),
       pgarrays: (args) => mkdir(args[3] ?? "", { recursive: true }),
@@ -326,24 +356,15 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       await fakes[name]?.(args);
       return ok(undefined);
     };
-    const downloads: string[] = [];
-    const download = async (url: string, dest: string) => {
-      downloads.push(url);
-      await Bun.write(dest, "tgz");
-    };
-    const first = await ingestTrack4(context(cacheDir, { run, download }));
-    expect(await ingestTrack4(context(cacheDir, { run, download }))).toEqual(first);
-    expect(calls.join(" ")).toBe("tar duckdb duckdb cargo generate pgarrays duckdb");
-    expect(downloads).toEqual(["https://event.cwi.nl/da/job/imdb.tgz"]);
+    await Bun.write(path.join(cacheDir, "parseval/imdb/csv/aka_name.csv"), '1,2,"S, J",,a,b\n');
+    const first = await ingestTrack4(context(cacheDir, { run }));
+    expect(await ingestTrack4(context(cacheDir, { run }))).toEqual(first);
+    expect(calls.join(" ")).toBe("duckdb duckdb cargo generate pgarrays duckdb");
     expect(first.databases.map((d) => String(d.dbId)).join(" ")).toBe(
       "parseval_imdb_job parseval_tpcds parseval_tpch dbolympics_sf1",
     );
     const tpch = first.databases.find((d) => d.dbId === "parseval_tpch")?.scripts ?? [];
-    expect(tpch.map((file) => path.basename(file))).toEqual([
-      "dss.sql",
-      "tpch.copy.sql",
-      "dss_ri.sql",
-    ]);
+    expect(tpch.map((f) => path.basename(f)).join(" ")).toBe("dss.sql tpch.copy.sql dss_ri.sql");
     expect(await Bun.file(tpch[1] ?? "").text()).toBe(
       `\\copy "nation" ("n_nationkey", "n_name") FROM '${cacheDir}/parseval/tpch/csv/nation.csv' WITH (FORMAT csv, HEADER true)\n`,
     );
@@ -387,17 +408,10 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     };
     const tasksFile = path.join(cacheDir, "tasks.jsonl");
     const options = { corpusDir: CORPUS, cacheDir, tasksFile, tracks: ["functional" as const] };
-    const report = await P.prepareCorpus(options, {
-      adapter,
-      admin,
-      download: refuse,
-      run: refuse,
-    });
+    const deps = { adapter, admin, download: refuse, run: refuse };
+    const report = await P.prepareCorpus(options, deps);
     expect(builds.length).toBe(11);
-    expect(report.quarantined.length).toBeGreaterThan(0);
-    expect(new Set(report.quarantined.map((q) => q.reason))).toEqual(
-      new Set(["gold 1 failed: boom"]),
-    );
+    expect([...new Set(report.quarantined.map((q) => q.reason))]).toEqual(["gold 1 failed: boom"]);
     expect(await M.readTaskManifest(tasksFile)).toEqual(ok(report.manifest));
     const core = report.manifest.tasks.filter((t) => t.profiles.includes("core"));
     expect(core.length).toBe(30);

@@ -7,10 +7,12 @@ import {
   cached,
   csvRows,
   type DatabasePlan,
+  fetchPinned,
   globFiles,
   type IngestContext,
   jsonField,
   jsonString,
+  type PinnedUrl,
   type Quarantine,
   quoteIdent,
   quoteLiteral,
@@ -19,9 +21,13 @@ import {
   type TrackIngest,
   writeScript,
 } from "./manifest.ts";
-import { CODE, type LexState, readFlexPairs, scanSql } from "./verify-datasets.ts";
+import { type DumpRoute, splitPgDump } from "./postgres-air.ts";
+import { readFlexPairs } from "./verify-datasets.ts";
 
-const MINIDEV_ZIP_URL = "https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip";
+const MINIDEV_ZIP: PinnedUrl = {
+  url: "https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip",
+  sha256: "cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f",
+};
 const UNZIP_TIMEOUT_MS = 30 * 60_000;
 const IBM_REPO = "IBM/text2sql-eval-toolkit";
 const IBM_TASKS = "data/benchmarks/bird_mini_dev_postgres.json";
@@ -35,70 +41,6 @@ const DIFFICULTY: ReadonlyMap<string, Difficulty> = new Map([
   ["challenging", "hard"],
 ]);
 
-async function* fileLines(file: string): AsyncGenerator<string> {
-  const decoder = new TextDecoder();
-  let carry = "";
-  for await (const chunk of Bun.file(file).stream()) {
-    const parts = (carry + decoder.decode(chunk, { stream: true })).split("\n");
-    carry = parts.pop() ?? "";
-    yield* parts;
-  }
-  const last = carry + decoder.decode();
-  if (last !== "") yield last;
-}
-
-// The loader runs as its own role, so the dump author's ownership and grants cannot apply.
-const OWNERSHIP = /^(?:GRANT|REVOKE|ALTER DEFAULT PRIVILEGES)\b|\bOWNER TO\b/i;
-const COPY_FROM_STDIN = /^COPY\b[\s\S]*\bFROM\s+stdin;$/i;
-
-type Route<D> = D | "all";
-type DumpState<D> = { lex: LexState; pending: string[]; copying: Route<D> | null };
-
-function routeLine<D>(
-  state: DumpState<D>,
-  line: string,
-  classify: (statement: string) => Route<D>,
-): { readonly route: Route<D>; readonly text: string } | null {
-  if (state.copying !== null) {
-    const route = state.copying;
-    if (line === "\\.") state.copying = null;
-    return { route, text: `${line}\n` };
-  }
-  const blank = line.trim() === "" || line.startsWith("--") || line.startsWith("\\");
-  if (state.pending.length === 0 && blank) return null;
-  state.pending.push(line);
-  const scan = scanSql(line, state.lex);
-  state.lex = scan.state;
-  if (state.lex.kind !== "code" || scan.ends.length === 0) return null;
-  const statement = state.pending.splice(0).join("\n");
-  if (OWNERSHIP.test(statement)) return null;
-  const route = classify(statement);
-  if (COPY_FROM_STDIN.test(statement.trimEnd())) state.copying = route;
-  return { route, text: `${statement}\n` };
-}
-
-// Streams a plain-format pg_dump into one file per route; "all" statements (session settings)
-// go to every file. psql meta-commands, comments and ownership statements are dropped.
-export async function splitPgDump<D>(
-  dumpFile: string,
-  outputs: ReadonlyMap<D, string>,
-  classify: (statement: string) => Route<D>,
-): Promise<void> {
-  const sinks = [...outputs].map(([route, file]) => [route, Bun.file(file).writer()] as const);
-  const state: DumpState<D> = { lex: CODE, pending: [], copying: null };
-  for await (const line of fileLines(dumpFile)) {
-    const out = routeLine(state, line, classify);
-    if (out === null) continue;
-    for (const [target, sink] of sinks) {
-      if (out.route === "all" || out.route === target) await sink.write(out.text);
-    }
-  }
-  for (const [, sink] of sinks) await sink.end();
-  if (state.pending.length > 0 || state.copying !== null) {
-    throw new Error(`${dumpFile}: dump ends inside a statement or COPY block`);
-  }
-}
-
 const PUBLIC_RELATION = /\bpublic\.(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*))/g;
 
 function publicRelations(statement: string): string[] {
@@ -111,7 +53,7 @@ function publicRelations(statement: string): string[] {
 // databases, and a sequence such as cards_id_seq belongs to its longest table-name prefix.
 export function birdDumpRoute(
   owners: ReadonlyMap<string, string>,
-): (statement: string) => Route<string> {
+): (statement: string) => DumpRoute<string> {
   const byLength = [...owners.keys()].sort((a, b) => b.length - a.length);
   return (statement) => {
     const names = publicRelations(statement);
@@ -299,17 +241,15 @@ export async function birdTasks(
 
 async function extractMinidev(context: IngestContext): Promise<string> {
   const dir = path.join(context.cacheDir, "bird");
-  const zip = await cached(path.join(dir, "minidev.zip"), (tmp) =>
-    context.download(MINIDEV_ZIP_URL, tmp),
-  );
   const members = ["*/MINIDEV_postgresql/BIRD_dev.sql", "*/database_description/*"];
-  return cached(path.join(dir, "minidev"), (tmp) =>
-    runChecked(context, {
+  return cached(path.join(dir, "minidev"), async (tmp) => {
+    const zip = await fetchPinned(context, MINIDEV_ZIP, path.join(dir, "minidev.zip"));
+    await runChecked(context, {
       argv: ["unzip", "-q", "-o", zip, ...members, "-d", tmp],
       cwd: dir,
       timeoutMs: UNZIP_TIMEOUT_MS,
-    }),
-  );
+    });
+  });
 }
 
 function decodeDescription(bytes: Uint8Array): string {
