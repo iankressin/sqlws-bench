@@ -299,16 +299,19 @@ describe("leaderboards and deltas", () => {
     const rows = [
       graded({ task: "t1", correctness: EXEC_ERROR }),
       graded({ task: "t2" }),
-      graded({ task: "t1", aug: "skills" }),
+      graded({ task: "t1", aug: "skills", provenance: "cli_stream_unverified" }),
       graded({ task: "t3", aug: "skills" }),
     ];
     const stats = report(rows);
     expect(stats.augmentationDeltas.map((d) => [d.baseline, d.compared, d.sharedTasks])).toEqual([
       ["claude@raw", "claude@skills", 1],
     ]);
-    expect(cell(renderMarkdown(stats), "Raw vs augmented", "claude", "Verified EX %")).toBe(
+    const deltaCell = (column: string): string =>
+      cell(renderMarkdown(stats), "Raw vs augmented", "claude", column);
+    expect([deltaCell("Verified EX %"), deltaCell("Provenance")]).toEqual([
       "0.0 to 100.0 (+100.0)",
-    );
+      "cli_stream_unverified (1 of 2)",
+    ]);
   });
 
   test("harness deltas pair each CLI preset with api-agent presets on the same model", () => {
@@ -370,7 +373,8 @@ describe("rendering", () => {
     expect(html.match(/<script[^>]*>/g)).toEqual(["<script>"]);
     expect(html).not.toMatch(/https?:|<link|@import/);
     const markdown = renderMarkdown(report(rows));
-    expect(markdown).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(markdown).toContain("&lt;img src=x onerror=alert(1)>");
+    expect(markdown).not.toContain("<img");
     expect(section(markdown, "Verified EX % by SQL feature tag")).toContain("No entries.");
     for (const text of [markdown, html]) {
       expect(text).not.toMatch(/[\u2013\u2014]|\p{Extended_Pictographic}/u);

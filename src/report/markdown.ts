@@ -200,7 +200,8 @@ function entryTable(
 
 function deltaProvenance({ baselineSummary, comparedSummary }: DeltaRow): string {
   const unverified = baselineSummary.unverifiedTrials + comparedSummary.unverifiedTrials;
-  return unverified === 0 ? "wire_verified" : `cli_stream_unverified (${unverified} trials)`;
+  const total = baselineSummary.trialCount + comparedSummary.trialCount;
+  return unverified === 0 ? "wire_verified" : `cli_stream_unverified (${unverified} of ${total})`;
 }
 
 function deltaTable(head: TableHead, groupTitle: string, rows: readonly DeltaRow[]): ReportTable {
@@ -345,12 +346,11 @@ const MARKDOWN_ESCAPES: Readonly<Record<string, string>> = {
   "\\": "\\\\",
   "|": "\\|",
   "<": "&lt;",
-  ">": "&gt;",
   "&": "&amp;",
 };
 
 function markdownCell(text: string): string {
-  return text.replace(/[\\|<>&]/g, (char) => MARKDOWN_ESCAPES[char] ?? char).replace(/\s+/g, " ");
+  return text.replace(/[\\|<&]/g, (char) => MARKDOWN_ESCAPES[char] ?? char).replace(/\s+/g, " ");
 }
 
 function markdownSection(table: ReportTable): string {

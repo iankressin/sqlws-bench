@@ -27,7 +27,8 @@ h2 { font-size: 1.15rem; margin-top: 2rem; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--line); padding: 4px 10px; text-align: left; vertical-align: top; }
-td { white-space: pre-wrap; max-width: 60ch; overflow-wrap: anywhere; }
+td { white-space: nowrap; }
+#trials-table td { white-space: pre-wrap; max-width: 60ch; overflow-wrap: anywhere; }
 th button { font: inherit; font-weight: 600; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 th button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input[type="search"] { font: inherit; padding: 4px 8px; margin-bottom: 8px; color: var(--fg); background: var(--bg); border: 1px solid var(--line); }
