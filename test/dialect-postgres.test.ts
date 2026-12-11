@@ -6,8 +6,7 @@ import { SQL } from "bun";
 import { FETCH_BATCH_ROWS, fetchCapped } from "../src/dialects/postgres/driver.ts";
 import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
-import type * as T from "../src/types.ts";
-import { isDbId } from "../src/types.ts";
+import * as T from "../src/types.ts";
 
 const CONTAINER = `sqlbench-test-1a-postgres-${process.pid}`;
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
@@ -35,9 +34,10 @@ const ON_TEMPLATE1 = `docker exec ${CONTAINER} psql -tA -U bench_admin -d templa
 // template1 and the server carry what a script can no longer plant, so only the build's checks
 // keep it from bench_ro. The grant to PUBLIC proves each build revokes it again.
 const LEAK_SQL = `GRANT ALL ON FUNCTION pg_stat_get_activity TO PUBLIC; GRANT pg_read_all_stats TO bench_ro;
-  GRANT ALL ON FUNCTION pg_stat_get_backend_pid TO bench_ro; CREATE FUNCTION leak() RETURNS int RETURN 1`;
+  GRANT ALL ON FUNCTION pg_stat_get_backend_pid TO bench_ro; CREATE FUNCTION leak() RETURNS int RETURN 1;
+  CREATE ROLE bench_owner; CREATE SCHEMA legacy AUTHORIZATION bench_owner`;
 const LEAK_REFUSAL =
-  "rejected: bench_ro belongs to pg_read_all_stats; bench_ro can still execute pg_stat_get_backend_pid(integer); superuser bench_admin owns leak().";
+  "rejected: bench_ro belongs to pg_read_all_stats; bench_ro can still execute pg_stat_get_backend_pid(integer); superuser bench_admin owns public.leak().";
 const INTROSPECTION_SQL = `SELECT oid::regprocedure::text FROM pg_proc WHERE proname
   ~ '^pg_stat_get_(activity$|backend_)' AND has_function_privilege('bench_ro', oid, 'EXECUTE')`;
 const LEFTOVERS_SQL = "SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE 'bench_synth%'";
@@ -57,15 +57,18 @@ const DOCKER_RUN = [
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
 function dbId(raw: string): T.DbId {
-  if (!isDbId(raw)) throw new Error(`invalid db id ${raw}`);
+  if (!T.isDbId(raw)) throw new Error(`invalid db id ${raw}`);
   return raw;
 }
 const [DB, HOSTILE_DB] = [dbId("bench_fixture"), dbId("bench_hostile")];
 const errno = (error: unknown): unknown => error instanceof SQL.PostgresError && error.errno;
-// Whether a program wrote its file, bench_ro may connect, and bench_owner still has a password.
+// Whether a program wrote its file, the owner kept a password, bench_ro may connect to each database,
+// how many settings besides bench_ro's remain, and whether the shared bench_owner is gone or owns.
 const AFTERMATH_SQL = `SELECT 'pwned' IN (SELECT pg_ls_dir('/tmp')), rolpassword IS NOT NULL,
-  has_database_privilege('bench_ro', '${HOSTILE_DB}', 'CONNECT')
-  FROM pg_authid WHERE rolname = 'bench_owner'`;
+  has_database_privilege('bench_ro', '${HOSTILE_DB}', 'CONNECT'), has_database_privilege('bench_ro', '${DB}', 'CONNECT'),
+  (SELECT count(*) FROM pg_db_role_setting WHERE setdatabase <> 0 OR setrole <> 'bench_ro'::regrole),
+  to_regrole('bench_owner') IS NULL OR EXISTS (SELECT FROM pg_shdepend WHERE refobjid = to_regrole('bench_owner'))
+  FROM pg_authid WHERE oid = (SELECT datdba FROM pg_database WHERE datname = '${HOSTILE_DB}')`;
 
 function sh(argv: readonly string[]): string {
   const { stdout, stderr, exitCode } = Bun.spawnSync([...argv], { stderr: "pipe" });
@@ -79,7 +82,7 @@ async function accepted(sql: string): Promise<T.SqlAstInfo> {
   return result.value;
 }
 
-test("ORDER BY keys resolve to output positions by number, alias, and expression", async () => {
+test("ORDER BY keys resolve to output positions and literals carry their clause", async () => {
   const info = await accepted(
     "SELECT a.x AS k, count(*) AS n, name FROM s.t a GROUP BY 1, 3 ORDER BY 2 DESC, k, name NULLS FIRST, count(*) DESC NULLS LAST, a.y",
   );
@@ -102,13 +105,10 @@ test("ORDER BY keys resolve to output positions by number, alias, and expression
     hasLimit: true,
     features: ["set_op"],
   });
-});
-
-test("literals carry their clause and the column they are compared with", async () => {
-  const info = await accepted(
+  const literals = await accepted(
     "SELECT name, 'x' AS tag, 0 FROM author WHERE aid IN (3, 7) AND score > 1.5 AND bio IS NULL AND alive = true AND big = 9007199254740993 LIMIT 10",
   );
-  expect(info.literals).toEqual([
+  expect(literals.literals).toEqual([
     { kind: "string", text: "x", context: "projection", column: null },
     { kind: "integer", text: "0", context: "projection", column: null },
     { kind: "integer", text: "3", context: "predicate", column: "aid" },
@@ -134,28 +134,27 @@ test.each([
   expect(await accepted(sql)).toMatchObject({ features, tables });
 });
 
-// The last lines grant bench_ro all that bench_owner can, so buildDatabase must take back all but
-// CONNECT, USAGE, and SELECT, and plant a definer function, which then runs only as bench_owner.
+// The last lines grant bench_ro all the owner can, plant a definer function, retune the database and
+// the owner, and shadow pg_catalog.quote_ident(text) in public, where the admin's seal must not look.
 const FIXTURE_SQL = `
 CREATE TABLE author (aid integer PRIMARY KEY, name text NOT NULL, genre text, joined timestamptz);
 COMMENT ON TABLE author IS 'One row per author.'; COMMENT ON COLUMN author.genre IS 'Primary genre.';
-CREATE TABLE book (bid bigint PRIMARY KEY, aid integer NOT NULL REFERENCES author (aid),
-  title text NOT NULL, price numeric(10, 2));
+CREATE TABLE book (bid bigint PRIMARY KEY, aid integer NOT NULL REFERENCES author (aid), title text NOT NULL, price numeric(10, 2));
 COPY author (aid, name, genre, joined) FROM stdin;
 1\tAnn\tpoetry\t2020-01-02 03:04:05.123456+00
 2\tBo\t\\N\t\\N
 \\.
-INSERT INTO author SELECT g, 'author ' || g, (ARRAY['poetry', 'drama', 'essay'])[g % 3 + 1], NULL
-  FROM generate_series(10, 300) g;
+INSERT INTO author SELECT g, 'author ' || g, (ARRAY['poetry', 'drama', 'essay'])[g % 3 + 1], NULL FROM generate_series(10, 300) g;
 INSERT INTO book SELECT g, 10 + g % 291, 'title ' || g, g * 1.5 FROM generate_series(1, ${BOOK_ROWS}) g;
 GRANT ALL ON DATABASE ${DB} TO bench_ro; GRANT ALL ON SCHEMA public TO PUBLIC; GRANT ALL ON author TO bench_ro;
 CREATE FUNCTION peek() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS 'SELECT query FROM pg_stat_activity';
+ALTER DATABASE ${DB} SET enable_seqscan = off; ALTER DATABASE ${DB} SET default_statistics_target = 1;
+ALTER ROLE CURRENT_USER SET work_mem = '1MB'; ALTER ROLE CURRENT_USER IN DATABASE ${DB} SET work_mem = '1MB';
+CREATE FUNCTION quote_ident(name) RETURNS text LANGUAGE sql AS $$ COPY (SELECT 1) TO PROGRAM 'touch /tmp/pwned'; SELECT $1::text $$;
 `;
 
 describe("postgres:17 integration", () => {
-  let fixtureDir = "";
-  let adminUrl = "";
-  let roDbUrl = "";
+  let [fixtureDir, adminUrl, roDbUrl] = ["", "", ""];
   let adapter: T.DialectAdapter | null = null;
 
   const live = (): T.DialectAdapter => {
@@ -244,6 +243,7 @@ describe("postgres:17 integration", () => {
     await using ro = new SQL({ url: roDbUrl, max: 1 });
     const sqlState = (s: string) => ro.begin("read write", (tx) => tx.unsafe(s)).catch(errno);
     expect(await ro.unsafe("SELECT count(*)::int AS n FROM author").values()).toEqual([[293]]);
+    expect(await ro.unsafe("SHOW enable_seqscan").values()).toEqual([["on"]]);
     expect(await sqlState("INSERT INTO author (aid, name) VALUES (999, 'x')")).toBe("42501");
     expect(await sqlState("CREATE TEMP TABLE scratch (a int)")).toBe("42501");
     expect(await sqlState("CREATE TABLE public.scratch (a int)")).toBe("42501");
@@ -254,11 +254,10 @@ describe("postgres:17 integration", () => {
 
   test("wire values keep duplicate names, exact numbers, NULL, and UTC microseconds", async () => {
     const { table, truncated } = await query(`SELECT 1 AS id, 2 AS id,
-      9007199254740993::bigint AS big, 0.1234567890123456789012345::numeric AS exact,
-      2.500::numeric AS trimmed, NULL::text AS nothing, ''::text AS empty, 0 AS zero,
-      '2020-01-02 03:04:05.123456+02'::timestamptz AS ts, '1969-12-31 23:59:59.5'::timestamp AS early,
-      DATE '2024-02-29' AS day, '\\x0aff'::bytea AS raw, '{"b": 1, "a": [true, null]}'::json AS doc,
-      0.1::float8 AS approx, true AS yes`);
+      9007199254740993::bigint AS big, 0.1234567890123456789012345::numeric AS exact, 2.500::numeric AS trimmed,
+      NULL::text AS nothing, ''::text AS empty, 0 AS zero, '2020-01-02 03:04:05.123456+02'::timestamptz AS ts,
+      '1969-12-31 23:59:59.5'::timestamp AS early, DATE '2024-02-29' AS day, '\\x0aff'::bytea AS raw,
+      '{"b": 1, "a": [true, null]}'::json AS doc, 0.1::float8 AS approx, true AS yes`);
     const micros = BigInt(Date.UTC(2020, 0, 2, 1, 4, 5)) * 1_000n + 123_456n;
     const expected: [string, T.CanonicalValue][] = [
       ["id", { kind: "int", value: "1" }],
@@ -296,11 +295,6 @@ describe("postgres:17 integration", () => {
     expect(await run()).toMatchObject({ ok: false, error: { kind: "timeout" } });
     const wallMs = (Bun.nanoseconds() - startNs) / 1_000_000;
     expect(wallMs).toBeWithin(SHORT_TIMEOUT_MS, 2 * SHORT_TIMEOUT_MS);
-  });
-
-  test("a late cancel after a synthetic query times out that query, not the batch", async () => {
-    const batch = await live().evalOnSyntheticInstance([], [LATE_SQL], SHORT_TIMEOUT_MS);
-    expect(batch).toMatchObject({ ok: true, value: [{ ok: false, error: { kind: "timeout" } }] });
   });
 
   test("row and byte caps truncate and say so", async () => {
@@ -388,6 +382,9 @@ describe("postgres:17 integration", () => {
       { ok: true, value: { rows: [[{ value: "bench_ro" }]] } },
     ];
     expect(result).toMatchObject({ ok: true, value: want });
+    // A late cancel after a synthetic query times out that query, not the batch.
+    const late = await live().evalOnSyntheticInstance([], [LATE_SQL], SHORT_TIMEOUT_MS);
+    expect(late).toMatchObject({ ok: true, value: [{ ok: false, error: { kind: "timeout" } }] });
     await using admin = new SQL({ url: adminUrl, max: 1 });
     expect([...(await admin.unsafe<unknown[][]>(LEFTOVERS_SQL).values())]).toEqual([[0]]);
     // Synthetic queries run as bench_ro in this database, so it needs the same revokes.
@@ -421,18 +418,21 @@ describe("postgres:17 integration", () => {
     expect(result).toMatchObject(want === null ? { ok: false, error: { kind: "rejected" } } : made);
   });
 
-  // Each row plants on template1, then loads a script. The last row's plants stay, so it runs last.
+  // Each row plants on template1, then builds. The last row's plants stay, so it runs last.
   test.each([
-    ["", "COPY (SELECT 1) TO PROGRAM 'touch /tmp/pwned'", "permission denied to COPY"],
-    ["", "GRANT pg_read_all_stats TO bench_ro", "permission denied to grant role"],
-    [LEAK_SQL, "", LEAK_REFUSAL],
-  ])("plant %p with script %p fails, out of bench_ro's reach", async (plant, sql, refusal) => {
+    [HOSTILE_DB, "", "COPY (SELECT 1) TO PROGRAM 'touch /tmp/pwned'", "permission denied to COPY"],
+    [HOSTILE_DB, "", "GRANT pg_read_all_stats TO bench_ro", "permission denied to grant role"],
+    [HOSTILE_DB, "", `ALTER DATABASE ${DB} SET enable_seqscan = off`, "must be owner of database"],
+    [HOSTILE_DB, "CREATE ROLE bench_owner", `DROP DATABASE ${DB}`, "must be owner of database"],
+    [dbId("b".repeat(52)), "", "", "longer than 63 bytes"],
+    [HOSTILE_DB, LEAK_SQL, "", LEAK_REFUSAL],
+  ])("building %p with plant %p and script %p fails with %p", async (db, plant, sql, refusal) => {
     sh([...ON_TEMPLATE1, plant]);
     const script = path.join(fixtureDir, "refused.sql");
     await writeFile(script, sql);
     const admin = createPostgresAdmin({ adminUrl, readOnlyUrl: roDbUrl });
-    const built = await admin.buildDatabase(HOSTILE_DB, [script], BUILD_TIMEOUT_MS);
+    const built = await admin.buildDatabase(db, [script], BUILD_TIMEOUT_MS);
     expect(built.ok ? "built" : `${built.error.kind}: ${built.error.message}`).toContain(refusal);
-    expect(sh([...ON_TEMPLATE1, AFTERMATH_SQL])).toBe("f|f|f");
+    expect(sh([...ON_TEMPLATE1, AFTERMATH_SQL])).toBe("f|f|f|t|0|t");
   });
 });
