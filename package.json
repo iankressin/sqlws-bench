@@ -1,0 +1,22 @@
+{
+  "name": "sqlbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "format": "bun fmt src scripts test",
+    "format:check": "bun fmt --check src scripts test",
+    "lint": "oxlint -c .oxlintrc.json --type-aware --type-check --deny-warnings src scripts test",
+    "deadcode": "knip --no-progress --treat-config-hints-as-errors",
+    "policy": "bun run scripts/policy.ts",
+    "test": "bun test",
+    "check": "bun run format:check && bun run lint && bun run deadcode && bun run policy && bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "knip": "^6.55.0",
+    "oxlint": "^1.97.0",
+    "oxlint-tsgolint": "^7.0.2009",
+    "typescript": "^7.0.2"
+  }
+}
