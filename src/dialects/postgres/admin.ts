@@ -18,16 +18,17 @@ interface BuildTarget {
 const PSQL_CONNECT_TIMEOUT_S = 10;
 const MAX_PSQL_ERROR_CHARS = 2_000;
 const DONE: Result<void, DbError> = { ok: true, value: undefined };
+const STAT_FUNCTIONS_SQL =
+  "SELECT oid::regprocedure::text FROM pg_proc WHERE proname ~ '^pg_stat_get_(activity$|backend_)'";
 
-async function inSession(
+async function inSession<T>(
   url: string,
   timeoutMs: number,
-  work: (session: SQL) => Promise<void>,
-): DbResult<void> {
+  work: (session: SQL) => Promise<T>,
+): DbResult<T> {
   const session = openPool(url, { statement_timeout: String(timeoutMs) });
   try {
-    await work(session);
-    return DONE;
+    return { ok: true, value: await work(session) };
   } catch (error) {
     return { ok: false, error: toDbError(error) };
   } finally {
@@ -87,6 +88,24 @@ async function grantReadAccess(session: SQL, role: string): Promise<void> {
   }
 }
 
+// These functions would show one trial another trial's SQL. template1 revokes them, but a script
+// can grant them back, so every build revokes them again and proves the role cannot call them.
+async function revokeStatFunctions(session: SQL, roleName: string): DbResult<void> {
+  const functions = await session.unsafe<unknown[][]>(STAT_FUNCTIONS_SQL).values();
+  for (const [fn] of functions) {
+    if (typeof fn !== "string") throw new Error(`pg_proc returned function ${String(fn)}`);
+    await session.unsafe(`REVOKE EXECUTE ON FUNCTION ${fn} FROM PUBLIC`);
+  }
+  const callable = await session
+    .unsafe<unknown[][]>(`${STAT_FUNCTIONS_SQL} AND has_function_privilege($1, oid, 'EXECUTE')`, [
+      roleName,
+    ])
+    .values();
+  if (callable.length === 0) return DONE;
+  const message = `${roleName} can still execute ${callable.flat().join(", ")}.`;
+  return { ok: false, error: { kind: "rejected", message } };
+}
+
 async function buildDatabase(
   target: BuildTarget,
   dbId: DbId,
@@ -110,11 +129,13 @@ async function buildDatabase(
     const loaded = await runPsql(dbUrl, scriptPath, remainingMs());
     if (!loaded.ok) return loaded;
   }
-  // autovacuum is off on the benchmark server, so this is the only ANALYZE the planner gets.
-  return inSession(dbUrl, remainingMs(), async (session) => {
+  const sealed = await inSession(dbUrl, remainingMs(), async (session) => {
     await grantReadAccess(session, role);
+    // autovacuum is off on the benchmark server, so this is the only ANALYZE the planner gets.
     await session.unsafe("VACUUM (ANALYZE, FREEZE)");
+    return revokeStatFunctions(session, target.readOnlyRole);
   });
+  return sealed.ok ? sealed.value : sealed;
 }
 
 export function createPostgresAdmin(config: DialectConnectionConfig): DatabaseAdmin {
