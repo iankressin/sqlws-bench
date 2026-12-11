@@ -145,6 +145,8 @@ function upstreamRequest(call: LlmCall, key: string, body: ArrayBuffer): Request
     method: call.request.method,
     headers,
     body: body.byteLength > 0 ? body : null,
+    // Following a redirect would hand the real key to whatever host the redirect names.
+    redirect: "manual",
     signal: call.revoked,
   });
 }

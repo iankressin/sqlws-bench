@@ -251,7 +251,8 @@ describe("LLM proxy", () => {
       const realKey = `${authHeader === "authorization" ? "Bearer " : ""}real-${provider}`;
       expect([sent?.url, sent?.headers.get(authHeader)]).toEqual([base + rest, realKey]);
       expect(JSON.stringify([sent?.url, ...(sent?.headers ?? [])])).not.toContain(r.token);
-      expect(await sent?.text()).toBe(JSON.stringify({ model: SONNET }));
+      const body = JSON.stringify({ model: SONNET });
+      expect([sent?.redirect, await sent?.text()]).toEqual(["manual", body]);
     });
   }
 
