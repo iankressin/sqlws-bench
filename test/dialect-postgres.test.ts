@@ -31,7 +31,13 @@ const LATE_SQL = `WITH RECURSIVE s AS (SELECT UNION ALL SELECT FROM s WHERE cloc
   FROM generate_series(1, ${FETCH_BATCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
 const TYPE_SQL =
   "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'author'::regclass AND attnum = 1";
-const LEAK_SQL = "GRANT EXECUTE ON FUNCTION pg_stat_get_backend_pid(integer) TO bench_ro;";
+const ON_TEMPLATE1 = `docker exec ${CONTAINER} psql -tA -U bench_admin -d template1 -c`.split(" ");
+// template1 and the server carry what a script can no longer plant, so only the build's checks
+// keep it from bench_ro. The grant to PUBLIC proves each build revokes it again.
+const LEAK_SQL = `GRANT ALL ON FUNCTION pg_stat_get_activity TO PUBLIC; GRANT pg_read_all_stats TO bench_ro;
+  GRANT ALL ON FUNCTION pg_stat_get_backend_pid TO bench_ro; CREATE FUNCTION leak() RETURNS int RETURN 1`;
+const LEAK_REFUSAL =
+  "rejected: bench_ro belongs to pg_read_all_stats; bench_ro can still execute pg_stat_get_backend_pid(integer); superuser bench_admin owns leak().";
 const INTROSPECTION_SQL = `SELECT oid::regprocedure::text FROM pg_proc WHERE proname
   ~ '^pg_stat_get_(activity$|backend_)' AND has_function_privilege('bench_ro', oid, 'EXECUTE')`;
 const LEFTOVERS_SQL = "SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE 'bench_synth%'";
@@ -40,13 +46,12 @@ const SHORT_CAPS: T.ExecCaps = { ...ROOMY_CAPS, timeoutMs: SHORT_TIMEOUT_MS };
 const SHORT_PROFILE = { warmupRuns: 1, measuredRuns: 40, timeoutMs: SHORT_TIMEOUT_MS };
 const BOOK_ROWS = 20_000;
 const DOCKER_RUN = [
-  ...`docker run -d --pull never --name ${CONTAINER} -p 127.0.0.1::5432`.split(" "),
-  ...`-e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${ADMIN_PASSWORD}`.split(" "),
-  ...`-e BENCH_PG_RO_PASSWORD=${RO_PASSWORD} -e`.split(" "),
+  ...`docker run -d --pull never --name ${CONTAINER} -p 127.0.0.1::5432 -e`.split(" "),
   "POSTGRES_INITDB_ARGS=--locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8",
   `--volume=${INIT_SCRIPT}:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro`,
-  ..."postgres:17 -c shared_buffers=32MB -c max_connections=20 -c autovacuum=off".split(" "),
-  ..."-c track_activities=off".split(" "),
+  ...`-e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${ADMIN_PASSWORD}`.split(" "),
+  ...`-e BENCH_PG_RO_PASSWORD=${RO_PASSWORD} postgres:17 -c shared_buffers=32MB`.split(" "),
+  ..."-c max_connections=20 -c autovacuum=off -c track_activities=off".split(" "),
 ];
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
@@ -55,17 +60,17 @@ function dbId(raw: string): T.DbId {
   if (!isDbId(raw)) throw new Error(`invalid db id ${raw}`);
   return raw;
 }
-const DB = dbId("bench_fixture");
+const [DB, HOSTILE_DB] = [dbId("bench_fixture"), dbId("bench_hostile")];
+const errno = (error: unknown): unknown => error instanceof SQL.PostgresError && error.errno;
+// Whether a program wrote its file, bench_ro may connect, and bench_owner still has a password.
+const AFTERMATH_SQL = `SELECT 'pwned' IN (SELECT pg_ls_dir('/tmp')), rolpassword IS NOT NULL,
+  has_database_privilege('bench_ro', '${HOSTILE_DB}', 'CONNECT')
+  FROM pg_authid WHERE rolname = 'bench_owner'`;
 
-async function sh(argv: readonly string[]): Promise<string> {
-  const proc = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (code !== 0) throw new Error(`${argv.join(" ")} exited ${code}: ${stderr}`);
-  return stdout.trim();
+function sh(argv: readonly string[]): string {
+  const { stdout, stderr, exitCode } = Bun.spawnSync([...argv], { stderr: "pipe" });
+  if (exitCode !== 0) throw new Error(`${argv.join(" ")} exited ${exitCode}: ${stderr.toString()}`);
+  return stdout.toString().trim();
 }
 
 async function accepted(sql: string): Promise<T.SqlAstInfo> {
@@ -115,33 +120,25 @@ test("literals carry their clause and the column they are compared with", async 
   ]);
 });
 
+const WINDOW_CTE_SQL =
+  "WITH c AS (SELECT id, row_number() OVER (PARTITION BY g ORDER BY id) AS rn FROM t) SELECT * FROM c WHERE rn = 1";
+const FILTER_SQL = "SELECT count(*) FILTER (WHERE ok), coalesce(CASE WHEN ok THEN 1 END, 0) FROM t";
 test.each([
   ["SELECT 1 FROM a JOIN b ON true JOIN c ON true, d", ["joins>=3"], ["a", "b", "c", "d"]],
   ["SELECT 1 FROM a JOIN b ON true, c", [], ["a", "b", "c"]],
-  [
-    "WITH c AS (SELECT id, row_number() OVER (PARTITION BY g ORDER BY id) AS rn FROM t) SELECT * FROM c WHERE rn = 1",
-    ["window", "cte"],
-    ["t"],
-  ],
+  [WINDOW_CTE_SQL, ["window", "cte"], ["t"]],
   ["SELECT * FROM t WHERE EXISTS (SELECT 1 FROM public.u)", ["subquery"], ["public.u", "t"]],
   ["SELECT sum(CASE WHEN ok THEN 1 ELSE 0 END), x / y FROM t", ["case_agg", "ratio_div"], ["t"]],
-  [
-    "SELECT count(*) FILTER (WHERE ok), coalesce(CASE WHEN ok THEN 1 END, 0) FROM t",
-    ["case_agg"],
-    ["t"],
-  ],
+  [FILTER_SQL, ["case_agg"], ["t"]],
 ])("features of %p", async (sql, features, tables) => {
   expect(await accepted(sql)).toMatchObject({ features, tables });
 });
 
-// The first two lines undo what template1 sets up, so only buildDatabase grants SELECT and
-// revokes the session-stats functions.
+// The last lines grant bench_ro all that bench_owner can, so buildDatabase must take back all but
+// CONNECT, USAGE, and SELECT, and plant a definer function, which then runs only as bench_owner.
 const FIXTURE_SQL = `
-ALTER DEFAULT PRIVILEGES FOR ROLE bench_admin REVOKE SELECT ON TABLES FROM bench_ro;
-GRANT EXECUTE ON FUNCTION pg_stat_get_activity(integer) TO PUBLIC;
 CREATE TABLE author (aid integer PRIMARY KEY, name text NOT NULL, genre text, joined timestamptz);
-COMMENT ON TABLE author IS 'One row per author.';
-COMMENT ON COLUMN author.genre IS 'Primary genre.';
+COMMENT ON TABLE author IS 'One row per author.'; COMMENT ON COLUMN author.genre IS 'Primary genre.';
 CREATE TABLE book (bid bigint PRIMARY KEY, aid integer NOT NULL REFERENCES author (aid),
   title text NOT NULL, price numeric(10, 2));
 COPY author (aid, name, genre, joined) FROM stdin;
@@ -151,6 +148,8 @@ COPY author (aid, name, genre, joined) FROM stdin;
 INSERT INTO author SELECT g, 'author ' || g, (ARRAY['poetry', 'drama', 'essay'])[g % 3 + 1], NULL
   FROM generate_series(10, 300) g;
 INSERT INTO book SELECT g, 10 + g % 291, 'title ' || g, g * 1.5 FROM generate_series(1, ${BOOK_ROWS}) g;
+GRANT ALL ON DATABASE ${DB} TO bench_ro; GRANT ALL ON SCHEMA public TO PUBLIC; GRANT ALL ON author TO bench_ro;
+CREATE FUNCTION peek() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS 'SELECT query FROM pg_stat_activity';
 `;
 
 describe("postgres:17 integration", () => {
@@ -158,7 +157,6 @@ describe("postgres:17 integration", () => {
   let adminUrl = "";
   let roDbUrl = "";
   let adapter: T.DialectAdapter | null = null;
-  let leakyBuild: T.Result<void, T.DbError> | null = null;
 
   const live = (): T.DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
@@ -171,25 +169,21 @@ describe("postgres:17 integration", () => {
   };
 
   beforeAll(async () => {
-    await sh(DOCKER_RUN);
-    const hostPort = (await sh(["docker", "port", CONTAINER, "5432"])).split("\n")[0] ?? "";
+    sh(DOCKER_RUN);
+    const hostPort = sh(["docker", "port", CONTAINER, "5432"]).split("\n")[0] ?? "";
     adminUrl = `postgres://bench_admin:${ADMIN_PASSWORD}@${hostPort}/postgres`;
     const readOnlyUrl = `postgres://bench_ro:${RO_PASSWORD}@${hostPort}/postgres`;
     roDbUrl = `postgres://bench_ro:${RO_PASSWORD}@${hostPort}/${DB}`;
+    // The entrypoint runs the init script on a server without TCP, so TCP means the roles exist.
     const deadline = Bun.nanoseconds() + CONTAINER_READY_TIMEOUT_MS * 1_000_000;
-    for (;;) {
-      await using probe = new SQL({ url: readOnlyUrl, max: 1 });
-      const reply = await probe.unsafe<unknown[]>("SELECT 1").catch(() => null);
-      if (reply !== null) break;
-      if (Bun.nanoseconds() > deadline) throw new Error(`${CONTAINER} never accepted bench_ro`);
+    while (Bun.spawnSync(["docker", "exec", CONTAINER, "pg_isready", "-h", "localhost"]).exitCode) {
+      if (Bun.nanoseconds() > deadline) throw new Error(`${CONTAINER} never accepted TCP`);
       await Bun.sleep(READY_POLL_INTERVAL_MS);
     }
     fixtureDir = await mkdtemp(path.join(tmpdir(), "sqlbench-1a-"));
     const script = path.join(fixtureDir, "fixture.sql");
-    const leak = path.join(fixtureDir, "leak.sql");
-    await Promise.all([writeFile(script, FIXTURE_SQL), writeFile(leak, LEAK_SQL)]);
+    await writeFile(script, FIXTURE_SQL);
     const admin = createPostgresAdmin({ adminUrl, readOnlyUrl });
-    leakyBuild = await admin.buildDatabase(DB, [script, leak], BUILD_TIMEOUT_MS);
     const built = await admin.buildDatabase(DB, [script], BUILD_TIMEOUT_MS);
     await admin.close();
     if (!built.ok) throw new Error(`buildDatabase failed: ${built.error.message}`);
@@ -198,7 +192,7 @@ describe("postgres:17 integration", () => {
 
   afterAll(async () => {
     await adapter?.close();
-    await sh(["docker", "rm", "-f", CONTAINER]);
+    sh(["docker", "rm", "-f", CONTAINER]);
     if (fixtureDir !== "") await rm(fixtureDir, { recursive: true, force: true });
   });
 
@@ -248,7 +242,6 @@ describe("postgres:17 integration", () => {
 
   test("bench_ro reads tables but cannot write, create, or see other sessions", async () => {
     await using ro = new SQL({ url: roDbUrl, max: 1 });
-    const errno = (error: unknown): unknown => error instanceof SQL.PostgresError && error.errno;
     const sqlState = (s: string) => ro.begin("read write", (tx) => tx.unsafe(s)).catch(errno);
     expect(await ro.unsafe("SELECT count(*)::int AS n FROM author").values()).toEqual([[293]]);
     expect(await sqlState("INSERT INTO author (aid, name) VALUES (999, 'x')")).toBe("42501");
@@ -256,8 +249,7 @@ describe("postgres:17 integration", () => {
     expect(await sqlState("CREATE TABLE public.scratch (a int)")).toBe("42501");
     expect(await sqlState("SELECT count(*) FROM pg_stat_activity")).toBe("42501");
     expect(await ro.unsafe(INTROSPECTION_SQL).values()).toEqual([]);
-    const message = "bench_ro can still execute pg_stat_get_backend_pid(integer).";
-    expect(leakyBuild).toEqual({ ok: false, error: { kind: "rejected", message } });
+    expect(await ro.unsafe("SELECT * FROM peek()").catch(errno)).toBe("42501");
   });
 
   test("wire values keep duplicate names, exact numbers, NULL, and UTC microseconds", async () => {
@@ -427,5 +419,20 @@ describe("postgres:17 integration", () => {
     expect(!result.ok && result.error.message.startsWith(prefix)).toBe(want === null);
     const made = { ok: true, value: [{ ok: true, value: { rows: [[{ value: want }]] } }] };
     expect(result).toMatchObject(want === null ? { ok: false, error: { kind: "rejected" } } : made);
+  });
+
+  // Each row plants on template1, then loads a script. The last row's plants stay, so it runs last.
+  test.each([
+    ["", "COPY (SELECT 1) TO PROGRAM 'touch /tmp/pwned'", "permission denied to COPY"],
+    ["", "GRANT pg_read_all_stats TO bench_ro", "permission denied to grant role"],
+    [LEAK_SQL, "", LEAK_REFUSAL],
+  ])("plant %p with script %p fails, out of bench_ro's reach", async (plant, sql, refusal) => {
+    sh([...ON_TEMPLATE1, plant]);
+    const script = path.join(fixtureDir, "refused.sql");
+    await writeFile(script, sql);
+    const admin = createPostgresAdmin({ adminUrl, readOnlyUrl: roDbUrl });
+    const built = await admin.buildDatabase(HOSTILE_DB, [script], BUILD_TIMEOUT_MS);
+    expect(built.ok ? "built" : `${built.error.kind}: ${built.error.message}`).toContain(refusal);
+    expect(sh([...ON_TEMPLATE1, AFTERMATH_SQL])).toBe("f|f|f");
   });
 });
