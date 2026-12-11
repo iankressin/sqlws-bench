@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as aug from "../src/sandbox/augmentation.ts";
@@ -28,7 +28,7 @@ type GateExtra = { readonly files?: Files; readonly gateUrl?: string };
 
 async function gate(argv: readonly string[], reply: unknown, status = 200, extra: GateExtra = {}) {
   const requests: { readonly url: string; readonly body: string }[] = [];
-  let out = "";
+  const out: string[] = [];
   const code = await runGateClient({
     argv,
     gateUrl: extra.gateUrl ?? GATE,
@@ -39,11 +39,9 @@ async function gate(argv: readonly string[], reply: unknown, status = 200, extra
       return new Response(typeof reply === "string" ? reply : JSON.stringify(reply), { status });
     },
     readFile: async (file) => extra.files?.[file] ?? Promise.reject(new Error(`ENOENT: ${file}`)),
-    write: (chunk) => {
-      out += chunk;
-    },
+    write: (chunk) => void out.push(chunk),
   });
-  return { code, out, requests };
+  return { code, out: out.join(""), requests };
 }
 
 test("query renders an aligned table that tells SQL NULL apart from the text NULL", async () => {
@@ -52,13 +50,8 @@ test("query renders an aligned table that tells SQL NULL apart from the text NUL
     ["22", "NULL"],
     ["3", "a|b"],
   ];
-  const data: T.GateQueryData = {
-    columns: ["id", "note"],
-    rows,
-    truncated: false,
-    execMs: 3,
-    queriesRemaining: 24,
-  };
+  const meta = { truncated: false, execMs: 3, queriesRemaining: 24 };
+  const data: T.GateQueryData = { columns: ["id", "note"], rows, ...meta };
   const result = await gate(["query", "SELECT id, note FROM t"], { ok: true, value: data });
   expect(result.code).toBe(0);
   expect(result.out).toBe(
@@ -90,10 +83,8 @@ test("explain prints the plan and submit -f sends the file's SQL", async () => {
   const explain = await gate(["explain", "SELECT 1"], { ok: true, value: plan });
   expect(explain.out).toBe(`${plan.planSummary}\n(planned in 1 ms)\n`);
   const sealed = { ok: true, value: { sealedAtNs: "123" } };
-  const answer = { "/workspace/answer.sql": "SELECT 2" };
-  const submit = await gate(["submit", "-f", "/workspace/answer.sql"], sealed, 200, {
-    files: answer,
-  });
+  const answer = { files: { "/workspace/answer.sql": "SELECT 2" } };
+  const submit = await gate(["submit", "-f", "/workspace/answer.sql"], sealed, 200, answer);
   expect([explain.code, submit.code]).toEqual([0, 0]);
   const body = JSON.stringify({ sql: "SELECT 2" });
   expect(submit.requests).toEqual([{ url: `${GATE}/db/${TOKEN}/submit`, body }]);
@@ -113,13 +104,10 @@ test("transport failures and bodies that are not gate envelopes exit 1", async (
   const unset = await gate(["query", "SELECT 1"], {}, 200, { gateUrl: "" });
   expect([unset.code, unset.requests.length]).toEqual([1, 0]);
   const html = await gate(["query", "SELECT 1"], "<html>bad gateway</html>", 502);
-  expect(html.code).toBe(1);
   expect(html.out).toStartWith("sqlbench: gate replied HTTP 502 with an unreadable body:");
   const malformed = await gate(["query", "SELECT 1"], { ok: true, value: { columns: [1] } });
-  expect([malformed.code, malformed.out]).toEqual([
-    1,
-    "sqlbench: gate replied HTTP 200 with a malformed query result\n",
-  ]);
+  expect(malformed.out).toBe("sqlbench: gate replied HTTP 200 with a malformed query result\n");
+  expect([html.code, malformed.code]).toEqual([1, 1]);
 });
 
 function memoryReader(files: Files): aug.BundleReader {
@@ -259,14 +247,8 @@ test("api-agent gets host skill paths, host-reachable MCP URLs, and instruction 
 });
 
 test("cmd stages under its own paths and every harness refuses items it cannot load", async () => {
-  const cmd: T.HarnessSpec = {
-    kind: "cmd",
-    binary: "my-cli",
-    argsTemplate: [],
-    rawEnv: {},
-    skillDir: ".my-cli/skills",
-    mcpConfigTemplate: ".my-cli/mcp.json",
-  };
+  const dirs = { skillDir: ".my-cli/skills", mcpConfigTemplate: ".my-cli/mcp.json" };
+  const cmd: T.HarnessSpec = { kind: "cmd", binary: "cli", argsTemplate: [], rawEnv: {}, ...dirs };
   const out = await materialize(request({ ...AUG, instructionsFile: null }, cmd));
   const paths = words("~/.my-cli/mcp.json ~/.my-cli/skills/@").flatMap(skillFiles);
   expect(out.files.map((file) => file.guestPath)).toEqual([...paths, BIN]);
@@ -297,15 +279,25 @@ async function withTempDir(run: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
-test("fsBundleReader lists nested and dot files, and a file root as itself", async () => {
+test("fsBundleReader lists regular files and refuses any symlink in a bundle", async () => {
   await withTempDir(async (dir) => {
-    await mkdir(path.join(dir, "skill/ref"), { recursive: true });
-    await writeFile(path.join(dir, "skill/SKILL.md"), "s");
-    await writeFile(path.join(dir, "skill/ref/.hidden"), "h");
-    const listed = await aug.fsBundleReader.listFiles(path.join(dir, "skill"));
+    const at = (relative: string): string => path.join(dir, relative);
+    await mkdir(at("skill/ref"), { recursive: true });
+    await writeFile(at("skill/SKILL.md"), "s");
+    await writeFile(at("skill/ref/.hidden"), "h");
+    await writeFile(at("id_ed25519"), "PRIVATE KEY");
+    const listed = await aug.fsBundleReader.listFiles(at("skill"));
     expect([...listed].sort()).toEqual(["SKILL.md", "ref/.hidden"]);
-    expect(await aug.fsBundleReader.listFiles(path.join(dir, "skill/SKILL.md"))).toEqual([""]);
-    expect(text(await aug.fsBundleReader.readFile(path.join(dir, "skill/ref/.hidden")))).toBe("h");
+    expect(await aug.fsBundleReader.listFiles(at("skill/SKILL.md"))).toEqual([""]);
+    expect(text(await aug.fsBundleReader.readFile(at("skill/ref/.hidden")))).toBe("h");
+    const fromDisk = aug.createAugmentationMaterializer(aug.fsBundleReader);
+    const codex = request({ ...RAW, skills: [at("skill")] }, { kind: "cli", id: "codex" });
+    for (const [link, target] of Object.entries({ key: "id_ed25519", "ref/up": "." })) {
+      await symlink(at(target), at(`skill/${link}`));
+      const refused = `Error: bundle ${at("skill")}: ${link} is a symlink`;
+      expect(await failure(fromDisk(codex))).toBe(refused);
+      await rm(at(`skill/${link}`));
+    }
   });
 });
 
@@ -342,29 +334,43 @@ function fakeSpawn(script: (argv: readonly string[]) => Script = () => ({})) {
 const SPEC: T.SandboxSpec = { name: "sqlbench-t1", template: "tpl:v1", gatewayPort: 4100 };
 const BOX: T.SandboxHandle = { name: "sqlbench-t1" };
 
-test("create boots the local template with no host path and allows only the gateway", async () => {
-  const fake = fakeSpawn();
+const ALLOWED: Script = { stdout: "Allowed\n" };
+const DENIED: Script = { exitCode: 1, stdout: "Denied (default deny)\n" };
+// A fake host policy answers each `sbx policy check network` call for its target.
+const policy = (answer: (target: string) => Script) => (argv: readonly string[]) =>
+  argv[2] === "check" ? answer(argv.at(-1) ?? "") : {};
+const openGateway = (rest: Script) => policy((t) => (t === "localhost:4100" ? ALLOWED : rest));
+
+test("create boots the local template with no host path and proves only the gateway is open", async () => {
+  const fake = fakeSpawn(openGateway(DENIED));
   expect(await fake.runner.create(SPEC)).toEqual(BOX);
-  const [create = [], allow] = fake.calls.map((call) => call.argv);
+  const [create = [], allow, check, ...probes] = fake.calls.map((call) => call.argv);
   expect(create).toEqual(sbx.sbxCreateArgv(SPEC));
   expect(create.filter((arg) => !arg.startsWith("-"))).toEqual(["sbx", "create", "shell"]);
-  const hosts =
-    "**.anthropic.com **.openai.com **.x.ai **.moonshot.ai **.openrouter.ai generativelanguage.googleapis.com localhost:5432 localhost:54317";
-  const required = words("--pull=never --skills=off --static-mcp=none --template=tpl:v1");
-  const denied = words(hosts).map((host) => `--deny-network=${host}`);
-  expect([...required, ...denied].filter((flag) => !create.includes(flag))).toEqual([]);
+  const flags =
+    "--pull=never --skills=off --static-mcp=none --template=tpl:v1 **.anthropic.com **.openai.com **.x.ai **.moonshot.ai **.openrouter.ai generativelanguage.googleapis.com localhost:5432 localhost:54317";
+  const wanted = words(flags).map((arg) => (arg.startsWith("-") ? arg : `--deny-network=${arg}`));
+  expect(wanted.filter((flag) => !create.includes(flag))).toEqual([]);
   const allowed = "sbx policy allow network --no-input --sandbox=sqlbench-t1 localhost:4100";
-  expect(allow).toEqual(words(allowed));
+  expect([allow, check]).toEqual([words(allowed), words(allowed.replace("allow", "check"))]);
+  const mustDeny =
+    "api.anthropic.com:443 api.openai.com:443 api.x.ai:443 generativelanguage.googleapis.com:443 api.moonshot.ai:443 openrouter.ai:443 example.com:443 api.groq.com:443 localhost:5432 localhost:54317";
+  expect(probes.map((argv) => argv.at(-1))).toEqual(words(mustDeny));
+  expect(await failure(fake.runner.create({ ...SPEC, name: "--rm" }))).toContain("invalid sandbox");
 });
 
-test("create removes the sandbox when the allow rule fails and rejects flag-like names", async () => {
-  const fake = fakeSpawn((argv) => (argv[1] === "policy" ? { exitCode: 1 } : {}));
-  expect(await failure(fake.runner.create(SPEC))).toBe(
-    "Error: sbx policy exited with code 1: boom",
-  );
-  expect(fake.calls.map((call) => call.argv[1])).toEqual(["create", "policy", "rm"]);
-  const flagLike = await failure(fake.runner.create({ ...SPEC, name: "--rm" }));
-  expect(flagLike).toContain("invalid sandbox name");
+// sbx also exits 1 when it fails to evaluate a check, so only the printed verdict counts.
+const BROKEN: readonly (readonly [string, (argv: readonly string[]) => Script, RegExp])[] = [
+  ["allows all", policy(() => ALLOWED), /example\.com:443 got allowed, want denied/],
+  ["blocks the gateway", policy(() => DENIED), /localhost:4100 got denied, want allowed/],
+  ["cannot answer", openGateway({ exitCode: 1 }), /no verdict, want denied.+policy init deny-all/],
+  ["refuses the rule", (argv) => (argv[2] === "allow" ? { exitCode: 1 } : {}), /code 1: boom/],
+];
+
+test.each(BROKEN)("create removes the sandbox when the host policy %s", async (_, script, why) => {
+  const fake = fakeSpawn(script);
+  expect(await failure(fake.runner.create(SPEC))).toMatch(why);
+  expect(fake.calls.at(-1)?.argv).toEqual(words("sbx rm --no-input --force sqlbench-t1"));
 });
 
 test("copyIn writes each file through the sandbox user and keeps host permission bits", async () => {

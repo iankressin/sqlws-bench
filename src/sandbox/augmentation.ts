@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
   AugmentationMaterializer,
@@ -417,11 +417,26 @@ export function createAugmentationMaterializer(reader: BundleReader): Augmentati
   };
 }
 
+// A symlink in a bundle could stage any host file into the sandbox, so the reader refuses one.
 export const fsBundleReader: BundleReader = {
-  async listFiles(hostPath) {
-    if ((await stat(hostPath)).isFile()) return [""];
-    const glob = new Bun.Glob("**");
-    return Array.fromAsync(glob.scan({ cwd: hostPath, onlyFiles: true, dot: true }));
+  async listFiles(root) {
+    if ((await stat(root)).isFile()) return [""];
+    const realRoot = `${await realpath(root)}${path.sep}`;
+    const files: string[] = [];
+    // Without followSymlinks the scan lists a symlink as an entry and never descends through it.
+    const scan = new Bun.Glob("**").scan({ cwd: root, dot: true, onlyFiles: false });
+    for await (const entry of scan) {
+      const hostPath = path.join(root, entry);
+      const info = await lstat(hostPath);
+      if (info.isDirectory()) continue;
+      const reject = (why: string): Error => new Error(`bundle ${root}: ${entry} ${why}`);
+      if (!info.isFile())
+        throw reject(info.isSymbolicLink() ? "is a symlink" : "is not a regular file");
+      if (!(await realpath(hostPath)).startsWith(realRoot))
+        throw reject("resolves outside the bundle");
+      files.push(entry);
+    }
+    return files;
   },
   readFile: (hostPath) => Bun.file(hostPath).bytes(),
 };

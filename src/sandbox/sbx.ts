@@ -21,14 +21,31 @@ const ABSENT_FILE_EXIT_CODE = 3;
 const DATABASE_PORTS = [5432, 54317] as const;
 const SANDBOX_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/;
 
-const PROVIDER_HOSTS: Readonly<Record<ProviderId, readonly string[]>> = {
-  anthropic: ["anthropic.com", "**.anthropic.com"],
-  openai: ["openai.com", "**.openai.com", "chatgpt.com", "**.chatgpt.com"],
-  xai: ["x.ai", "**.x.ai"],
-  gemini: ["generativelanguage.googleapis.com"],
-  moonshot: ["moonshot.ai", "**.moonshot.ai", "moonshot.cn", "**.moonshot.cn"],
-  openrouter: ["openrouter.ai", "**.openrouter.ai"],
+const MAX_POLICY_CHECK_BYTES = 16 * 1024;
+const UNLISTED_HOSTS = ["example.com", "api.groq.com"] as const;
+
+type ProviderHosts = { readonly api: string; readonly denied: readonly string[] };
+
+const PROVIDER_HOSTS: Readonly<Record<ProviderId, ProviderHosts>> = {
+  anthropic: { api: "api.anthropic.com", denied: ["anthropic.com", "**.anthropic.com"] },
+  openai: {
+    api: "api.openai.com",
+    denied: ["openai.com", "**.openai.com", "chatgpt.com", "**.chatgpt.com"],
+  },
+  xai: { api: "api.x.ai", denied: ["x.ai", "**.x.ai"] },
+  gemini: {
+    api: "generativelanguage.googleapis.com",
+    denied: ["generativelanguage.googleapis.com"],
+  },
+  moonshot: {
+    api: "api.moonshot.ai",
+    denied: ["moonshot.ai", "**.moonshot.ai", "moonshot.cn", "**.moonshot.cn"],
+  },
+  openrouter: { api: "openrouter.ai", denied: ["openrouter.ai", "**.openrouter.ai"] },
 };
+
+type NetworkVerdict = "allowed" | "denied";
+type NetworkProbe = { readonly target: string; readonly expected: NetworkVerdict };
 
 const WRITE_FILE_SCRIPT = 'mkdir -p -- "$(dirname -- "$1")" && cat > "$1" && chmod "$2" "$1"';
 const READ_FILE_SCRIPT = `test -f "$1" || exit ${ABSENT_FILE_EXIT_CODE}; head -c ${MAX_EXTRACTED_FILE_BYTES + 1} -- "$1"`;
@@ -67,7 +84,7 @@ export function sbxCreateArgv(spec: SandboxSpec): readonly string[] {
     `localhost:${port}`,
     `host.docker.internal:${port}`,
   ]);
-  const denied = [...Object.values(PROVIDER_HOSTS).flat(), ...databases];
+  const denied = [...Object.values(PROVIDER_HOSTS).flatMap((hosts) => hosts.denied), ...databases];
   return [
     SBX,
     "create",
@@ -84,9 +101,37 @@ export function sbxCreateArgv(spec: SandboxSpec): readonly string[] {
 }
 
 // sbx maps host.docker.internal to localhost before it evaluates network policy rules.
-function allowGatewayArgv(spec: SandboxSpec): readonly string[] {
-  const target = `localhost:${spec.gatewayPort}`;
-  return [SBX, "policy", "allow", "network", "--no-input", `--sandbox=${spec.name}`, target];
+const gatewayTarget = (spec: SandboxSpec): string => `localhost:${spec.gatewayPort}`;
+
+function policyNetworkArgv(
+  spec: SandboxSpec,
+  verb: "allow" | "check",
+  target: string,
+): readonly string[] {
+  return [SBX, "policy", verb, "network", "--no-input", `--sandbox=${spec.name}`, target];
+}
+
+function networkProbes(spec: SandboxSpec): readonly NetworkProbe[] {
+  const deny = (target: string): NetworkProbe => ({ target, expected: "denied" });
+  const publicHosts = [
+    ...Object.values(PROVIDER_HOSTS).map((hosts) => hosts.api),
+    ...UNLISTED_HOSTS,
+  ];
+  return [
+    { target: gatewayTarget(spec), expected: "allowed" },
+    ...publicHosts.map((host) => deny(`${host}:443`)),
+    ...DATABASE_PORTS.map((port) => deny(`localhost:${port}`)),
+  ];
+}
+
+// sbx prints the verdict on stdout and exits 1 on a denial; its errors go to stderr only.
+function readVerdict(result: Completed): NetworkVerdict | null {
+  const stdout = new TextDecoder().decode(result.stdout.bytes);
+  const words = new Set(stdout.match(/\b(?:Allowed|Denied)\b/g));
+  if (words.size !== 1) return null;
+  if (result.exitCode === 0 && words.has("Allowed")) return "allowed";
+  if (result.exitCode === 1 && words.has("Denied")) return "denied";
+  return null;
 }
 
 export function sbxExecArgv(
@@ -167,6 +212,24 @@ function expectSuccess(result: Completed, argv: readonly string[]): void {
   throw new Error(`${what} exited with code ${result.exitCode}: ${result.stderr.trim()}`);
 }
 
+// Local sbx has no per-sandbox default deny, so each sandbox proves the host policy denies what
+// its own rules do not list before an agent can use it.
+async function proveIsolation(spawn: SpawnFn, spec: SandboxSpec): Promise<void> {
+  const limits = { timeoutMs: SBX_COMMAND_TIMEOUT_MS, maxStdoutBytes: MAX_POLICY_CHECK_BYTES };
+  const wrong: string[] = [];
+  for (const { target, expected } of networkProbes(spec)) {
+    const argv = policyNetworkArgv(spec, "check", target);
+    const verdict = readVerdict(await runToCompletion(spawn, { argv, stdin: null }, limits));
+    if (verdict !== expected)
+      wrong.push(`${target} got ${verdict ?? "no verdict"}, want ${expected}`);
+  }
+  if (wrong.length === 0) return;
+  throw new Error(
+    `sandbox ${spec.name} failed its network isolation check (${wrong.join("; ")}). ` +
+      'Local sbx denies unlisted hosts only under the global deny-all policy, so run "sbx policy init deny-all" once on this host, then check that "sbx policy check network example.com:443" reports Denied.',
+  );
+}
+
 async function stagedPayload(
   file: StagedFile,
 ): Promise<{ readonly data: Blob; readonly mode: number }> {
@@ -242,8 +305,9 @@ export function createSbxSandboxRunner(options: { readonly spawn: SpawnFn }): Sa
       );
       const sandbox = { name: spec.name };
       try {
-        const allowArgv = allowGatewayArgv(spec);
+        const allowArgv = policyNetworkArgv(spec, "allow", gatewayTarget(spec));
         expectSuccess(await run(allowArgv), allowArgv);
+        await proveIsolation(spawn, spec);
       } catch (error) {
         await destroy(sandbox);
         throw error;
