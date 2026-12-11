@@ -93,19 +93,39 @@ export async function explainOnly(
   });
 }
 
+// statement_timeout bounds one statement, so each run gets only what is left of the whole budget.
+async function explainRuns(
+  conn: SQL,
+  sql: string,
+  options: ProfileOptions,
+  startNs: number,
+): DbResult<WorkMetrics> {
+  const runs: PlanRun[] = [];
+  for (let run = 0; run < options.warmupRuns + options.measuredRuns; run += 1) {
+    const remainingMs = options.timeoutMs - elapsedMs(startNs);
+    if (remainingMs <= 0) {
+      const message = `Profiling ran past its ${options.timeoutMs} ms budget.`;
+      return { ok: false, error: { kind: "timeout", message } };
+    }
+    await conn.unsafe("SELECT set_config('statement_timeout', $1, true)", [
+      String(Math.ceil(remainingMs)),
+    ]);
+    const rows = await conn
+      .unsafe<unknown[][]>(`EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) ${sql}`)
+      .values();
+    if (run >= options.warmupRuns) runs.push(parsePlanRun(rows[0]?.[0]));
+  }
+  return { ok: true, value: summarizeRuns(runs) };
+}
+
 export async function profileEfficiency(
   pool: SQL,
   sql: string,
   options: ProfileOptions,
 ): DbResult<WorkMetrics> {
-  return inReadOnlyQuery(pool, sql, options.timeoutMs, async (conn) => {
-    const runs: PlanRun[] = [];
-    for (let run = 0; run < options.warmupRuns + options.measuredRuns; run += 1) {
-      const rows = await conn
-        .unsafe<unknown[][]>(`EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) ${sql}`)
-        .values();
-      if (run >= options.warmupRuns) runs.push(parsePlanRun(rows[0]?.[0]));
-    }
-    return summarizeRuns(runs);
-  });
+  const startNs = Bun.nanoseconds();
+  const profiled = await inReadOnlyQuery(pool, sql, options.timeoutMs, (conn) =>
+    explainRuns(conn, sql, options, startNs),
+  );
+  return profiled.ok ? profiled.value : profiled;
 }
