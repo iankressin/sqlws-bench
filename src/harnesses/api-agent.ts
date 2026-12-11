@@ -1,15 +1,10 @@
 import path from "node:path";
 import type * as T from "../types.ts";
-import {
-  connectMcp,
-  decodeJson,
-  isJsonList,
-  isJsonObject,
-  type McpPorts,
-  type McpSession,
-} from "./mcp-client.ts";
+import { connectMcp, decodeJson, isJsonList, isJsonObject } from "./mcp-client.ts";
 
-const HOST_GATEWAY_ORIGIN = "http://127.0.0.1";
+const HOST_GATEWAY = "127.0.0.1";
+const HOST_GATEWAY_ORIGIN = `http://${HOST_GATEWAY}`;
+const GATEWAY_HOSTS: ReadonlySet<string> = new Set([HOST_GATEWAY, "host.docker.internal"]);
 const LLM_REQUEST_TIMEOUT_MS = 300_000;
 const GATE_REQUEST_TIMEOUT_MS = 60_000;
 const MCP_CONNECT_TIMEOUT_MS = 30_000;
@@ -69,9 +64,8 @@ interface Codec {
 }
 
 interface RunState {
-  readonly ports: McpPorts;
+  readonly fetch: T.FetchFn;
   readonly deadline: AbortSignal;
-  readonly sessions: McpSession[];
 }
 
 const at = (value: unknown, key: string): unknown => (isJsonObject(value) ? value[key] : undefined);
@@ -258,9 +252,7 @@ async function postJson(ctx: T.TrialContext, run: RunState, post: JsonPost) {
   const headers = { "content-type": "application/json", ...post.headers };
   const signal = AbortSignal.any([run.deadline, AbortSignal.timeout(post.timeoutMs)]);
   const body = JSON.stringify(post.payload);
-  const response = await run.ports.fetch(
-    new Request(url, { method: "POST", headers, body, signal }),
-  );
+  const response = await run.fetch(new Request(url, { method: "POST", headers, body, signal }));
   const decoded = decodeJson(await response.text());
   return { response, body: decoded.ok ? decoded.value : null };
 }
@@ -311,13 +303,40 @@ async function skillTools(dirs: readonly string[]): Promise<readonly AgentTool[]
 const toolName = (server: string, tool: string): string =>
   `${server}__${tool}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, MAX_TOOL_NAME_CHARS);
 
-async function mcpTools(servers: T.MaterializedAugmentation["mcpServers"], run: RunState) {
-  const tools: AgentTool[] = [];
+function gatewayUrl(spec: T.McpServerSpec, gatewayPort: number, token: T.TrialToken) {
+  const url = spec.transport === "http" ? URL.parse(spec.url) : null;
+  if (url === null || url.protocol !== "http:" || !GATEWAY_HOSTS.has(url.hostname)) return null;
+  const onGateway = url.port === String(gatewayPort) && url.pathname.startsWith(`/mcp/${token}/`);
+  return onGateway ? url : null;
+}
+
+// The api-agent runs on the host, so a stdio or off-gateway MCP server would get host file
+// access and unmetered egress. Only gateway routes are bridged, rewritten to the host origin.
+export function bridgeMcpServers(
+  servers: T.MaterializedAugmentation["mcpServers"],
+  gatewayPort: number,
+  token: T.TrialToken,
+): ReadonlyMap<string, string> {
+  const urls = new Map<string, string>();
   for (const [server, spec] of Object.entries(servers)) {
-    const connected = await connectMcp(spec, run.ports, MCP_CONNECT_TIMEOUT_MS);
+    const url = gatewayUrl(spec, gatewayPort, token);
+    if (url === null) {
+      const allowed = `http URLs under /mcp/<token>/ on gateway port ${gatewayPort}`;
+      throw new Error(`api-agent refuses MCP server ${server}: it bridges only ${allowed}`);
+    }
+    url.hostname = HOST_GATEWAY;
+    urls.set(server, url.href);
+  }
+  return urls;
+}
+
+async function mcpTools(ctx: T.TrialContext, run: RunState) {
+  const tools: AgentTool[] = [];
+  const { mcpServers } = ctx.augmentation;
+  for (const [server, url] of bridgeMcpServers(mcpServers, ctx.gatewayPort, ctx.token)) {
+    const connected = await connectMcp(url, run.fetch, MCP_CONNECT_TIMEOUT_MS);
     if (!connected.ok) throw new Error(`MCP server ${server}: ${connected.error}`);
     const session = connected.value;
-    run.sessions.push(session);
     for (const remote of session.tools) {
       const call: AgentTool["run"] = async (args) => {
         const result = await session.callTool(remote.name, args, MCP_TOOL_TIMEOUT_MS);
@@ -343,7 +362,7 @@ async function buildTools(ctx: T.TrialContext, oneshot: boolean, run: RunState) 
   const { endpoint, description } = EXPLORE[ctx.accessMode];
   const explore = sqlTool("run_sql", description, (sql) => callGate(ctx, run, endpoint, sql));
   const skills = await skillTools(ctx.augmentation.skillDirs);
-  return [explore, submit, ...skills, ...(await mcpTools(ctx.augmentation.mcpServers, run))];
+  return [explore, submit, ...skills, ...(await mcpTools(ctx, run))];
 }
 
 async function runCall(tools: ReadonlyMap<string, AgentTool>, call: ToolCall): Promise<ToolOutput> {
@@ -389,21 +408,18 @@ async function converse(ctx: T.TrialContext, spec: ApiAgentSpec, run: RunState) 
   return EXITED_OK;
 }
 
-export function createApiAgent(ports: McpPorts): T.AgentHarness {
+export function createApiAgent(fetch: T.FetchFn): T.AgentHarness {
   return {
     async runTrial(ctx) {
       const spec = ctx.preset.harness;
       if (spec.kind !== "api-agent") throw new Error(`api-agent cannot run a ${spec.kind} preset`);
       const deadline = AbortSignal.any([ctx.signal, AbortSignal.timeout(ctx.timeoutMs)]);
-      const run: RunState = { ports, deadline, sessions: [] };
       try {
-        return { outcome: await converse(ctx, spec, run), cliReportedUsage: null };
+        return { outcome: await converse(ctx, spec, { fetch, deadline }), cliReportedUsage: null };
       } catch (error) {
         if (ctx.signal.aborted) return { outcome: { kind: "aborted" }, cliReportedUsage: null };
         if (deadline.aborted) return { outcome: { kind: "timed_out" }, cliReportedUsage: null };
         throw error;
-      } finally {
-        for (const session of run.sessions) session.close();
       }
     },
   };

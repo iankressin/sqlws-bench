@@ -64,7 +64,7 @@ const GATE_VALUES: Readonly<Record<string, unknown>> = {
 
 function mcpReply(message: unknown, headers: Headers): Response {
   const method = String(at(message, "method"));
-  fake.mcp.push(`${method} ${headers.get("mcp-session-id") ?? "-"}`);
+  fake.mcp.push(`${method} ${headers.get("mcp-session-id") ?? "-"} ${headers.get("host")}`);
   if (at(message, "id") === undefined) return new Response(null, { status: 202 });
   const sql = String(at(at(at(message, "params"), "arguments"), "sql"));
   const inputSchema = { type: "object", properties: { sql: { type: "string" } } };
@@ -140,8 +140,8 @@ function cliRunner(stdout = ""): T.SandboxRunner & { readonly commands: T.Sandbo
   return { commands, create, exec, copyIn: idle, destroy: idle, extractFile: none };
 }
 
-const MCP_PORTS = { fetch, spawnStdio: Mcp.createStdioSpawner({}) };
-const agent = Trials.createAgentHarness(cliRunner(), MCP_PORTS);
+const agent = Trials.createAgentHarness(cliRunner(), fetch);
+const API = preset("api", "openai", { kind: "api-agent", apiStyle: "openai-chat", maxTurns: 30 });
 
 test.each([
   ["anthropic-messages", "anthropic", "live-db", "x-api-key"],
@@ -173,7 +173,7 @@ test("oneshot api-agent offers only submit_sql and stops after one turn", async 
   expect(fake.gate).toEqual([]);
 });
 
-test("augmented api-agent bridges skills, instructions and HTTP MCP tools", async () => {
+test("augmented api-agent bridges skills, instructions and gateway MCP tools", async () => {
   const dir = path.join(tmp, "pg-tuning");
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, "SKILL.md"), "---\ndescription: Tune.\n---\nPrefer EXISTS.\n");
@@ -181,42 +181,33 @@ test("augmented api-agent bridges skills, instructions and HTTP MCP tools", asyn
   const read = { name: "read_skill", args: { name: "pg-tuning" } };
   const submit = { name: "submit_sql", args: lint.args };
   reset([[{ name: "list_skills", args: {} }, read, lint], [submit]]);
-  const mcpServers = { lint: { transport: "http", url: `http://127.0.0.1:${PORT}/mcp` } } as const;
+  const mcpServers = { lint: { transport: "http", url: `${GUEST}/mcp/${TOKEN}/lint` } } as const;
   const augmentation = { ...RAW, skillDirs: [dir], mcpServers, instructions: "Qualify columns." };
-  const api = preset("api", "openai", { kind: "api-agent", apiStyle: "openai-chat", maxTurns: 30 });
-  await agent.runTrial(context(api, { augmentation }));
+  await agent.runTrial(context(API, { augmentation }));
   const offered = ["run_sql", "submit_sql", "list_skills", "read_skill", "lint__lint"];
   expect(toolNames(fake.llm[0]?.body)).toEqual(offered);
   expect(JSON.stringify(fake.llm[0]?.body)).toContain("Qualify columns.");
   const second = JSON.stringify(fake.llm[1]?.body);
-  for (const text of ["pg-tuning: Tune.", "Prefer EXISTS.", "lint ok: SELECT 7"]) {
+  for (const text of ["pg-tuning: Tune.", "Prefer EXISTS.", "lint ok: SELECT 7"])
     expect(second).toContain(text);
-  }
-  const rpc = "initialize -,notifications/initialized s1,tools/list s1,tools/call s1";
-  expect(fake.mcp.join()).toBe(rpc);
+  const rpc = ["initialize -", "notifications/initialized s1", "tools/list s1", "tools/call s1"];
+  expect(fake.mcp).toEqual(rpc.map((call) => `${call} 127.0.0.1:${PORT}`));
   expect(fake.gate.map((call) => call.endpoint)).toEqual(["submit"]);
 });
 
-const STDIO_SERVER = `for await (const line of console) {
-  const m = JSON.parse(line);
-  if (m.id === undefined || m.params?.name === "hang") continue;
-  const call = { content: [{ type: "text", text: m.params?.arguments?.text }] };
-  const listed = { tools: [{ name: "echo", inputSchema: { type: "object" } }] };
-  const result = { initialize: {}, "tools/list": listed }[m.method] ?? call;
-  console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
-}`;
-
-test("stdio MCP client lists and calls tools and times out a silent call", async () => {
-  const command = process.execPath;
-  const spec = { transport: "stdio", command, args: ["-e", STDIO_SERVER], env: {} } as const;
-  const session = await Mcp.connectMcp(spec, MCP_PORTS, 9_000);
-  if (!session.ok) throw new Error(session.error);
-  expect(session.value.tools.map((tool) => tool.name)).toEqual(["echo"]);
-  const echoed = await session.value.callTool("echo", { text: "hi" }, 9_000);
-  expect(echoed).toEqual({ ok: true, value: "hi" });
-  const silent = await session.value.callTool("hang", {}, 50);
-  expect(silent).toEqual({ ok: false, error: "timed out after 50 ms" });
-  session.value.close();
+test.each([
+  ["stdio", { transport: "stdio", command: "node", args: [], env: {} }],
+  ["foreign host", { transport: "http", url: `http://example.com:${PORT}/mcp/${TOKEN}/x` }],
+  ["other port", { transport: "http", url: `http://127.0.0.1:${PORT + 1}/mcp/${TOKEN}/x` }],
+  ["gate route", { transport: "http", url: `${GUEST}/mcp/${TOKEN}/../../db/${TOKEN}/submit` }],
+] as const)("api-agent refuses a %s MCP server before the trial registers", async (_, spec) => {
+  const augmentation = { ...RAW, mcpServers: { rogue: spec } };
+  const refused = await failureOf(agent.runTrial(context(API, { augmentation })));
+  expect(refused).toContain("api-agent refuses MCP server rogue");
+  const fixture = lifecycle();
+  const ports = { ...fixture.ports, materialize: () => Promise.resolve(augmentation) };
+  const failure = await failureOf(Trials.runTrials([{ ...JOB, preset: API }], ports, SETTINGS));
+  expect([failure, ...fixture.log]).toEqual(["AggregateError: 1 of 1 trials failed"]);
 });
 
 const CLAUDE_TURN = `{"type":"assistant","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":2,"output_tokens":3}}}`;
@@ -260,7 +251,7 @@ for (const augmentation of [RAW, AUGMENTED]) {
     const [stdout, expectedUsage] = STREAMS[harness.kind === "cli" ? harness.id : ""] ?? ["", null];
     const runner = cliRunner(`banner, not JSON\n${stdout}`);
     const trial = context(preset("cli", provider, harness), { augmentation });
-    const exit = await Trials.createAgentHarness(runner, MCP_PORTS).runTrial(trial);
+    const exit = await Trials.createAgentHarness(runner, fetch).runTrial(trial);
     expect(exit.cliReportedUsage).toEqual(expectedUsage);
     const command = runner.commands[0];
     const slots: Readonly<Record<string, string>> = { "@P": PROMPT, "@URL": CODEX_URL };
@@ -279,6 +270,19 @@ for (const augmentation of [RAW, AUGMENTED]) {
     }
   });
 }
+
+test("CLI usage keeps hostile model names as own keys and templates refuse them", async () => {
+  const turn = (model: string) => HAIKU_TURN.replace("m2", model).replace('"h"', `"${model}"`);
+  const runner = cliRunner(`${turn("__proto__")}\n${turn("constructor")}`);
+  const harness = Trials.createAgentHarness(runner, fetch);
+  const reported = (await harness.runTrial(context(CLAUDE))).cliReportedUsage ?? {};
+  expect(Object.keys(reported)).toEqual(["__proto__", "constructor"]);
+  expect(Object.values(reported)).toEqual([usage(1), usage(1)]);
+  expect(Object.keys(Object.prototype)).toEqual([]);
+  const inherited = { ...CMD, argsTemplate: ["{constructor}"] };
+  const rendered = harness.runTrial(context(preset("cmd", "openrouter", inherited)));
+  expect(await failureOf(rendered)).toContain("unknown {constructor}");
+});
 
 test.each([
   ["grok-cli", "grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]\n", "2.0.15"],
@@ -308,18 +312,17 @@ function lifecycle(onRun: (ctx: T.TrialContext) => Promise<void> = () => Bun.sle
   const log: string[] = [];
   const contexts: T.TrialContext[] = [];
   const staged: (readonly T.StagedFile[])[] = [];
-  const live = { now: 0, peak: 0, seal: (): void => undefined };
+  const live = { now: 0, peak: 0, seal: (): void => undefined, tokens: new Set<string>() };
   const note = <V>(entry: string, value: V): Promise<V> => {
     log.push(entry);
     return Promise.resolve(value);
   };
-  const create = (spec: T.SandboxSpec) => {
-    live.now += 1;
-    live.peak = Math.max(live.peak, live.now);
-    return note(`create ${spec.template}`, { name: spec.name });
-  };
   const sandbox: T.SandboxRunner = {
-    create,
+    create: (spec) => {
+      live.now += 1;
+      live.peak = Math.max(live.peak, live.now);
+      return note(`create ${spec.template}`, { name: spec.name });
+    },
     copyIn: (_sandbox, files) => note("copyIn", void staged.push(files)),
     exec: () => Promise.reject(new Error("the fake harness never execs")),
     extractFile: (_sandbox, guestPath) => note(`extract ${guestPath}`, "SELECT 7"),
@@ -332,9 +335,13 @@ function lifecycle(onRun: (ctx: T.TrialContext) => Promise<void> = () => Bun.sle
     gateway: {
       registerTrial: (registration, onSealed) => {
         log.push(`register ${registration.dbId} ${registration.accessMode}`);
+        live.tokens.add(registration.token);
         live.seal = onSealed;
       },
-      finalizeTrial: (_t, x) => note(`finalize ${x.answerFileSql} ${x.exitedAtNs}`, LEDGER),
+      finalizeTrial: (token, x) => {
+        live.tokens.delete(token);
+        return note(`finalize ${x.answerFileSql} ${x.exitedAtNs}`, LEDGER);
+      },
     },
     harness: {
       runTrial: async (ctx) => {
@@ -345,7 +352,7 @@ function lifecycle(onRun: (ctx: T.TrialContext) => Promise<void> = () => Bun.sle
     },
     clock: { nowNs: () => 42n },
     costOf: () => COST,
-    append: () => note("append", undefined),
+    append: (record) => note(`append ${record.exit.outcome.kind}`, undefined),
   };
   return { ports, log, contexts, staged, live };
 }
@@ -358,6 +365,8 @@ const SERIAL = { ...SETTINGS, maxConcurrency: 1 };
 const CLAUDE = preset("claude-code", "anthropic", cli("claude-code"));
 const JOB: Trials.TrialJob = { task: TASK, preset: CLAUDE, profile: PROFILE, ddl: DDL };
 const jobFor = (id: string) => ({ ...JOB, task: { ...TASK, id: brand(isTaskId, id) } });
+const STAGED = "create agents:v1,materialize raw,copyIn,register shop live-db";
+const FINISHED = "extract /workspace/answer.sql,finalize SELECT 7 42,append timed_out,destroy";
 
 test("runTrials stages before the clock starts and destroys after recording", async () => {
   const fixture = lifecycle((ctx) => {
@@ -366,10 +375,7 @@ test("runTrials stages before the clock starts and destroys after recording", as
     return Promise.resolve();
   });
   const records = await Trials.runTrials([JOB], fixture.ports, SETTINGS);
-  const order = "create agents:v1,materialize raw,copyIn,register shop live-db,run";
-  expect(fixture.log.join()).toBe(
-    `${order},extract /workspace/answer.sql,finalize SELECT 7 42,append,destroy`,
-  );
+  expect(fixture.log.join()).toBe(`${STAGED},run,${FINISHED}`);
   const staged = fixture.staged[0]?.map((file) => file.guestPath);
   expect(staged).toEqual(["/workspace/TASK.md", "/tmp/clean/.claude.json"]);
   const key = { runId: RUN, taskId: TASK.id, agent: "claude-code", augmentation: "raw" };
@@ -378,11 +384,13 @@ test("runTrials stages before the clock starts and destroys after recording", as
   expect(records).toEqual([{ ...key, ...outcome, statsProvenance: "wire_verified" }]);
 });
 
-test("oneshot and schema-only trials get the DDL while live-db CLI trials do not", async () => {
+test("api-agent trials never touch a sandbox and only oneshot or schema-only get DDL", async () => {
   const oneshotHarness = { kind: "api-agent", apiStyle: "gemini", maxTurns: 1 } as const;
   const oneshot = { ...JOB, preset: preset("oneshot", "gemini", oneshotHarness) };
   const live = lifecycle();
   await Trials.runTrials([oneshot, jobFor("t2")], live.ports, SERIAL);
+  const inProcess = "materialize raw,register shop live-db,run,finalize null 42,append timed_out";
+  expect(live.log.join()).toBe(`${inProcess},${STAGED},run,${FINISHED}`);
   expect(live.contexts.map((ctx) => ctx.prompt.includes(DDL))).toEqual([true, false]);
   expect(live.contexts[1]?.prompt).toContain("/workspace/TASK.md");
   const schemaOnly = lifecycle();
@@ -391,20 +399,19 @@ test("oneshot and schema-only trials get the DDL while live-db CLI trials do not
   expect(taskFile?.kind === "inline" ? taskFile.content : "").toContain(DDL);
 });
 
-test("runTrials caps concurrency and destroys every sandbox when a harness throws", async () => {
+test("a harness that throws is finalized, recorded as aborted and destroyed", async () => {
   const fixture = lifecycle((ctx) =>
     ctx.preset.name === "broken" ? Promise.reject(new Error("boom")) : Bun.sleep(2),
   );
   const broken = { ...JOB, preset: { ...CLAUDE, name: "broken" } };
-  const jobs = [broken, ...["a", "b", "c", "d", "e"].map(jobFor)];
-  const failure = await failureOf(Trials.runTrials(jobs, fixture.ports, SETTINGS));
-  expect(failure).toContain("1 of 6 trials failed");
-  expect(fixture.live.peak).toBe(SETTINGS.maxConcurrency);
-  expect(fixture.log.filter((entry) => entry === "destroy")).toHaveLength(6);
-  expect(fixture.log.filter((entry) => entry === "append")).toHaveLength(5);
+  const failure = await failureOf(Trials.runTrials([broken, jobFor("t2")], fixture.ports, SERIAL));
+  expect(failure).toBe("AggregateError: 1 of 2 trials failed");
+  const aborted = FINISHED.replace("timed_out", "aborted");
+  expect(fixture.log.join()).toBe(`${STAGED},${aborted},${STAGED},run,${FINISHED}`);
+  expect(fixture.live.tokens).toEqual(new Set());
 });
 
-test("trials.jsonl round-trips, resumes without rerunning, and rejects a forged line", async () => {
+test("trials.jsonl round-trips, resumes the rest within maxConcurrency, rejects forgery", async () => {
   const file = path.join(tmp, "trials.jsonl");
   const first = lifecycle();
   const ports = { ...first.ports, append: Trials.createTrialAppender(file) };
@@ -412,9 +419,10 @@ test("trials.jsonl round-trips, resumes without rerunning, and rejects a forged 
   const stored = await Trials.readTrialRecords(file);
   expect(stored).toEqual([...records]);
   const resumed = lifecycle();
-  const jobs = [JOB, jobFor("t2"), jobFor("t3")];
+  const jobs = [JOB, ...["t2", "t3", "t4", "t5"].map(jobFor)];
   await Trials.runTrials(jobs, resumed.ports, { ...SETTINGS, completed: stored });
-  expect(resumed.contexts).toHaveLength(1);
+  expect(resumed.contexts).toHaveLength(3);
+  expect(resumed.live).toMatchObject({ peak: SETTINGS.maxConcurrency, now: 0 });
   expect(await Trials.readTrialRecords(path.join(tmp, "absent.jsonl"))).toEqual([]);
   await appendFile(file, `${JSON.stringify({ ...records[0], statsProvenance: "forged" })}\n`);
   const forged = await failureOf(Trials.readTrialRecords(file));
