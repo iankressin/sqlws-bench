@@ -94,8 +94,15 @@ const ROUTES: Readonly<Record<ProviderId, readonly Route[]>> = {
 
 type FieldValue = string | boolean | null;
 
-// Top-level body fields that pick another model or host, or change the price tier, speed, region,
-// or delivery of the checked model. Each may be absent or hold a listed value; [] forbids it.
+// Async delivery bills the key but returns results only through reads the gateway never forwards,
+// so the meter would miss it. It is refused on every provider, documented there or not.
+const DELIVERY_RULES: Readonly<Record<string, readonly FieldValue[]>> = {
+  background: [false, null],
+  deferred: [false, null],
+};
+
+// Top-level body fields that pick another model or host, or change the price tier, speed or region
+// of the checked model. Each may be absent or hold a listed value; [] forbids it.
 const FIELD_RULES: Readonly<Record<ProviderId, Readonly<Record<string, readonly FieldValue[]>>>> = {
   anthropic: {
     service_tier: ["auto", "standard_only"],
@@ -106,9 +113,8 @@ const FIELD_RULES: Readonly<Record<ProviderId, Readonly<Record<string, readonly 
     // A stored prompt carries its own model, and OpenAI documents no precedence over model.
     prompt: [],
     service_tier: ["auto", "default", null],
-    background: [false, null],
   },
-  xai: { service_tier: ["default"], deferred: [false, null] },
+  xai: { service_tier: ["default"] },
   moonshot: {},
   openrouter: {
     // Fallback lists, saved presets, and provider preferences each pick other weights or hosts.
@@ -118,7 +124,6 @@ const FIELD_RULES: Readonly<Record<ProviderId, Readonly<Record<string, readonly 
     preset: [],
     fallbacks: [],
     service_tier: ["auto", "default", null],
-    background: [false, null],
   },
   // Gemini reads a request field under its proto name and under its camelCase JSON name.
   gemini: { service_tier: ["standard", "unspecified"], serviceTier: ["standard", "unspecified"] },
@@ -253,7 +258,10 @@ function modelViolation(
   inPath: string | undefined,
   body: JsonObject,
 ): string | null {
-  for (const [field, allowed] of Object.entries(FIELD_RULES[call.provider])) {
+  for (const [field, allowed] of Object.entries({
+    ...DELIVERY_RULES,
+    ...FIELD_RULES[call.provider],
+  })) {
     const value = body[field];
     if (Object.hasOwn(body, field) && !allowed.some((one) => one === value)) {
       return `request sets ${field} to ${JSON.stringify(value)}`;

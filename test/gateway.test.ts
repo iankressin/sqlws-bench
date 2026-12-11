@@ -67,6 +67,7 @@ const pin = (route: string, field: string, bad: unknown, ...good: unknown[]): Ca
   [route, plus(field, bad), 403, forged(`request sets ${field} to ${JSON.stringify(bad)}`)],
   ...good.map((value): Call => [route, plus(field, value), 200, null]),
 ];
+const late = (r: string) => ["background", "deferred"].flatMap((f) => pin(r, f, true, false, null));
 const KEY_RECORD = `{"redacted_api_key":"xai-...b14o","user_id":"59fbe5f2-040b-46d5-8325-868bb8f23eb2","name":"My API Key","create_time":"2024-01-01T12:55:18.139305Z","modify_time":"2024-08-28T17:20:12.343321Z","modified_by":"3d38b4dc-4eb7-4785-ae26-c3fa8997ffc7","team_id":"5ea6f6bd-7815-4b8a-9135-28b2d7ba6722","acls":["api-key:model:*","api-key:endpoint:*"],"api_key_id":"ae1e1841-4326-4b36-a8a9-8a1a7237db11","team_blocked":false,"api_key_blocked":false,"api_key_disabled":false}`;
 const KEY_SHOWN = `{"redacted_api_key":"redacted","user_id":"redacted","name":"redacted","create_time":"redacted","modify_time":"redacted","modified_by":"redacted","team_id":"redacted","acls":["api-key:model:*","api-key:endpoint:*"],"api_key_id":"redacted","team_blocked":false,"api_key_blocked":false,"api_key_disabled":false}`;
 const anthropicJson = (model: string): Response =>
@@ -242,15 +243,14 @@ const policy: readonly Call[] = [
   ...pin(MESSAGES, "speed", "fast", "standard", null),
   ...pin(MESSAGES, "inference_geo", "us", "global", null),
   ...pin("/openai/v1/responses", "service_tier", "priority", "auto", "default", null),
-  ...pin("/openai/v1/responses", "background", true, false, null),
   ...pin("/openai/v1/responses", "prompt", { id: "pmpt_1" }),
   ...pin("/xai/v1/chat/completions", "service_tier", "fast", "default"),
-  ...pin("/xai/v1/chat/completions", "deferred", true, false, null),
   ...pin(ROUTER, "service_tier", "flex", "auto", "default", null),
-  ...pin("/openrouter/v1/responses", "background", true, false, null),
   ...["models", "route", "provider", "preset", "fallbacks"].flatMap((f) => pin(ROUTER, f, [OPUS])),
   ...pin(`${GEMINI}:generateContent`, "service_tier", "priority", "standard", "unspecified"),
   ...pin(`${GEMINI}:generateContent`, "serviceTier", "flex", "standard", "unspecified"),
+  ...[MESSAGES, ROUTER, "/openai/v1/responses", "/xai/v1/responses"].flatMap(late),
+  ...late("/moonshot/v1/responses"),
   [MESSAGES, GZIPPED, 403, forged("request body encoded as gzip")],
   [MESSAGES, { ...ask(SONNET), headers: {} }, 403, forged("request body is not typed as JSON")],
   [`${GEMINI}:generateContent`, say([]), 403, forged("request body is not a JSON object")],
