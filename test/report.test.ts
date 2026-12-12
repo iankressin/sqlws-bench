@@ -49,6 +49,7 @@ interface Spec {
   readonly provenance: T.StatsProvenance;
   readonly sql: string;
   readonly detail: string | null;
+  readonly taint: readonly T.TaintReason[];
 }
 
 const DEFAULTS: Spec = {
@@ -65,6 +66,7 @@ const DEFAULTS: Spec = {
   provenance: "wire_verified",
   sql: "SELECT 1",
   detail: null,
+  taint: [],
 };
 
 function graded(overrides: Partial<Spec>): GradedTrial {
@@ -79,7 +81,7 @@ function graded(overrides: Partial<Spec>): GradedTrial {
     llmNetworkMs: 400,
     dbExecMs: 100,
     submission: { kind: "sealed", sql: spec.sql },
-    taintReasons: [],
+    taintReasons: spec.taint,
   };
   const exit: T.HarnessExitInfo = {
     outcome: { kind: "exited", exitCode: 0 },
@@ -293,6 +295,22 @@ describe("leaderboards and deltas", () => {
     expect(
       cell(markdown, "Unverified entries (cli_stream_unverified)", "codex@raw", "Provenance"),
     ).toBe("cli_stream_unverified (1 of 2)");
+  });
+
+  test("a tainted trial leaves every aggregate and is listed with each of its reasons", () => {
+    const egress: T.TaintReason = { kind: "blocked_egress", detail: "example.com:443" };
+    const taint = [{ kind: "unauthorized_model", detail: "request for opus" } as const, egress];
+    const fast = { agent: "codex", efficiency: profiled(10, 100), taint };
+    const rows = [graded({}), graded({ task: "t2", correctness: EXEC_ERROR, taint }), graded(fast)];
+    const stats = report(rows);
+    const board = stats.leaderboard.map((e) => `${e.label} ${e.summary.verifiedExRate}`);
+    const columns = [...stats.breakdowns.errorCategory.columns, ...stats.workRatios.columns];
+    expect(`${board.join()} / ${columns.join()}`).toBe("claude@raw 1 / claude@raw");
+    const markdown = renderMarkdown(stats);
+    const count = cell(markdown, "Run", "Tainted trials", "Value");
+    expect([stats.trials.length, count]).toEqual([3, "2"]);
+    const reasons = "unauthorized_model: request for opus; blocked_egress: example.com:443";
+    expect(cell(markdown, "Tainted trials", "codex@raw", "Reasons")).toBe(reasons);
   });
 
   test("raw vs augmented deltas compare only the tasks both profiles ran", () => {

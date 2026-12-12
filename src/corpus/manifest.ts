@@ -6,6 +6,15 @@ import { isDbId, isTaskId } from "../types.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
 
+// The timeout covers the headers and the whole body, so a stalled mirror cannot hang prepare.
+export function createDownloader(fetch: T.FetchFn, timeoutMs: number): Downloader {
+  return async (url, destPath) => {
+    const response = await fetch(new Request(url, { signal: AbortSignal.timeout(timeoutMs) }));
+    if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
+    await Bun.write(destPath, response);
+  };
+}
+
 export interface ProcessSpec {
   readonly argv: readonly string[];
   readonly cwd: string;
@@ -13,6 +22,19 @@ export interface ProcessSpec {
 }
 
 export type ProcessRunner = (spec: ProcessSpec) => Promise<T.Result<void, string>>;
+
+const MAX_PROCESS_ERROR_CHARS = 2_000;
+type HostExec = (
+  spec: ProcessSpec,
+) => Promise<{ readonly exitCode: number; readonly stderr: string }>;
+
+export function createProcessRunner(exec: HostExec): ProcessRunner {
+  return async (spec) => {
+    const { exitCode, stderr } = await exec(spec);
+    if (exitCode === 0) return { ok: true, value: undefined };
+    return { ok: false, error: `exit ${exitCode}: ${stderr.slice(-MAX_PROCESS_ERROR_CHARS)}` };
+  };
+}
 
 export interface IngestContext {
   readonly corpusDir: string;

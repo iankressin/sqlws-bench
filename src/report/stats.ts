@@ -86,6 +86,8 @@ export interface ReportStats {
     Record<"track" | "difficulty" | "featureTag" | "errorCategory", Breakdown>
   >;
   readonly workRatios: Grid<WorkRatio | null>;
+  // A tainted trial broke a gateway rule. It appears in trials and in no aggregate above.
+  readonly tainted: readonly GradedTrial[];
   readonly trials: readonly GradedTrial[];
 }
 
@@ -410,7 +412,9 @@ export function buildReportStats(
 ): T.Result<ReportStats, ReportInputError> {
   const joined = joinTrials(trials, grades);
   if (!joined.ok) return joined;
-  const groups = groupBy(joined.value, ({ trial }) => [entryLabel(trial)]);
+  const isTainted = ({ trial }: GradedTrial): boolean => trial.ledger.taintReasons.length > 0;
+  const clean = joined.value.filter((graded) => !isTainted(graded));
+  const groups = groupBy(clean, ({ trial }) => [entryLabel(trial)]);
   const labelled = [...groups].sort(([a], [b]) => compareText(a, b));
   const entries = labelled.map(([label, cohort]): Entry => {
     const { agent, augmentation } = cohort[0].trial;
@@ -437,6 +441,7 @@ export function buildReportStats(
       harnessDeltas: harnessDeltas(entries, config.agents),
       breakdowns,
       workRatios: workRatioGrid(ordered),
+      tainted: joined.value.filter(isTainted),
       trials: joined.value,
     },
   };

@@ -298,11 +298,13 @@ function presetArgv(harness: T.HarnessSpec, call: PresetCall): readonly string[]
 function buildInvocation(input: T.TrialContext) {
   const { preset, token, augmentation } = input;
   const gateUrl = `${GUEST_GATEWAY_ORIGIN}:${input.gatewayPort}`;
+  // The gateway reads the proxy user to learn which trial a refused CONNECT belongs to.
+  const proxyUrl = gateUrl.replace("//", `//${token}:x@`);
   const route = PROVIDER_ROUTES[preset.provider];
   const llmBaseUrl = `${gateUrl}/llm/${token}/${route.path}`;
   const call = { prompt: input.prompt, model: preset.model, provider: preset.provider, llmBaseUrl };
   const env: Record<string, string> = {
-    HTTPS_PROXY: gateUrl,
+    HTTPS_PROXY: proxyUrl,
     SQLBENCH_GATE_URL: gateUrl,
     SQLBENCH_TRIAL_TOKEN: token,
   };
@@ -412,4 +414,26 @@ export async function checkHarnessVersion(
   if (clean && version !== undefined) return { ok: true, value: version };
   const seen = `${JSON.stringify(outcome)} with banner ${JSON.stringify(banner.trim())}`;
   return { ok: false, error: `${id} --version was rejected: ${seen}` };
+}
+
+// One sandbox answers for every CLI harness the presets use. None is created when they use none.
+export async function probeHarnessVersions(
+  runner: T.SandboxRunner,
+  presets: readonly T.AgentPreset[],
+  spec: T.SandboxSpec,
+): Promise<T.Result<Readonly<Record<string, string>>, string>> {
+  const ids = presets.flatMap(({ harness }) => (harness.kind === "cli" ? [harness.id] : []));
+  if (ids.length === 0) return { ok: true, value: {} };
+  const sandbox = await runner.create(spec);
+  try {
+    const versions: Record<string, string> = {};
+    for (const id of new Set(ids)) {
+      const version = await checkHarnessVersion(runner, sandbox, id);
+      if (!version.ok) return version;
+      versions[id] = version.value;
+    }
+    return { ok: true, value: versions };
+  } finally {
+    await runner.destroy(sandbox);
+  }
 }
