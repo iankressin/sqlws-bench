@@ -446,11 +446,12 @@ type AuditFailure =
   "hardcoded_literal" | "no_base_table" | "baseline_unchanged" | "environment_read";
 
 // Each stage is the last funnel step the submission passed, and it admits only its own errors.
+// unchecked is a strict match that the counterexample check could not judge, so it is not verified.
 export type Correctness =
   | { readonly stage: "none"; readonly error: "no_submission" | "parse_rejected" }
   | { readonly stage: "submitted"; readonly error: "exec_error" | "timeout" }
   | { readonly stage: "exec_valid"; readonly error: MismatchCategory; readonly relaxedEx: boolean }
-  | { readonly stage: "strict_ex"; readonly error: AuditFailure }
+  | { readonly stage: "strict_ex"; readonly error: AuditFailure | "unchecked" }
   | {
       readonly stage: "strict_ex";
       readonly error: "coincidental_fp";

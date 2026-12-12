@@ -290,7 +290,6 @@ const FUNNEL_CASES: readonly FunnelCase[] = [
   ["a witness", ran(HONEST, REFUTED), FLUKE],
   ["a strict match before the counterexample check", ran(HONEST), null],
   ["a survived check", ran(HONEST, survived(1)), VERIFIED],
-  ["a skipped check", ran(HONEST, unjudged("why")), VERIFIED, "no counterexample check: why"],
 ];
 
 // The optional detail is a rest argument for the same reason as the ORDER BY keys above.

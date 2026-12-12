@@ -13,7 +13,7 @@ import type { CounterexampleOutcome } from "./counterexample.ts";
 
 type AuditFailure = Exclude<
   Extract<Correctness, { readonly stage: "strict_ex" }>["error"],
-  "coincidental_fp"
+  "coincidental_fp" | "unchecked"
 >;
 
 interface GoldRun {
@@ -183,8 +183,10 @@ function gradeOutcome(outcome: CounterexampleOutcome): FunnelVerdict {
         throw new Error("a survived counterexample check needs at least one checked instance");
       }
       return graded({ stage: "verified_ex" });
-    case "not_applicable":
-      return graded({ stage: "verified_ex" }, `no counterexample check: ${outcome.reason}`);
+    case "not_applicable": {
+      const detail = `no counterexample check: ${outcome.reason}`;
+      return graded({ stage: "strict_ex", error: "unchecked" }, detail);
+    }
   }
 }
 

@@ -234,7 +234,29 @@ test.each([
   expect(await grade(TOP_CITIES, sql, TOP_CITIES.goldRows)).toEqual(expected);
 });
 
-function gradeWith(error: "environment_read"): T.GradeRecord {
+// "Verified" means checked: a strict match that no synthetic instance could judge stays strict_ex.
+test("gradeCorrectness verifies only a strict match that the counterexample check judged", async () => {
+  const submission = await executed(TOP_CITIES, OWN_CTE, TOP_CITIES.goldRows);
+  const checked = (outcome: funnel.FunnelEvidence & { reached: "counterexample_checked" }) =>
+    funnel.gradeCorrectness(outcome);
+  const unjudged = {
+    kind: "not_applicable",
+    reason: "the gold needs a type the copy lacks",
+  } as const;
+  expect(checked({ reached: "counterexample_checked", submission, outcome: unjudged })).toEqual({
+    kind: "graded",
+    correctness: { stage: "strict_ex", error: "unchecked" },
+    detail: "no counterexample check: the gold needs a type the copy lacks",
+  });
+  const survived = { kind: "survived", instancesChecked: 1 } as const;
+  expect(checked({ reached: "counterexample_checked", submission, outcome: survived })).toEqual({
+    kind: "graded",
+    correctness: { stage: "verified_ex" },
+    detail: null,
+  });
+});
+
+function gradeWith(error: "environment_read" | "unchecked"): T.GradeRecord {
   const [runId, taskId] = ["run-1", "task:1"];
   if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
   const key = { runId, taskId, agent: error, augmentation: "raw" };
@@ -252,7 +274,7 @@ function gradeWith(error: "environment_read"): T.GradeRecord {
 test("grades.jsonl keeps a grade with each strict_ex error this audit adds", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "sqlbench-3t-"));
   const file = path.join(dir, "grades.jsonl");
-  const grades = [gradeWith("environment_read")];
+  const grades = [gradeWith("environment_read"), gradeWith("unchecked")];
   await writeGradeRecords(file, grades);
   expect(await readGradeRecords(file)).toEqual(grades);
   await rm(dir, { recursive: true, force: true });
