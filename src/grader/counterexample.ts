@@ -19,13 +19,17 @@ export interface CounterexampleRequest {
   readonly candidate: ParsedQuery;
 }
 
-// The tables a floor witness holds empty because only the candidate reads them.
-type FloorNote = { readonly candidateAlsoReads?: readonly [string, ...string[]] };
+// The tables a floor witness holds empty because only the candidate reads them, and why the
+// row-order check could not run on the witness.
+type WitnessNotes = {
+  readonly candidateAlsoReads?: readonly [string, ...string[]];
+  readonly rowOrderUnchecked?: string;
+};
 
 // survived counts the instances where the candidate matched a gold query and is never 0.
 // not_applicable means no floor instance judged the candidate, so the candidate shaped nothing.
 export type CounterexampleOutcome =
-  | ({ readonly kind: "refuted"; readonly witness: CounterexampleWitness } & FloorNote)
+  | ({ readonly kind: "refuted"; readonly witness: CounterexampleWitness } & WitnessNotes)
   | { readonly kind: "survived"; readonly instancesChecked: number }
   | { readonly kind: "not_applicable"; readonly reason: string };
 
@@ -73,9 +77,13 @@ function probesFor(request: CounterexampleRequest): Probe[] {
   ];
 }
 
+const because = (what: string, error?: DbError): string =>
+  error === undefined ? what : `${what}: ${error.kind}: ${error.message}`;
 const invalid = (what: string, error?: DbError): InstanceVerdict => {
-  const cause = error === undefined ? "" : `: ${error.kind}: ${error.message}`;
-  return { kind: "invalid", reason: `${what}${cause}` };
+  return { kind: "invalid", reason: because(what, error) };
+};
+const sqlsOf = ({ golds, candidate }: CounterexampleRequest): string[] => {
+  return [...golds.map((gold) => gold.sql), candidate.sql];
 };
 
 // A handful of rows that the gold query handles gives an honest query no reason to fail or time
@@ -109,8 +117,27 @@ function judgeInstance(
   return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
 }
 
-// Tied rows can leave a query without one right answer, and then the stored row order picks it.
-// A gold result that changes when every table is stored in reverse convicts no one.
+const ran = (...results: (Evaluated | undefined)[]): CanonicalTable[] =>
+  results.flatMap((result) => (result?.ok === true ? [result.value] : []));
+
+// Tied rows let the stored order pick a query's answer. A gold alternative whose result moves in
+// reverse storage excuses the divergence only when a candidate result matches one of its results.
+function excusedByRowOrder(
+  request: CounterexampleRequest,
+  before: readonly Evaluated[],
+  after: readonly Evaluated[],
+): boolean {
+  const candidates = ran(before[request.golds.length], after[request.golds.length]);
+  return request.golds.some(({ ast }, index) => {
+    const same = (gold: CanonicalTable, other: CanonicalTable): boolean =>
+      compareTables(gold, other, { orderByKeys: ast.orderByKeys }).strictEx;
+    const [first, second] = [before[index], after[index]];
+    const stable = first?.ok === true && second?.ok === true && same(first.value, second.value);
+    const golds = ran(first, second);
+    return !stable && golds.some((gold) => candidates.some((candidate) => same(gold, candidate)));
+  });
+}
+
 async function judgeBothOrders(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
@@ -120,15 +147,14 @@ async function judgeBothOrders(
   const verdict = judgeInstance(request, instance, before);
   if (verdict.kind !== "refuted") return verdict;
   const reversed = instance.map(({ table, rows }) => ({ table, rows: rows.toReversed() }));
-  const sqls = request.golds.map((gold) => gold.sql);
+  const sqls = sqlsOf(request);
   const after = await evaluator.evalOnSyntheticInstance(reversed, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
-  if (!after.ok) return invalid("the reversed synthetic instance did not load", after.error);
-  const moved = request.golds.some(({ ast }, index) => {
-    const [first, second] = [before[index], after.value[index]];
-    if (first?.ok !== true || second?.ok !== true) return first?.ok !== second?.ok;
-    return !compareTables(first.value, second.value, { orderByKeys: ast.orderByKeys }).strictEx;
-  });
-  return moved ? invalid("the gold result depends on row order") : verdict;
+  if (!after.ok) {
+    const why = because("the reversed synthetic instance did not load", after.error);
+    return { ...verdict, rowOrderUnchecked: why };
+  }
+  if (!excusedByRowOrder(request, before, after.value)) return verdict;
+  return invalid("the gold result depends on row order");
 }
 
 async function judgeProbe(
@@ -136,7 +162,7 @@ async function judgeProbe(
   request: CounterexampleRequest,
   attempts: readonly SyntheticInstance[],
 ): Promise<InstanceVerdict> {
-  const sqls = [...request.golds.map((gold) => gold.sql), request.candidate.sql];
+  const sqls = sqlsOf(request);
   let failure: DbError | undefined;
   for (const instance of attempts) {
     const load = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);

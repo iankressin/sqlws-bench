@@ -7,6 +7,7 @@ type Db = T.SyntheticInstance;
 type Evaluated = T.Result<T.CanonicalTable, T.DbError>;
 type Outcome = counterexample.CounterexampleOutcome;
 type Request = counterexample.CounterexampleRequest;
+type Refuted = Extract<Outcome, { readonly kind: "refuted" }>;
 
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
 const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
@@ -28,10 +29,8 @@ const TO_T: T.ForeignKey = {
   refTable: "t",
   refColumns: ["id"],
 };
-const TABLES = [
-  tableSchema("t", [int("id", true), int("g", true), int("v", false)]),
-  tableSchema("note", [int("id", true), int("tid", true)], [TO_T]),
-];
+const NOTE_TABLE = tableSchema("note", [int("id", true), int("tid", true)], [TO_T]);
+const TABLES = [tableSchema("t", [int("id", true), int("g", true), int("v", false)]), NOTE_TABLE];
 const DB_ID = "ties";
 if (!T.isDbId(DB_ID)) throw new Error(`invalid db id: ${DB_ID}`);
 const CATALOG: T.SchemaCatalog = { dbId: DB_ID, ddl: "", tables: TABLES };
@@ -91,6 +90,8 @@ const share = (rows: readonly Row[]): Evaluated => {
   const others = rows.length - 1;
   return others === 0 ? fail("runtime") : ranks(rows, "pct", (_row, at) => (100 * at) / others);
 };
+const ranked = (db: Db): Evaluated =>
+  ranks(stored(db), "rank", ({ g }) => 1 + stored(db).filter((o) => o.g < g).length);
 const noted = (db: Db): Set<number | null> => new Set(cells(db, "note", "tid"));
 
 // Each key fakes the SQL in its comment.
@@ -104,8 +105,12 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
   // The same over (SELECT * FROM t ORDER BY id DESC) AS s
   numberedDesc: (db) => numbered(byG(idDesc(stored(db)))),
   // SELECT id, rank() OVER (ORDER BY g) FROM t
-  ranked: (db) =>
-    ranks(stored(db), "rank", ({ g }) => 1 + stored(db).filter((o) => o.g < g).length),
+  ranked,
+  // The same WHERE (SELECT id FROM t LIMIT 1) = (SELECT max(id) FROM t)
+  rankedIfMaxFirst: (db) => {
+    const [first, ...rest] = stored(db);
+    return rest.some(({ id }) => id > (first?.id ?? 0)) ? ranks([], "rank", () => 0) : ranked(db);
+  },
   // SELECT id FROM t ORDER BY g, whose sort key is not an output column
   sorted: (db) => ids(byG(stored(db))),
   // SELECT id FROM t ORDER BY g, id DESC
@@ -114,6 +119,11 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
   share: (db) => share(stored(db)),
   // The same with OVER (ORDER BY id DESC)
   shareDesc: (db) => share(idDesc(stored(db))),
+  // SELECT id, 100 * (row_number() OVER () - 1) / count(*) OVER () FROM t, one row off
+  shareOff: (db) => {
+    const rows = stored(db);
+    return ranks(rows, "pct", (_row, at) => (100 * at) / rows.length);
+  },
   // SELECT 100 / (id - 1) AS x FROM (SELECT * FROM t LIMIT 1) AS s
   firstId: (db) => {
     const [first] = stored(db);
@@ -164,7 +174,7 @@ function ask(gold: string, candidate: string, shape: Shape = {}): Request {
 const FLOOR = counterexample.generateInstances(ask("ids", "ids"));
 const survived = (instancesChecked: number): Outcome => ({ kind: "survived", instancesChecked });
 const unjudged = (reason: string): Outcome => ({ kind: "not_applicable", reason });
-function refutedOn(gold: string, candidate: string, instance: Db = []): Outcome {
+function refutedOn(gold: string, candidate: string, instance: Db = []): Refuted {
   const golden = QUERIES[gold]?.(instance);
   if (golden?.ok !== true) throw new Error(`${gold} does not run on the witness`);
   const result = QUERIES[candidate]?.(instance) ?? fail("catalog");
@@ -176,32 +186,44 @@ const NOTE: Shape = { tables: "t note" };
 const RANKED = refutedOn("ranked", "numbered", FLOOR[1]);
 const ROW_ORDER = unjudged("the gold result depends on row order");
 
+const SHARE_OFF = refutedOn("share", "shareOff", FLOOR[1]);
+const MAX_FIRST = refutedOn("ranked", "rankedIfMaxFirst", FLOOR[1]);
+
 // Each row ends with the evaluator calls: one per probe, plus one per instance where the
-// candidate diverged, which reads every table in reverse.
+// candidate diverged, which reads every query again over every table in reverse.
 const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
   ["LIMIT 1 over ties against DISTINCT", ask("limited", "distinct", V1), survived(2), 8],
   ["row_number over ties against a subquery", ask("numbered", "numberedDesc"), survived(1), 9],
   ["row_number where the gold ranks ties alike", ask("ranked", "numbered"), RANKED, 3],
   ["ties a hidden sort key orders", ask("sorted", "sortedDesc", SORTED), survived(1), 9],
   ["a gold alternative that never runs", ask("ranked absent", "numbered"), RANKED, 3],
-  ["a gold alternative that runs only reversed", ask("ranked firstId", "numbered"), survived(1), 9],
   ["a gold that numbers rows in stored order", ask("share", "shareDesc"), ROW_ORDER, 9],
   ["a candidate equal to the gold query", ask("limited", "limited", V1), survived(5), 5],
+  ["a wrong candidate on rows numbered in stored order", ask("share", "shareOff"), SHARE_OFF, 3],
+  [
+    "a wrong candidate beside a gold that runs only reversed",
+    ask("ranked firstId", "numbered"),
+    RANKED,
+    3,
+  ],
+  [
+    "a candidate equal to a gold that runs only reversed",
+    ask("share firstId", "firstId"),
+    ROW_ORDER,
+    9,
+  ],
+  [
+    "a candidate right only when stored in reverse",
+    ask("ranked share", "rankedIfMaxFirst"),
+    MAX_FIRST,
+    3,
+  ],
 ];
 
 test.each(TIE_CASES)("findCounterexample on tied rows: %s", async (_name, asked, expected, n) => {
   const adapter = fakeAdapter();
   const outcome = await counterexample.findCounterexample(adapter, asked);
   expect([outcome, adapter.calls]).toEqual([expected, n]);
-});
-
-test("findCounterexample convicts no one when the reversed instance does not load", async () => {
-  const backwards = (db: Db): boolean =>
-    stored(db).some(({ id }, at, all) => id < (all[at - 1]?.id ?? id));
-  const adapter = fakeAdapter(backwards);
-  const outcome = await counterexample.findCounterexample(adapter, ask("share", "shareDesc"));
-  const reason = "the reversed synthetic instance did not load: runtime: runtime";
-  expect([outcome, adapter.calls]).toEqual([unjudged(reason), 9]);
 });
 
 const TASK: funnel.ExecutedSubmission["task"] = {
@@ -211,6 +233,17 @@ const TASK: funnel.ExecutedSubmission["task"] = {
   baselineSql: null,
 };
 const ONE = table(["id"], [[1]]);
+// The correctness error and the detail gradeCorrectness gives a strict match with this outcome.
+function grade(asked: Request, outcome: Outcome): [string | null, string | null | undefined] {
+  const golds = [{ ast: astOf("t", []), table: ONE }] as const;
+  const submission = { ...asked.candidate, table: ONE, golds, task: TASK, catalog: CATALOG };
+  const evidence = { reached: "counterexample_checked", submission, outcome } as const;
+  const verdict = funnel.gradeCorrectness(evidence);
+  const graded = verdict.kind === "graded" ? verdict : null;
+  const error = graded !== null && "error" in graded.correctness ? graded.correctness.error : null;
+  return [error, graded?.detail];
+}
+
 const ALSO_READS = "refuted on gold-only data; candidate also reads: public.note";
 const DETAIL_CASES: readonly (readonly [string, Request, string | null])[] = [
   ["a floor witness while the candidate also reads note", ask("ids", "noted", NOTE), ALSO_READS],
@@ -220,11 +253,31 @@ const DETAIL_CASES: readonly (readonly [string, Request, string | null])[] = [
 
 test.each(DETAIL_CASES)("gradeCorrectness on %s", async (_name, asked, detail) => {
   const outcome = await counterexample.findCounterexample(fakeAdapter(), asked);
-  const golds = [{ ast: astOf("t", []), table: ONE }] as const;
-  const submission = { ...asked.candidate, table: ONE, golds, task: TASK, catalog: CATALOG };
-  const evidence = { reached: "counterexample_checked", submission, outcome } as const;
-  const verdict = funnel.gradeCorrectness(evidence);
-  const graded = verdict.kind === "graded" ? verdict : null;
-  const error = graded !== null && "error" in graded.correctness ? graded.correctness.error : null;
-  expect([outcome.kind, error, graded?.detail]).toEqual(["refuted", "coincidental_fp", detail]);
+  expect([outcome.kind, ...grade(asked, outcome)]).toEqual(["refuted", "coincidental_fp", detail]);
 });
+
+const UNLOADED = "the reversed synthetic instance did not load: runtime: runtime";
+const UNCHECKED = `row-order check could not run: ${UNLOADED}`;
+const EMPTY_NOTE: T.SyntheticTable = { table: NOTE_TABLE, rows: [] };
+const NOTE_WITNESS = refutedOn("ranked", "numbered", [...(FLOOR[1] ?? []), EMPTY_NOTE]);
+const UNLOADED_CASES: readonly (readonly [string, Request, Refuted, string])[] = [
+  ["a witness", ask("ranked", "numbered"), { ...RANKED, rowOrderUnchecked: UNLOADED }, UNCHECKED],
+  [
+    "a floor witness while the candidate also reads note",
+    ask("ranked", "numbered", NOTE),
+    { ...NOTE_WITNESS, candidateAlsoReads: ["public.note"], rowOrderUnchecked: UNLOADED },
+    `${ALSO_READS}; ${UNCHECKED}`,
+  ],
+];
+
+test.each(UNLOADED_CASES)(
+  "findCounterexample keeps %s when the reversed instance does not load",
+  async (_name, asked, expected, detail) => {
+    const backwards = (db: Db): boolean =>
+      stored(db).some(({ id }, at, all) => id < (all[at - 1]?.id ?? id));
+    const adapter = fakeAdapter(backwards);
+    const outcome = await counterexample.findCounterexample(adapter, asked);
+    const graded = [outcome, adapter.calls, ...grade(asked, outcome)];
+    expect(graded).toEqual([expected, 3, "coincidental_fp", detail]);
+  },
+);
