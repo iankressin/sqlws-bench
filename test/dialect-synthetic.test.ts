@@ -1,31 +1,15 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
+import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import { generateInstances } from "../src/grader/counterexample.ts";
-import * as T from "../src/types.ts";
+import type * as T from "../src/types.ts";
+import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
-const CONTAINER = `sqlbench-test-2x-${process.pid}`;
-const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
-const ADMIN_PASSWORD = "admin_test_password";
-const RO_PASSWORD = "ro_test_password";
-const CONTAINER_READY_TIMEOUT_MS = 60_000;
-const READY_POLL_INTERVAL_MS = 250;
+const CONTAINER = `sqlbench-test-3s-${process.pid}`;
 const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
-const BUILD_TIMEOUT_MS = 60_000;
 const QUERY_TIMEOUT_MS = 10_000;
 const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
-const DOCKER_RUN = [
-  ...`docker run -d --pull never --name ${CONTAINER} -p 127.0.0.1::5432 -e`.split(" "),
-  "POSTGRES_INITDB_ARGS=--locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8",
-  `--volume=${INIT_SCRIPT}:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro`,
-  ...`-e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${ADMIN_PASSWORD}`.split(" "),
-  ...`-e BENCH_PG_RO_PASSWORD=${RO_PASSWORD} postgres:17 -c shared_buffers=32MB`.split(" "),
-  ..."-c max_connections=20 -c autovacuum=off -c track_activities=off".split(" "),
-];
 
 // The first seven tables are the setups of the sqleq pairs the grader refuted without their rules.
 const FIXTURE_SQL = `
@@ -74,16 +58,6 @@ type Evaluator = Pick<T.DialectAdapter, "evalOnSyntheticInstance">;
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
-function sh(argv: readonly string[]): string {
-  const { stdout, stderr, exitCode } = Bun.spawnSync([...argv], { stderr: "pipe" });
-  if (exitCode !== 0) throw new Error(`${argv.join(" ")} exited ${exitCode}: ${stderr.toString()}`);
-  return stdout.toString().trim();
-}
-
-function dbId(raw: string): T.DbId {
-  if (!T.isDbId(raw)) throw new Error(`invalid db id ${raw}`);
-  return raw;
-}
 const DB = dbId("bench_rules");
 
 // "1,5 2,~ 3,Ab" is three rows. Digits make an integer cell, ~ is NULL, and the rest is text.
@@ -99,7 +73,7 @@ const text = (value: T.CanonicalValue | undefined): unknown =>
   value === undefined || value.kind === "null" ? null : value.value;
 
 describe("synthetic instances on postgres:17", () => {
-  let fixtureDir = "";
+  let server: TestServer | null = null;
   let adapter: T.DialectAdapter | null = null;
   let catalog: T.SchemaCatalog | null = null;
 
@@ -143,31 +117,15 @@ describe("synthetic instances on postgres:17", () => {
   }
 
   beforeAll(async () => {
-    sh(DOCKER_RUN);
-    const hostPort = sh(["docker", "port", CONTAINER, "5432"]).split("\n")[0] ?? "";
-    const adminUrl = `postgres://bench_admin:${ADMIN_PASSWORD}@${hostPort}/postgres`;
-    const readOnlyUrl = `postgres://bench_ro:${RO_PASSWORD}@${hostPort}/postgres`;
-    // The entrypoint runs the init script on a server without TCP, so TCP means the roles exist.
-    const deadline = Bun.nanoseconds() + CONTAINER_READY_TIMEOUT_MS * 1_000_000;
-    while (Bun.spawnSync(["docker", "exec", CONTAINER, "pg_isready", "-h", "localhost"]).exitCode) {
-      if (Bun.nanoseconds() > deadline) throw new Error(`${CONTAINER} never accepted TCP`);
-      await Bun.sleep(READY_POLL_INTERVAL_MS);
-    }
-    fixtureDir = await mkdtemp(path.join(tmpdir(), "sqlbench-2x-"));
-    const script = path.join(fixtureDir, "fixture.sql");
-    await writeFile(script, FIXTURE_SQL);
-    const admin = createPostgresAdmin({ adminUrl, readOnlyUrl });
-    const built = await admin.buildDatabase(DB, [script], BUILD_TIMEOUT_MS);
-    await admin.close();
-    if (!built.ok) throw new Error(`buildDatabase failed: ${built.error.message}`);
-    adapter = await createPostgresDialect({ adminUrl, readOnlyUrl });
+    server = await startServer(CONTAINER);
+    await server.build(DB, FIXTURE_SQL);
+    adapter = await createPostgresDialect(server);
     catalog = await adapter.introspectSchema(DB);
   }, SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await adapter?.close();
-    sh(["docker", "rm", "-f", CONTAINER]);
-    if (fixtureDir !== "") await rm(fixtureDir, { recursive: true, force: true });
+    await server?.stop();
   });
 
   test("introspectSchema renders each CHECK and unique rule as a statement for any table", () => {
