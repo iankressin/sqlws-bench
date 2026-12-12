@@ -15,12 +15,12 @@ export type TableComparison =
       readonly detail: string;
     };
 
-// Equal tokens mean equal cells. approx is set only for finite numbers, and integral marks an
-// exact integer, which never matches another exact integer by tolerance.
+// Equal tokens mean equal cells. approx is set only for finite numbers. Tolerance absorbs float
+// rounding, so two exact numbers, whose tokens are canonical, match only by token.
 interface Cell {
   readonly token: string;
   readonly approx: number | null;
-  readonly integral: boolean;
+  readonly exact: boolean;
 }
 
 type Row = readonly Cell[];
@@ -46,7 +46,7 @@ function numericCell(canonical: string, exact: boolean): Cell {
   return {
     token: `n:${canonical}`,
     approx: Number.isFinite(value) ? value : null,
-    integral: exact && /^-?\d+$/.test(canonical),
+    exact,
   };
 }
 
@@ -60,9 +60,9 @@ function floatCell(value: number): Cell {
 function toCell(value: CanonicalValue): Cell {
   switch (value.kind) {
     case "null":
-      return { token: "null", approx: null, integral: false };
+      return { token: "null", approx: null, exact: false };
     case "bool":
-      return { token: `b:${value.value}`, approx: null, integral: false };
+      return { token: `b:${value.value}`, approx: null, exact: false };
     case "float":
       return floatCell(value.value);
     case "int":
@@ -73,7 +73,7 @@ function toCell(value: CanonicalValue): Cell {
     case "date":
     case "timestamp_utc":
     case "json":
-      return { token: `${value.kind}:${value.value}`, approx: null, integral: false };
+      return { token: `${value.kind}:${value.value}`, approx: null, exact: false };
   }
 }
 
@@ -84,7 +84,7 @@ function prepare(table: CanonicalTable): Prepared {
 function cellsEqual(a: Cell, b: Cell): boolean {
   if (a.token === b.token) return true;
   if (a.approx === null || b.approx === null) return false;
-  if (a.integral && b.integral) return false;
+  if (a.exact && b.exact) return false;
   const scale = Math.max(Math.abs(a.approx), Math.abs(b.approx));
   return Math.abs(a.approx - b.approx) <= ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * scale;
 }
