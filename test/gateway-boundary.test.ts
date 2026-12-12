@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import net from "node:net";
-import { EXPLORATORY_EXEC_CAPS } from "../src/gateway/db-gate.ts";
+import { EXPLORATORY_EXEC_CAPS, MAX_SQL_BODY_BYTES } from "../src/gateway/db-gate.ts";
 import {
   type GatewayServer,
   REQUEST_IDLE_TIMEOUT_S,
@@ -14,6 +14,7 @@ const SONNET = "claude-sonnet-5-5";
 const MS_PER_S = 1_000;
 const NS_PER_MS = 1_000_000;
 const CLOSE_SLACK_MS = 1_500;
+const PROMPT_REPLY_MS = 2_000;
 const SILENCE_MS = REQUEST_IDLE_TIMEOUT_S * MS_PER_S + 500;
 const A_JSON = `{"type":"message","model":"${SONNET}","content":[],"usage":{"input_tokens":20,"output_tokens":9}}`;
 
@@ -67,23 +68,30 @@ async function rig(upstream: () => Response) {
       headers: { "content-type": "application/json", "x-api-key": token },
       body: JSON.stringify({ model: SONNET }),
     });
-  return { gateway, token, llm };
+  const db = (body: string): Promise<unknown> =>
+    fetch(`http://127.0.0.1:${gateway.port}/db/${token}/query`, { method: "POST", body })
+      .then((response) => response.json())
+      .then((reply: unknown) => reply);
+  return { gateway, token, llm, db };
 }
 
-// Resolves with what the gateway answered once it closes the socket, or "open" after waitMs.
+// Resolves with the gateway's status line, "closed silently", or "open" when waitMs passes first.
 function rawExchange(port: number, sent: string, waitMs: number): Promise<string> {
   return new Promise((resolve) => {
     const socket = net.connect(port, "127.0.0.1", () => socket.write(sent));
-    let answered = "";
-    const timer = setTimeout(() => {
-      socket.destroy();
-      resolve("open");
-    }, waitMs);
-    socket.on("data", (chunk: Buffer) => (answered += chunk.toString("latin1")));
-    socket.on("close", () => {
+    const settle = (outcome: string): void => {
       clearTimeout(timer);
-      resolve(answered === "" ? "closed silently" : (answered.split("\r\n", 1)[0] ?? ""));
+      socket.destroy();
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => settle("open"), waitMs);
+    let answered = "";
+    socket.on("data", (chunk: Buffer) => {
+      answered += chunk.toString("latin1");
+      const [statusLine] = answered.split("\r\n");
+      if (answered.includes("\r\n") && statusLine !== undefined) settle(statusLine);
     });
+    socket.on("close", () => settle("closed silently"));
   });
 }
 
@@ -113,3 +121,20 @@ test(
   },
   { timeout: 4 * SILENCE_MS },
 );
+
+test("the DB gate refuses a body over its cap without waiting for the rest", async () => {
+  const { gateway, token, db } = await rig(() => new Response(null));
+  const padded = (bytes: number): string => '{"sql":"SELECT 1"}'.padEnd(bytes, " ");
+  const message: unknown = expect.any(String);
+  const failed = (code: string) => ({ ok: false, error: { code, message } });
+  expect(await db(padded(MAX_SQL_BODY_BYTES))).toEqual(failed("sql_rejected"));
+  expect(await db(padded(MAX_SQL_BODY_BYTES + 1))).toEqual(failed("bad_request"));
+  const head = `POST /db/${token}/query HTTP/1.1\r\nHost: gateway\r\n`;
+  const declared = `${head}Content-Length: ${MAX_SQL_BODY_BYTES + 1}\r\n\r\n{"sql":`;
+  const oversized = padded(MAX_SQL_BODY_BYTES + 1);
+  const chunked = `${head}Transfer-Encoding: chunked\r\n\r\n${oversized.length.toString(16)}\r\n${oversized}\r\n`;
+  const replies = await Promise.all(
+    [declared, chunked].map((sent) => rawExchange(gateway.port, sent, PROMPT_REPLY_MS)),
+  );
+  expect(replies).toEqual(["HTTP/1.1 400 Bad Request", "HTTP/1.1 400 Bad Request"]);
+});

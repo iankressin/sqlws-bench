@@ -26,6 +26,9 @@ const EXPLORATORY_QUERY_TIMEOUT_MS = 30_000;
 const EXPLORATORY_MAX_ROWS = 50;
 const MAX_GATE_RESPONSE_BYTES = 16 * 1024;
 const MAX_SQL_CHARS = 64 * 1024;
+// JSON spells one character in at most 6 bytes (\u0000), so this admits any SQL of MAX_SQL_CHARS
+// inside its {"sql": ...} envelope.
+export const MAX_SQL_BODY_BYTES = 6 * MAX_SQL_CHARS + 1024;
 
 export const EXPLORATORY_EXEC_CAPS: ExecCaps = {
   timeoutMs: EXPLORATORY_QUERY_TIMEOUT_MS,
@@ -148,9 +151,23 @@ function renderCell(cell: CanonicalValue): string | null {
   }
 }
 
+// Returns null once the body declares or streams more than MAX_SQL_BODY_BYTES, before buffering it.
+async function readCappedBody(request: Request): Promise<string | null> {
+  if (Number(request.headers.get("content-length")) > MAX_SQL_BODY_BYTES) return null;
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for await (const chunk of request.body ?? []) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_SQL_BODY_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 async function readSql(request: Request): Promise<Result<string, GateError>> {
-  const decoded = decodeJson(await request.text());
-  const sql = decoded.ok && isRecord(decoded.value) ? decoded.value["sql"] : undefined;
+  const body = await readCappedBody(request);
+  const decoded = body === null ? null : decodeJson(body);
+  const sql = decoded?.ok === true && isRecord(decoded.value) ? decoded.value["sql"] : undefined;
   if (typeof sql === "string" && sql.length <= MAX_SQL_CHARS) return { ok: true, value: sql };
   const message = `Send a JSON body {"sql": "SELECT ..."} of at most ${MAX_SQL_CHARS} characters.`;
   return { ok: false, error: { code: "bad_request", message } };
