@@ -327,6 +327,7 @@ describe("run, grade and report against postgres:17", () => {
       "| b@raw 1 100.0",
       "| c@raw 1 0.0",
       "| d@raw 1 0.0",
+      "| e@raw 1 0.0",
     ]);
     expect(section("Tainted trials")).toContain(
       "| e@raw | " +
