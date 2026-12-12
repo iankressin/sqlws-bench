@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SQL } from "bun";
-import { FETCH_BATCH_ROWS, fetchCapped } from "../src/dialects/postgres/driver.ts";
+import * as Driver from "../src/dialects/postgres/driver.ts";
 import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import * as T from "../src/types.ts";
@@ -26,8 +26,8 @@ const SLOW_ROWS_SQL = "SELECT md5(repeat(g::text, 200000)) FROM generate_series(
 // 2^300000, which never checks for a cancel, so the cancel lands on the statement after the FETCH.
 const LATE_SQL = `WITH RECURSIVE s AS (SELECT UNION ALL SELECT FROM s WHERE clock_timestamp()
   < statement_timestamp() + current_setting('statement_timeout')::interval - interval '20 ms')
-  SELECT 2::numeric ^ (300000 * (g / ${FETCH_BATCH_ROWS})) > 0
-  FROM generate_series(1, ${FETCH_BATCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
+  SELECT 2::numeric ^ (300000 * (g / ${Driver.FETCH_BATCH_ROWS})) > 0
+  FROM generate_series(1, ${Driver.FETCH_BATCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
 const TYPE_SQL =
   "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'author'::regclass AND attnum = 1";
 const ON_TEMPLATE1 = `docker exec ${CONTAINER} psql -tA -U bench_admin -d template1 -c`.split(" ");
@@ -201,6 +201,22 @@ describe("postgres:17 integration", () => {
     expect(await build.catch(String)).toBe("Error: PostgreSQL failed outside the query");
   });
 
+  test("a backend that dies mid-read throws its own error, not the failed rollback's", async () => {
+    await using admin = new SQL({ url: adminUrl, max: 1 });
+    await using pool = Driver.openPool(Driver.withDatabase(adminUrl, DB));
+    const killed = Driver.inTransaction(pool, "READ ONLY", QUERY_TIMEOUT_MS, async (conn) => {
+      const pid = (await conn.unsafe<unknown[][]>("SELECT pg_backend_pid()").values())[0]?.[0];
+      await admin.unsafe("SELECT pg_terminate_backend($1)", [pid]);
+      return conn.unsafe<unknown[][]>("SELECT 1").values();
+    });
+    const error = await killed.catch((thrown: unknown) => thrown);
+    const cause = error instanceof Error ? String(error.cause) : null;
+    expect([String(error), cause]).toEqual([
+      "Error: PostgreSQL failed outside the query",
+      "PostgresError: terminating connection due to administrator command",
+    ]);
+  });
+
   test("bench_ro reads tables but cannot write, create, or see other sessions", async () => {
     await using ro = new SQL({ url: roDbUrl, max: 1 });
     const sqlState = (s: string) => ro.begin("read write", (tx) => tx.unsafe(s)).catch(errno);
@@ -269,12 +285,12 @@ describe("postgres:17 integration", () => {
     await using ro = new SQL({ url: roDbUrl, max: 1 });
     const wide = await ro.begin("read only", async (tx) => {
       const wideSql = "SELECT repeat('x', 1000) FROM generate_series(1, 50)";
-      const capped = await fetchCapped(tx, wideSql, { ...ROOMY_CAPS, maxBytes: 500 });
+      const capped = await Driver.fetchCapped(tx, wideSql, { ...ROOMY_CAPS, maxBytes: 500 });
       const unread = await tx.unsafe<unknown[]>("MOVE FORWARD ALL FROM bench_rows");
       return [capped.ok && [capped.value.table.rows.length, capped.value.truncated], unread.count];
     });
     // Every row alone passes maxBytes, so the host must stop after one batch, not maxRows + 1.
-    expect(wide).toEqual([[0, true], 50 - FETCH_BATCH_ROWS]);
+    expect(wide).toEqual([[0, true], 50 - Driver.FETCH_BATCH_ROWS]);
   });
 
   test("EXPLAIN BUFFERS reports the same nonzero page count on every profile", async () => {

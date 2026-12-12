@@ -130,7 +130,9 @@ export async function inTransaction<T>(
   } catch (error) {
     return { ok: false, error: toDbError(error) };
   } finally {
-    await rollBack(conn, "ROLLBACK");
+    // A failed rollback must not replace the first error. It leaves the transaction open, and Bun
+    // closes a connection released inside a transaction rather than pool it.
+    await rollBack(conn, "ROLLBACK").catch(() => undefined);
     await conn.release();
   }
 }
