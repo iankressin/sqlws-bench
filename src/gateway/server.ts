@@ -30,8 +30,9 @@ import {
 import { ensureMitmCa, issueLeafCert, startFront } from "./mitm-ca.ts";
 
 const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
-// Bun.serve resets a response stream that stays silent for 10 s by default, which would cut a
-// model that thinks before it answers. The trial timeout bounds these connections instead.
+// Bun.serve checks idle sockets on a 4 s tick, so a client that stalls while sending its request
+// is cut 4 to 8 s after its last byte.
+export const REQUEST_IDLE_TIMEOUT_S = 8;
 const IDLE_TIMEOUT_DISABLED_S = 0;
 const LOOPBACK = "127.0.0.1";
 const DB_PATH = /^\/db\/([^/]+)\/([^/]+)$/;
@@ -182,6 +183,18 @@ function routeIntercepted(ctx: RouteContext, request: Request): Response | Promi
   return proxyForTrial(ctx.options, trial, { request, provider, upstreamUrl: url });
 }
 
+// The idle bound also cuts a response that stays silent, such as a slow query or a model that
+// thinks before it answers. It is lifted once the body is in; the trial timeout bounds the rest.
+function liftIdleBoundOnceReceived(server: Bun.Server<undefined>, request: Request): Request {
+  const lift = (): void => server.timeout(request, IDLE_TIMEOUT_DISABLED_S);
+  if (request.body === null) {
+    lift();
+    return request;
+  }
+  const body = request.body.pipeThrough(new TransformStream({ flush: lift }));
+  return new Request(request, { body });
+}
+
 function requirePort(server: { readonly port: number | undefined }): number {
   if (server.port === undefined) throw new Error("A gateway listener did not bind a TCP port");
   return server.port;
@@ -196,7 +209,7 @@ export async function startGatewayServer(options: GatewayOptions): Promise<Gatew
   const serveOptions = {
     hostname: LOOPBACK,
     port: 0,
-    idleTimeout: IDLE_TIMEOUT_DISABLED_S,
+    idleTimeout: REQUEST_IDLE_TIMEOUT_S,
     maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
     error: faultReply,
   };
@@ -205,14 +218,18 @@ export async function startGatewayServer(options: GatewayOptions): Promise<Gatew
     options.mitmCacheDir === null
       ? null
       : await issueLeafCert(await ensureMitmCa(options.mitmCacheDir), hosts);
-  const http = Bun.serve({ ...serveOptions, fetch: (request) => routePlain(ctx, request) });
+  const http = Bun.serve({
+    ...serveOptions,
+    fetch: (request, server) => routePlain(ctx, liftIdleBoundOnceReceived(server, request)),
+  });
   const tls =
     leaf === null
       ? null
       : Bun.serve({
           ...serveOptions,
           tls: leaf,
-          fetch: (request) => routeIntercepted(ctx, request),
+          fetch: (request, server) =>
+            routeIntercepted(ctx, liftIdleBoundOnceReceived(server, request)),
         });
   const front = await startFront({
     httpPort: requirePort(http),
