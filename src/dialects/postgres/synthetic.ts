@@ -10,6 +10,7 @@ import type {
   SyntheticTable,
   TableSchema,
 } from "../../types.ts";
+import type { CopySession } from "./copy.ts";
 import {
   type DbResult,
   fetchCapped,
@@ -22,11 +23,6 @@ import {
 import { applyRules } from "./rules.ts";
 
 type TableResult = Result<CanonicalTable, DbError>;
-
-interface SyntheticTarget {
-  readonly pool: SQL;
-  readonly readOnlyRole: string;
-}
 
 const SYNTHETIC_CAPS = { maxRows: 10_000, maxBytes: 16 * 1024 * 1024 };
 const SAVEPOINT = "bench_query";
@@ -97,7 +93,10 @@ function placeholder(index: number, value: CanonicalValue, sqlType: string): str
   return `(TIMESTAMPTZ 'epoch' + $${index}::bigint * INTERVAL '1 microsecond')::${sqlType}`;
 }
 
-function createTableSql(schema: string, table: TableSchema): string {
+const nameOf = (table: TableSchema): string =>
+  `${quoteIdent(table.schema)}.${quoteIdent(table.name)}`;
+
+function createTableSql(table: TableSchema): string {
   const columns = table.columns.map(
     (column) => `${quoteIdent(column.name)} ${column.sqlType}${column.notNull ? " NOT NULL" : ""}`,
   );
@@ -105,10 +104,10 @@ function createTableSql(schema: string, table: TableSchema): string {
     table.primaryKey.length === 0
       ? []
       : [`PRIMARY KEY (${table.primaryKey.map(quoteIdent).join(", ")})`];
-  return `CREATE TABLE ${schema}.${quoteIdent(table.name)} (${[...columns, ...key].join(", ")})`;
+  return `CREATE TABLE ${nameOf(table)} (${[...columns, ...key].join(", ")})`;
 }
 
-function insertSql(schema: string, table: TableSchema, rows: readonly CanonicalRow[]): string {
+function insertSql(table: TableSchema, rows: readonly CanonicalRow[]): string {
   const width = table.columns.length;
   const tuples = rows.map((row, r) => {
     const cells = row.map((value, c) =>
@@ -117,7 +116,7 @@ function insertSql(schema: string, table: TableSchema, rows: readonly CanonicalR
     return `(${cells.join(", ")})`;
   });
   const columns = table.columns.map((column) => quoteIdent(column.name)).join(", ");
-  return `INSERT INTO ${schema}.${quoteIdent(table.name)} (${columns}) VALUES ${tuples.join(", ")}`;
+  return `INSERT INTO ${nameOf(table)} (${columns}) VALUES ${tuples.join(", ")}`;
 }
 
 // Rolling back to the savepoint after every query also undoes any setting the query changed.
@@ -136,26 +135,21 @@ async function runIsolated(conn: SQL, sql: string, timeoutMs: number): Promise<T
   }
 }
 
-async function createTables(conn: SQL, schema: string, instance: SyntheticInstance): Promise<void> {
-  await conn.unsafe(`CREATE SCHEMA ${schema}`);
+async function createTables(conn: SQL, instance: SyntheticInstance): Promise<void> {
   for (const { table } of instance) {
-    await conn.unsafe(createTableSql(schema, table));
-    await applyRules(conn, `${schema}.${quoteIdent(table.name)}`, table.ruleSql);
+    await conn.unsafe(createTableSql(table));
+    await applyRules(conn, nameOf(table), table.ruleSql);
   }
 }
 
-function foreignKeysInto(
-  schema: string,
-  parent: TableSchema,
-  instance: SyntheticInstance,
-): string[] {
+function foreignKeysInto(parent: TableSchema, instance: SyntheticInstance): string[] {
   const names = (columns: readonly string[]): string => columns.map(quoteIdent).join(", ");
-  const to = `REFERENCES ${schema}.${quoteIdent(parent.name)}`;
+  const to = `REFERENCES ${nameOf(parent)}`;
   return instance.flatMap(({ table }) =>
     table.foreignKeys
       .filter((key) => key.refSchema === parent.schema && key.refTable === parent.name)
       .map((key) => {
-        const from = `ALTER TABLE ${schema}.${quoteIdent(table.name)} ADD FOREIGN KEY`;
+        const from = `ALTER TABLE ${nameOf(table)} ADD FOREIGN KEY`;
         return `${from} (${names(key.columns)}) ${to} (${names(key.refColumns)})`;
       }),
   );
@@ -177,12 +171,12 @@ function canonicalOrder(rows: readonly CanonicalRow[]): { at: number; row: Canon
 
 // A row that breaks a rule of its table is one the source database could not hold, so it is left
 // out. The canonical order picks which rows stay, then they load in the order the instance gave.
-async function insertRows(conn: SQL, schema: string, synthetic: SyntheticTable): Promise<boolean> {
+async function insertRows(conn: SQL, synthetic: SyntheticTable): Promise<boolean> {
   const { table, rows } = synthetic;
   const inserted = async (savepoint: string, subset: readonly CanonicalRow[]): Promise<boolean> => {
     await conn.unsafe(`SAVEPOINT ${savepoint}`);
     try {
-      await conn.unsafe(insertSql(schema, table, subset), subset.flat().map(paramText));
+      await conn.unsafe(insertSql(table, subset), subset.flat().map(paramText));
       return true;
     } catch (error) {
       const sqlState = error instanceof SQL.PostgresError ? error.errno : undefined;
@@ -199,33 +193,52 @@ async function insertRows(conn: SQL, schema: string, synthetic: SyntheticTable):
   await rollBack(conn, `ROLLBACK TO SAVEPOINT ${TABLE_SAVEPOINT}`);
   const survivors = rows.filter((_, at) => kept.has(at));
   if (survivors.length > 0) {
-    await conn.unsafe(insertSql(schema, table, survivors), survivors.flat().map(paramText));
+    await conn.unsafe(insertSql(table, survivors), survivors.flat().map(paramText));
   }
   return false;
 }
 
-// Leaving a row out can orphan the rows that point at it. Once a table has lost a row, the admin
-// role declares each foreign key into it, so those rows break a rule and are left out too.
-async function loadRows(
-  conn: SQL,
-  schema: string,
-  role: string,
-  instance: SyntheticInstance,
-): Promise<void> {
+// Leaving a row out can orphan the rows that point at it. Once a table has lost a row, each
+// foreign key into it is declared, so those rows break a rule and are left out too.
+async function loadRows(conn: SQL, instance: SyntheticInstance): Promise<void> {
   for (const synthetic of instance) {
-    const complete = await insertRows(conn, schema, synthetic);
-    const keys = complete ? [] : foreignKeysInto(schema, synthetic.table, instance);
-    if (keys.length === 0) continue;
-    await conn.unsafe("RESET ROLE");
+    const complete = await insertRows(conn, synthetic);
+    const keys = complete ? [] : foreignKeysInto(synthetic.table, instance);
     for (const key of keys) await conn.unsafe(key);
-    await conn.unsafe(`SET LOCAL ROLE ${role}`);
   }
 }
 
-// The admin role builds the empty tables. The read-only role inserts the rows and runs the
-// queries, so no rule expression or query runs as a superuser, and the queries cannot write.
+// One evaluation per schema of a copy at a time. Two that built the same names would wait on
+// each other's uncommitted rows, and taking the locks in key order keeps them from deadlocking.
+function lockKey(schema: string): bigint {
+  const digest = new Bun.CryptoHasher("sha256").update(schema).digest();
+  return new DataView(digest.buffer, digest.byteOffset).getBigInt64(0);
+}
+
+// A schema the task's search path lacks goes last, so a name the task database resolves keeps
+// its meaning.
+async function enterCopy(
+  conn: SQL,
+  { environment }: CopySession,
+  instance: SyntheticInstance,
+): Promise<void> {
+  const schemas = [...new Set(instance.map(({ table }) => table.schema))];
+  const off = schemas.filter((schema) => !environment.path.includes(schema));
+  const path = [environment.searchPath, ...off.map(quoteIdent)].join(", ");
+  await conn.unsafe("SELECT pg_catalog.set_config('search_path', $1, true)", [path]);
+  const keys = [...new Set(schemas.map(lockKey))].toSorted((a, b) => (a < b ? -1 : 1));
+  const missing = schemas.filter((schema) => !environment.schemas.includes(schema));
+  const statements = [
+    ...keys.map((key) => `SELECT pg_catalog.pg_advisory_xact_lock(${key})`),
+    ...missing.map((schema) => `CREATE SCHEMA ${quoteIdent(schema)}`),
+  ];
+  if (statements.length > 0) await conn.unsafe(statements.join("; "));
+}
+
+// The session is the read-only role's own login to a copy that holds no row of the source. It
+// builds the tables under their real names, loads and queries them, and always rolls back.
 export async function evalOnSyntheticInstance(
-  target: SyntheticTarget,
+  session: CopySession,
   instance: SyntheticInstance,
   sqls: readonly string[],
   timeoutMs: number,
@@ -233,21 +246,16 @@ export async function evalOnSyntheticInstance(
   const checked = await Promise.all(
     sqls.map(async (sql) => ({ sql, verdict: await validateSelect(sql) })),
   );
-  const schema = quoteIdent(`bench_synth_${crypto.randomUUID().replaceAll("-", "")}`);
-  const role = quoteIdent(target.readOnlyRole);
   const evaluated = await inTransaction(
-    target.pool,
+    session.client,
     "READ WRITE",
     timeoutMs,
     async (conn): DbResult<readonly TableResult[]> => {
+      await enterCopy(conn, session, instance);
       const canonical = await withCanonicalTypes(conn, instance);
       if (!canonical.ok) return canonical;
-      await createTables(conn, schema, canonical.value);
-      await conn.unsafe(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
-      await conn.unsafe(`GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA ${schema} TO ${role}`);
-      await conn.unsafe(`SET LOCAL ROLE ${role}`);
-      await conn.unsafe(`SET LOCAL search_path TO ${schema}`);
-      await loadRows(conn, schema, role, canonical.value);
+      await createTables(conn, canonical.value);
+      await loadRows(conn, canonical.value);
       await conn.unsafe("SET TRANSACTION READ ONLY");
       const results: TableResult[] = [];
       for (const { sql, verdict } of checked) {
