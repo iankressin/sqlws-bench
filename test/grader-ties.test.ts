@@ -295,6 +295,24 @@ test("findCounterexample stores the rows the loader kept in the witness", async 
   expect(outcome).toEqual(refutedOn("ids", "firstTwo", kept(FLOOR[1] ?? [])));
 });
 
+// A grade file is JSON, which has no Infinity, so the float must not turn into another value there.
+test("a witness with a float that is no finite number reads back from JSON unchanged", async () => {
+  const float = (value: number): Evaluated =>
+    ok({ columns: [{ name: "x", kind: "float" }], rows: [[{ kind: "float", value }]] });
+  const results: Readonly<Record<string, Evaluated>> = {
+    up: float(Number.POSITIVE_INFINITY),
+    down: float(Number.NEGATIVE_INFINITY),
+  };
+  const adapter: Parameters<typeof counterexample.findCounterexample>[0] = {
+    evalOnSyntheticInstance: (_db, sqls) =>
+      Promise.resolve(ok(sqls.map((sql) => results[sql] ?? fail("catalog")))),
+  };
+  const outcome = await counterexample.findCounterexample(adapter, ask("up", "down"));
+  const witness = outcome.kind === "refuted" ? outcome.witness : null;
+  expect(witness?.gold.rows).toEqual([[{ kind: "text", value: "Infinity" }]]);
+  expect(JSON.parse(JSON.stringify(witness))).toEqual(witness);
+});
+
 const TASK: funnel.ExecutedSubmission["task"] = {
   question: "Which ids?",
   goldSql: ["SELECT id FROM t"],

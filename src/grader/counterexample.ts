@@ -1,5 +1,7 @@
 import type {
+  CanonicalRow,
   CanonicalTable,
+  CanonicalValue,
   CounterexampleWitness,
   DbError,
   DialectAdapter,
@@ -223,6 +225,28 @@ function onFloor(refuted: Refuted, request: CounterexampleRequest): Refuted {
   return first === undefined ? refuted : { ...refuted, candidateAlsoReads: [first, ...rest] };
 }
 
+// A grade file is JSON, which has no NaN or Infinity. A witness spells such a float as PostgreSQL
+// does, in text a loader casts back to the same float, so it reads back from the file unchanged.
+function storable(rows: readonly CanonicalRow[]): CanonicalRow[] {
+  const spelled = (value: CanonicalValue): CanonicalValue =>
+    value.kind === "float" && !Number.isFinite(value.value)
+      ? { kind: "text", value: String(value.value) }
+      : value;
+  return rows.map((row) => row.map(spelled));
+}
+
+function storableWitness(witness: CounterexampleWitness): CounterexampleWitness {
+  const { instance, gold, candidate } = witness;
+  const result = (table: CanonicalTable): CanonicalTable => {
+    return { ...table, rows: storable(table.rows) };
+  };
+  return {
+    instance: instance.map(({ table, rows }) => ({ table, rows: storable(rows) })),
+    gold: result(gold),
+    candidate: candidate.ok ? { ok: true, value: result(candidate.value) } : candidate,
+  };
+}
+
 // The loader leaves out a row that breaks a rule and may store a cell in another spelling, so the
 // witness holds the rows read back from the tables. An evaluator that cannot read them leaves it.
 async function asStored(evaluator: SyntheticEvaluator, refuted: Refuted): Promise<Refuted> {
@@ -234,9 +258,9 @@ async function asStored(evaluator: SyntheticEvaluator, refuted: Refuted): Promis
   );
   const read = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
   const tables = read.ok ? ran(...read.value) : [];
-  if (tables.length !== instance.length) return refuted;
   const stored = instance.map(({ table }, at) => ({ table, rows: tables[at]?.rows ?? [] }));
-  return { ...refuted, witness: { ...refuted.witness, instance: stored } };
+  const kept = tables.length === instance.length ? stored : instance;
+  return { ...refuted, witness: storableWitness({ ...refuted.witness, instance: kept }) };
 }
 
 export async function findCounterexample(
