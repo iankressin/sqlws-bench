@@ -119,7 +119,15 @@ const sqlShape = (sql: string): string =>
     .replace(/[\s;]+/g, "")
     .toLowerCase();
 
+// A submission may read the task's tables and its own CTEs. The dialect names every other read.
+function environmentReads({ ast, catalog }: ExecutedSubmission): string[] {
+  const known = new Set(catalog.tables.flatMap(({ schema, name }) => [name, `${schema}.${name}`]));
+  const foreign = ast.tables.filter((name) => !known.has(name)).map((name) => `relation ${name}`);
+  return [...new Set([...(ast.environmentReads ?? []), ...foreign])];
+}
+
 export function auditSubmission(submission: ExecutedSubmission): AuditFailure | null {
+  if (environmentReads(submission).length > 0) return "environment_read";
   const goldReadsTables = submission.golds.some((gold) => gold.ast.tables.length > 0);
   if (goldReadsTables && submission.ast.tables.length === 0) return "no_base_table";
   const { baselineSql } = submission.task;
@@ -189,6 +197,13 @@ function gradeExecuted(
     return graded({ stage: "exec_valid", error, relaxedEx }, detail);
   }
   const failure = auditSubmission(evidence.submission);
+  if (failure === "environment_read") {
+    const reads = environmentReads(evidence.submission).join(", ");
+    return graded(
+      { stage: "strict_ex", error: failure },
+      `reads besides the task's tables: ${reads}`,
+    );
+  }
   if (failure !== null) return graded({ stage: "strict_ex", error: failure });
   if (evidence.reached === "executed") return { kind: "awaiting_counterexample" };
   return gradeOutcome(evidence.outcome);

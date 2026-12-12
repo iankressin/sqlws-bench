@@ -80,6 +80,7 @@ const STRICT_ERRORS: Choices<ErrorAt<"strict_ex">> = {
   hardcoded_literal: true,
   no_base_table: true,
   baseline_unchanged: true,
+  environment_read: true,
   coincidental_fp: true,
 };
 const EFFICIENCY_KINDS: Choices<T.EfficiencyGrade["kind"]> = {

@@ -442,7 +442,8 @@ export interface CounterexampleWitness {
   readonly candidate: Result<CanonicalTable, DbError>;
 }
 
-type AuditFailure = "hardcoded_literal" | "no_base_table" | "baseline_unchanged";
+type AuditFailure =
+  "hardcoded_literal" | "no_base_table" | "baseline_unchanged" | "environment_read";
 
 // Each stage is the last funnel step the submission passed, and it admits only its own errors.
 export type Correctness =

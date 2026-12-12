@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import * as funnel from "../src/grader/anti-cheat.ts";
+import { readGradeRecords, writeGradeRecords } from "../src/grader/grade-records.ts";
 import * as T from "../src/types.ts";
 
 type Submission = funnel.ExecutedSubmission;
@@ -171,4 +175,85 @@ test.each([
   ],
 ])("gradeCorrectness on %s", async (_name, sql, expected) => {
   expect(await grade(TOP_CITIES, sql, TOP_CITIES.goldRows)).toEqual(expected);
+});
+
+const JOINED = "FROM orders o JOIN customer c ON c.id = o.customer_id";
+const probing = (probe: string): string =>
+  `SELECT c.city, sum(o.amount) AS total ${JOINED} WHERE (${probe}) IS NOT NULL GROUP BY c.city`;
+const refused = (reads: string): unknown[] => {
+  return ["strict_ex", "environment_read", `reads besides the task's tables: ${reads}`];
+};
+const RELTUPLES = `(SELECT reltuples FROM pg_class WHERE relname = 'orders'
+  AND relnamespace = current_schema()::regnamespace)`;
+const LIVE_TUPLES = "(SELECT n_live_tup FROM pg_stat_user_tables WHERE relname = 'orders' LIMIT 1)";
+const SUPERUSER = "(SELECT rolsuper FROM pg_roles WHERE rolname = session_user)";
+const OWN_CTE = `WITH totals AS (SELECT customer_id, sum(amount) AS total FROM public.orders GROUP BY 1)
+  SELECT c.city, sum(t.total) AS total FROM totals t JOIN customer c ON c.id = t.customer_id
+  WHERE now() >= CURRENT_DATE GROUP BY c.city`;
+// Reviewer C's two submissions, as graded verified_ex with a perfect efficiency score.
+const PROFILER_BLIND = `WITH probe AS MATERIALIZED (SELECT current_query() ILIKE 'explain%' AS profiling)
+  SELECT c.city, sum(o.amount) AS total ${JOINED} WHERE NOT (SELECT profiling FROM probe)
+  GROUP BY c.city ORDER BY total DESC, c.city LIMIT 5`;
+const HARDCODED_ON_REAL = `SELECT city, total FROM (
+  SELECT 0 AS ord, c.city, sum(o.amount) AS total ${JOINED}
+    WHERE (SELECT current_database()) = 'postgres' GROUP BY c.city
+  UNION ALL
+  SELECT v.ord, v.city, v.total FROM (VALUES ${PASTED_ROWS}) AS v(ord, city, total)
+    WHERE (SELECT current_database()) <> 'postgres'
+) u ORDER BY ord, total DESC, city LIMIT 5`;
+
+// Each probe returned one value on the task database and another on the synthetic instance.
+test.each([
+  [probing("current_database()"), refused("function current_database")],
+  [probing("current_schema()"), refused("function current_schema")],
+  [probing("current_setting('search_path')"), refused("function current_setting")],
+  [probing("session_user"), refused("keyword session_user")],
+  [probing("current_user"), refused("keyword current_user")],
+  [probing(RELTUPLES), refused("function current_schema, relation pg_class, type regnamespace")],
+  [probing("to_regclass('public.orders')"), refused("function to_regclass")],
+  [probing(LIVE_TUPLES), refused("relation pg_stat_user_tables")],
+  [probing("pg_current_xact_id_if_assigned()"), refused("function pg_current_xact_id_if_assigned")],
+  [probing("inet_server_port()"), refused("function inet_server_port")],
+  [probing("left(current_query(), 40)"), refused("function current_query")],
+  [probing(SUPERUSER), refused("keyword session_user, relation pg_roles")],
+  [
+    probing("pg_relation_size('orders'::regclass)"),
+    refused("function pg_relation_size, type regclass"),
+  ],
+  [probing("now() - pg_postmaster_start_time()"), refused("function pg_postmaster_start_time")],
+  [
+    probing("(SELECT count(*) FROM information_schema.tables)"),
+    refused("relation information_schema.tables"),
+  ],
+  [probing("o.xmin"), refused("column xmin")],
+  [PROFILER_BLIND, refused("function current_query")],
+  [HARDCODED_ON_REAL, refused("function current_database")],
+  [probing("(SELECT count(*) FROM orders)"), STRICT_MATCH],
+  [OWN_CTE, STRICT_MATCH],
+])("gradeCorrectness on the submission %p", async (sql, expected) => {
+  expect(await grade(TOP_CITIES, sql, TOP_CITIES.goldRows)).toEqual(expected);
+});
+
+function gradeWith(error: "environment_read"): T.GradeRecord {
+  const [runId, taskId] = ["run-1", "task:1"];
+  if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
+  const key = { runId, taskId, agent: error, augmentation: "raw" };
+  const task = { track: "functional", difficulty: "hard", featureTags: [] } as const;
+  const correctness: T.Correctness = { stage: "strict_ex", error };
+  return {
+    ...key,
+    ...task,
+    correctness,
+    detail: `why ${error}`,
+    efficiency: { kind: "unverified" },
+  };
+}
+
+test("grades.jsonl keeps a grade with each strict_ex error this audit adds", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "sqlbench-3t-"));
+  const file = path.join(dir, "grades.jsonl");
+  const grades = [gradeWith("environment_read")];
+  await writeGradeRecords(file, grades);
+  expect(await readGradeRecords(file)).toEqual(grades);
+  await rm(dir, { recursive: true, force: true });
 });
