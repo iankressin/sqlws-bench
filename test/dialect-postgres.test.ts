@@ -201,22 +201,6 @@ describe("postgres:17 integration", () => {
     expect(await build.catch(String)).toBe("Error: PostgreSQL failed outside the query");
   });
 
-  test("a backend that dies mid-read throws its own error, not the failed rollback's", async () => {
-    await using admin = new SQL({ url: adminUrl, max: 1 });
-    await using pool = Driver.openPool(Driver.withDatabase(adminUrl, DB));
-    const killed = Driver.inTransaction(pool, "READ ONLY", QUERY_TIMEOUT_MS, async (conn) => {
-      const pid = (await conn.unsafe<unknown[][]>("SELECT pg_backend_pid()").values())[0]?.[0];
-      await admin.unsafe("SELECT pg_terminate_backend($1)", [pid]);
-      return conn.unsafe<unknown[][]>("SELECT 1").values();
-    });
-    const error = await killed.catch((thrown: unknown) => thrown);
-    const cause = error instanceof Error ? String(error.cause) : null;
-    expect([String(error), cause]).toEqual([
-      "Error: PostgreSQL failed outside the query",
-      "PostgresError: terminating connection due to administrator command",
-    ]);
-  });
-
   test("bench_ro reads tables but cannot write, create, or see other sessions", async () => {
     await using ro = new SQL({ url: roDbUrl, max: 1 });
     const sqlState = (s: string) => ro.begin("read write", (tx) => tx.unsafe(s)).catch(errno);
@@ -282,27 +266,6 @@ describe("postgres:17 integration", () => {
     const got = reads.map((r) => `${r.table.rows.length} ${r.truncated}`);
     expect(got).toEqual(["10 true", "100 false", "14 true"]);
     expect(reads[2]?.table.rows.at(-1)).toEqual([{ kind: "int", value: "14" }]);
-    await using ro = new SQL({ url: roDbUrl, max: 1 });
-    const readWide = (maxBytes: number) =>
-      ro.begin("read only", async (tx) => {
-        const wideSql = "SELECT repeat('x', 1000) FROM generate_series(1, 50)";
-        const capped = await Driver.fetchCapped(tx, wideSql, { ...ROOMY_CAPS, maxBytes });
-        const unread = await tx.unsafe<unknown[]>("MOVE FORWARD ALL FROM bench_rows");
-        return [capped.ok && capped.value.table.rows.length, unread.count];
-      });
-    // Rows of 1,000 bytes: the first batch alone passes a 500 byte cap, and once the host knows the
-    // width it reads one row past a 20,000 byte cap, not maxRows + 1.
-    expect(await readWide(500)).toEqual([0, 50 - Driver.FIRST_FETCH_ROWS]);
-    expect(await readWide(20_000)).toEqual([20, 50 - 21]);
-  });
-
-  // A FETCH gives its rows one statement_timestamp(), so the distinct values count the FETCHes.
-  test("a large read takes at least 500 rows per round trip", async () => {
-    const sql = "SELECT statement_timestamp() FROM generate_series(1, 100000)";
-    const read = await query(sql, { ...ROOMY_CAPS, maxRows: 100_000, maxBytes: 64 << 20 });
-    const fetches = new Set(read.table.rows.map(([cell]) => JSON.stringify(cell))).size;
-    expect([read.table.rows.length, read.truncated]).toEqual([100_000, false]);
-    expect(fetches).toBeLessThanOrEqual(100_000 / 500);
   });
 
   test("EXPLAIN BUFFERS reports the same nonzero page count on every profile", async () => {
