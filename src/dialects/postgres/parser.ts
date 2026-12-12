@@ -39,6 +39,7 @@ const FORBIDDEN_FUNCTION_PREFIXES = [
   "ts_rewrite",
   "set_config",
   "pg_advisory",
+  "pg_try_advisory",
   "pg_cancel_backend",
   "pg_terminate_backend",
   "pg_stat_get_activity",
