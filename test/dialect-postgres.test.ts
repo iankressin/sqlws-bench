@@ -133,7 +133,7 @@ describe("postgres:17 integration", () => {
 
   afterAll(async () => {
     await adapter?.close();
-    sh(["docker", "rm", "-f", CONTAINER]);
+    sh(["docker", "rm", "-f", "-v", CONTAINER]);
     if (fixtureDir !== "") await rm(fixtureDir, { recursive: true, force: true });
   });
 
