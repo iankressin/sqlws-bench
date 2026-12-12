@@ -19,16 +19,26 @@ const PSQL_CONNECT_TIMEOUT_S = 10;
 const MAX_PSQL_ERROR_CHARS = 2_000;
 const OWNER_PASSWORD_BYTES = 16;
 const OWNER_LOCK_TIMEOUT_MS = 10_000;
+const MAX_IDENTIFIER_BYTES = 63;
 const DONE: Result<void, DbError> = { ok: true, value: undefined };
-// Corpus scripts come from upstream repos, so they run as this role, which owns only its databases.
-const OWNER_ROLE = "bench_owner";
-const ENSURE_OWNER_SQL = `DO $$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${OWNER_ROLE}') THEN CREATE ROLE ${OWNER_ROLE}; END IF;
-  ALTER ROLE ${OWNER_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+// Corpus scripts come from upstream repos, so each runs as a role that owns only its own database.
+// Earlier builds shared bench_owner, which goes once nothing depends on it.
+const ownerRoleOf = (dbId: DbId): string => `bench_owner_${dbId}`;
+const ensureOwnerSql = (owner: string): string => `DO $$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${owner}') THEN CREATE ROLE ${quoteIdent(owner)}; END IF;
+  ALTER ROLE ${quoteIdent(owner)} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  IF NOT EXISTS (SELECT FROM pg_shdepend JOIN pg_roles r ON r.oid = refobjid WHERE rolname = 'bench_owner')
+    THEN DROP ROLE IF EXISTS bench_owner; END IF;
 END $$`;
+// pg_db_role_setting applies at login, so the admin clears it before the seal session opens.
+const SETTINGS_SQL = `SELECT concat('ALTER ROLE ', CASE setrole WHEN 0 THEN 'ALL' ELSE setrole::regrole::text END,
+  ' IN DATABASE ' || quote_ident(datname), ' RESET ALL')
+  FROM pg_db_role_setting LEFT JOIN pg_database ON pg_database.oid = setdatabase
+  WHERE datname = $1 OR setrole = $2::regrole`;
 const STAT_FUNCTIONS_SQL =
   "SELECT oid::regprocedure::text FROM pg_proc WHERE proname ~ '^pg_stat_get_(activity$|backend_)'";
-// Each branch names one way bench_ro could reach past the benchmark tables; $1 is bench_ro.
+// Each branch names one way bench_ro could reach past the tables or meet skewed settings.
+// $1 is bench_ro and $2 the owner.
 const ESCALATIONS_SQL = `
 SELECT format('%s is a superuser', rolname) FROM pg_roles WHERE rolname IN ($1, $2) AND rolsuper
 UNION ALL SELECT format('%s belongs to %s', member::regrole, roleid::regrole) FROM pg_auth_members
@@ -41,6 +51,9 @@ UNION ALL SELECT format('superuser %s owns %s', owner::regrole, object) FROM (
     ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)
 UNION ALL SELECT format('%s can still execute %s', $1::text, fn) FROM (${STAT_FUNCTIONS_SQL}) AS s (fn)
   WHERE has_function_privilege($1, fn::regprocedure, 'EXECUTE')
+UNION ALL SELECT format('role %s keeps %s in database %s', setrole::regrole, setconfig, setdatabase)
+  FROM pg_db_role_setting WHERE setrole = $2::regrole
+    OR setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
 ORDER BY 1`;
 
 async function inSession<T>(
@@ -48,7 +61,11 @@ async function inSession<T>(
   timeoutMs: number,
   work: (session: SQL) => Promise<T>,
 ): DbResult<T> {
-  const session = openPool(url, { statement_timeout: String(timeoutMs) });
+  // A script owns public in its database, so a function there could shadow a built-in for the admin.
+  const session = openPool(url, {
+    statement_timeout: String(timeoutMs),
+    search_path: "pg_catalog",
+  });
   try {
     return { ok: true, value: await work(session) };
   } catch (error) {
@@ -96,31 +113,39 @@ async function runPsql(dbUrl: string, scriptPath: string, timeoutMs: number): Db
   };
 }
 
-// bench_owner has one password, so builds must not overlap. It can log in only inside here.
+// The owner can log in only inside here, with a password made for this build.
 async function loadAsOwner(
   adminUrl: string,
-  dbUrl: string,
+  ownerUrl: string,
   scriptPaths: readonly string[],
   remainingMs: () => number,
 ): DbResult<void> {
+  const owner = quoteIdent(roleOf(ownerUrl));
   const bytes = crypto.getRandomValues(new Uint8Array(OWNER_PASSWORD_BYTES));
   const password = Buffer.from(bytes).toString("hex");
   const unlocked = await inSession(adminUrl, remainingMs(), (session) =>
-    session.unsafe(`ALTER ROLE ${OWNER_ROLE} PASSWORD '${password}'`),
+    session.unsafe(`ALTER ROLE ${owner} PASSWORD '${password}'`),
   );
   if (!unlocked.ok) return unlocked;
-  const ownerUrl = new URL(dbUrl);
-  ownerUrl.username = OWNER_ROLE;
-  ownerUrl.password = password;
+  const loginUrl = new URL(ownerUrl);
+  loginUrl.password = password;
   try {
     for (const scriptPath of scriptPaths) {
-      const loaded = await runPsql(ownerUrl.toString(), scriptPath, remainingMs());
+      const loaded = await runPsql(loginUrl.toString(), scriptPath, remainingMs());
       if (!loaded.ok) return loaded;
     }
     return DONE;
   } finally {
     await using session = openPool(adminUrl, { statement_timeout: String(OWNER_LOCK_TIMEOUT_MS) });
-    await session.unsafe(`ALTER ROLE ${OWNER_ROLE} PASSWORD NULL`);
+    await session.unsafe(`ALTER ROLE ${owner} PASSWORD NULL`);
+  }
+}
+
+async function resetSettings(session: SQL, dbId: DbId, owner: string): Promise<void> {
+  const resets = await session.unsafe<unknown[][]>(SETTINGS_SQL, [dbId, owner]).values();
+  for (const [reset] of resets) {
+    if (typeof reset !== "string") throw new Error(`pg_db_role_setting returned ${String(reset)}`);
+    await session.unsafe(reset);
   }
 }
 
@@ -151,7 +176,7 @@ async function revokeStatFunctions(session: SQL): Promise<void> {
   }
 }
 
-async function seal(session: SQL, target: BuildTarget, db: string): DbResult<void> {
+async function seal(session: SQL, target: BuildTarget, db: string, owner: string): DbResult<void> {
   const role = quoteIdent(target.readOnlyRole);
   await session.unsafe(`REVOKE ALL ON DATABASE ${db} FROM PUBLIC, ${role}`);
   await grantOnlyReads(session, role);
@@ -159,7 +184,7 @@ async function seal(session: SQL, target: BuildTarget, db: string): DbResult<voi
   await session.unsafe("VACUUM (ANALYZE, FREEZE)");
   await revokeStatFunctions(session);
   const escalations = await session
-    .unsafe<unknown[][]>(ESCALATIONS_SQL, [target.readOnlyRole, OWNER_ROLE])
+    .unsafe<unknown[][]>(ESCALATIONS_SQL, [target.readOnlyRole, owner])
     .values();
   if (escalations.length > 0) {
     const message = `${escalations.flat().join("; ")}.`;
@@ -178,19 +203,32 @@ async function buildDatabase(
 ): DbResult<void> {
   const startNs = Bun.nanoseconds();
   const remainingMs = (): number => Math.max(1, Math.ceil(timeoutMs - elapsedMs(startNs)));
-  const db = quoteIdent(dbId);
+  const [db, owner] = [quoteIdent(dbId), ownerRoleOf(dbId)];
+  // PostgreSQL would cut a longer name, so two databases could end up sharing one owner.
+  if (Buffer.byteLength(owner) > MAX_IDENTIFIER_BYTES) {
+    const message = `Owner role ${owner} is longer than ${MAX_IDENTIFIER_BYTES} bytes.`;
+    return { ok: false, error: { kind: "rejected", message } };
+  }
   // Database privileges are not copied from template1, and PUBLIC would keep CONNECT and TEMPORARY.
   const created = await inSession(target.adminUrl, remainingMs(), async (session) => {
-    await session.unsafe(ENSURE_OWNER_SQL);
     await session.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
-    await session.unsafe(`CREATE DATABASE ${db} OWNER ${OWNER_ROLE}`);
+    await session.unsafe(ensureOwnerSql(owner));
+    await session.unsafe(`CREATE DATABASE ${db} OWNER ${quoteIdent(owner)}`);
     await session.unsafe(`REVOKE ALL ON DATABASE ${db} FROM PUBLIC`);
   });
   if (!created.ok) return created;
   const dbUrl = withDatabase(target.adminUrl, dbId);
-  const loaded = await loadAsOwner(target.adminUrl, dbUrl, scriptPaths, remainingMs);
+  const ownerUrl = new URL(dbUrl);
+  ownerUrl.username = owner;
+  const loaded = await loadAsOwner(target.adminUrl, ownerUrl.toString(), scriptPaths, remainingMs);
   if (!loaded.ok) return loaded;
-  const sealed = await inSession(dbUrl, remainingMs(), (session) => seal(session, target, db));
+  const reset = await inSession(target.adminUrl, remainingMs(), (session) =>
+    resetSettings(session, dbId, owner),
+  );
+  if (!reset.ok) return reset;
+  const sealed = await inSession(dbUrl, remainingMs(), (session) =>
+    seal(session, target, db, owner),
+  );
   return sealed.ok ? sealed.value : sealed;
 }
 

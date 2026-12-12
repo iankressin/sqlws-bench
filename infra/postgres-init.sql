@@ -1,6 +1,6 @@
 -- Runs once, as bench_admin, when the sqlbench PostgreSQL data directory is first created.
 -- It creates bench_ro, the only role the host gateway uses to run agent SQL. buildDatabase creates
--- bench_owner, the unprivileged role that runs corpus scripts and owns what they create.
+-- bench_owner_<dbId>, one unprivileged role per database that runs its corpus scripts and owns it.
 
 \set ON_ERROR_STOP on
 \getenv ro_password BENCH_PG_RO_PASSWORD
