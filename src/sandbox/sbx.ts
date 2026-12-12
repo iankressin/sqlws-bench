@@ -390,8 +390,12 @@ export async function describeSbx(
   const sbxVersion = await run([SBX, "version"], SBX_COMMAND_TIMEOUT_MS);
   const listArgv = [SBX, "template", "ls", "--digests", "--no-trunc"];
   const listing = await run(listArgv, SBX_COMMAND_TIMEOUT_MS);
-  const [name = SANDBOX_TEMPLATE] = SANDBOX_TEMPLATE.split(":");
-  const row = listing.split("\n").find((line) => line.includes(name));
+  const [repository, tag] = SANDBOX_TEMPLATE.split(":");
+  // A row names the template in one name:tag field or in leading repository and tag columns.
+  const row = listing.split("\n").find((line) => {
+    const [first, second] = line.trim().split(/\s+/);
+    return first === SANDBOX_TEMPLATE || (first === repository && second === tag);
+  });
   const digest = /sha256:[0-9a-f]{64}/.exec(row ?? "")?.[0];
   return { sbxVersion, templateDigest: digest ?? `unresolved (${SANDBOX_TEMPLATE})` };
 }
