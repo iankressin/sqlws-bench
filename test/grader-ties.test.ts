@@ -1,0 +1,230 @@
+import { expect, test } from "bun:test";
+import * as funnel from "../src/grader/anti-cheat.ts";
+import * as counterexample from "../src/grader/counterexample.ts";
+import * as T from "../src/types.ts";
+
+type Db = T.SyntheticInstance;
+type Evaluated = T.Result<T.CanonicalTable, T.DbError>;
+type Outcome = counterexample.CounterexampleOutcome;
+type Request = counterexample.CounterexampleRequest;
+
+const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
+const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
+
+const int = (name: string, notNull: boolean): T.ColumnSchema => {
+  return { name, sqlType: "integer", kind: "int", notNull, comment: null, enumValues: null };
+};
+// The only place this file builds a TableSchema, so a new required field lands here once.
+function tableSchema(
+  name: string,
+  columns: readonly T.ColumnSchema[],
+  foreignKeys: readonly T.ForeignKey[] = [],
+): T.TableSchema {
+  return { schema: "public", name, comment: null, columns, primaryKey: ["id"], foreignKeys };
+}
+const TO_T: T.ForeignKey = {
+  columns: ["tid"],
+  refSchema: "public",
+  refTable: "t",
+  refColumns: ["id"],
+};
+const TABLES = [
+  tableSchema("t", [int("id", true), int("g", true), int("v", false)]),
+  tableSchema("note", [int("id", true), int("tid", true)], [TO_T]),
+];
+const DB_ID = "ties";
+if (!T.isDbId(DB_ID)) throw new Error(`invalid db id: ${DB_ID}`);
+const CATALOG: T.SchemaCatalog = { dbId: DB_ID, ddl: "", tables: TABLES };
+
+function cells(db: Db, table: string, column: string): (number | null)[] {
+  const entry = db.find((candidate) => candidate.table.name === table);
+  const at = entry?.table.columns.findIndex(({ name }) => name === column) ?? -1;
+  return (entry?.rows ?? []).map((row) => {
+    const value = row[at];
+    return value?.kind === "int" ? Number(value.value) : null;
+  });
+}
+
+interface Row {
+  readonly id: number;
+  readonly g: number;
+  readonly v: number | null;
+}
+// The rows of t in the order the instance stores them, which is the order a scan reads them.
+function stored(db: Db): Row[] {
+  const [gs, vs] = [cells(db, "t", "g"), cells(db, "t", "v")];
+  return cells(db, "t", "id").map((id, at) => ({ id: id ?? 0, g: gs[at] ?? 0, v: vs[at] ?? null }));
+}
+
+function table(names: readonly string[], values: readonly (readonly number[])[]): T.CanonicalTable {
+  const columns = names.map((name) => ({ name, kind: "int" as const }));
+  return {
+    columns,
+    rows: values.map((row) => row.map((n) => ({ kind: "int", value: String(n) }))),
+  };
+}
+const ids = (rows: readonly Row[]): Evaluated =>
+  ok(
+    table(
+      ["id"],
+      rows.map(({ id }) => [id]),
+    ),
+  );
+const ranks = (rows: readonly Row[], name: string, rank: (row: Row, at: number) => number) =>
+  ok(
+    table(
+      ["id", name],
+      rows.map((row, at) => [row.id, rank(row, at)]),
+    ),
+  );
+// toSorted is stable, so tied rows keep the order the scan read them in.
+const byG = (rows: readonly Row[]): Row[] => rows.toSorted((a, b) => a.g - b.g);
+const idDesc = (rows: readonly Row[]): Row[] => rows.toSorted((a, b) => b.id - a.id);
+const firstIfV1 = (rows: readonly Row[]) =>
+  ids(
+    byG(rows)
+      .slice(0, 1)
+      .filter(({ v }) => v === 1),
+  );
+const numbered = (rows: readonly Row[]) => ranks(rows, "rn", (_row, at) => at + 1);
+const share = (rows: readonly Row[]): Evaluated => {
+  const others = rows.length - 1;
+  return others === 0 ? fail("runtime") : ranks(rows, "pct", (_row, at) => (100 * at) / others);
+};
+const noted = (db: Db): Set<number | null> => new Set(cells(db, "note", "tid"));
+
+// Each key fakes the SQL in its comment.
+const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
+  // SELECT id FROM (SELECT * FROM t ORDER BY g LIMIT 1) AS s WHERE v = 1
+  limited: (db) => firstIfV1(stored(db)),
+  // The same over SELECT DISTINCT *, whose hash aggregate orders rows by value, not by storage.
+  distinct: (db) => firstIfV1(idDesc(stored(db))),
+  // SELECT id, row_number() OVER (ORDER BY g) AS rn FROM t
+  numbered: (db) => numbered(byG(stored(db))),
+  // The same over (SELECT * FROM t ORDER BY id DESC) AS s
+  numberedDesc: (db) => numbered(byG(idDesc(stored(db)))),
+  // SELECT id, rank() OVER (ORDER BY g) FROM t
+  ranked: (db) =>
+    ranks(stored(db), "rank", ({ g }) => 1 + stored(db).filter((o) => o.g < g).length),
+  // SELECT id FROM t ORDER BY g, whose sort key is not an output column
+  sorted: (db) => ids(byG(stored(db))),
+  // SELECT id FROM t ORDER BY g, id DESC
+  sortedDesc: (db) => ids(byG(idDesc(stored(db)))),
+  // SELECT id, 100 * (row_number() OVER () - 1) / (count(*) OVER () - 1) FROM t
+  share: (db) => share(stored(db)),
+  // The same with OVER (ORDER BY id DESC)
+  shareDesc: (db) => share(idDesc(stored(db))),
+  // SELECT 100 / (id - 1) AS x FROM (SELECT * FROM t LIMIT 1) AS s
+  firstId: (db) => {
+    const [first] = stored(db);
+    if (first?.id === 1) return fail("runtime");
+    return ok(table(["x"], first === undefined ? [] : [[Math.trunc(100 / (first.id - 1))]]));
+  },
+  // SELECT id FROM t
+  ids: (db) => ids(stored(db)),
+  // SELECT DISTINCT t.id FROM t JOIN note ON note.tid = t.id
+  noted: (db) => ids(stored(db).filter(({ id }) => noted(db).has(id))),
+  // SELECT id FROM t WHERE NOT EXISTS (SELECT FROM note WHERE note.tid = t.id)
+  unnoted: (db) => ids(stored(db).filter(({ id }) => !noted(db).has(id))),
+};
+
+// Counts its calls. SQL it does not know fails on a missing table, and an instance that refuses
+// matches fails to load.
+function fakeAdapter(refuses: (db: Db) => boolean = () => false) {
+  const adapter = {
+    calls: 0,
+    evalOnSyntheticInstance: (db: Db, sqls: readonly string[]) => {
+      adapter.calls += 1;
+      const results = sqls.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
+      return Promise.resolve(refuses(db) ? fail("runtime") : ok(results));
+    },
+  };
+  return adapter;
+}
+
+const V_IS_1: T.SqlLiteral = { kind: "integer", text: "1", context: "predicate", column: "v" };
+const HIDDEN_KEY: T.OrderByKey = { outputIndex: null, descending: false, nullsFirst: false };
+function astOf(tables: string, literals: T.SqlLiteral[], keys: T.OrderByKey[] = []): T.SqlAstInfo {
+  return { tables: tables.split(" "), literals, orderByKeys: keys, hasLimit: false, features: [] };
+}
+interface Shape {
+  readonly tables?: string;
+  readonly literals?: T.SqlLiteral[];
+  readonly goldKeys?: T.OrderByKey[];
+}
+function ask(gold: string, candidate: string, shape: Shape = {}): Request {
+  const { tables = "t", literals = [], goldKeys = [] } = shape;
+  const goldAst = astOf("t", literals, goldKeys);
+  const candidateAst = astOf(tables, literals);
+  const golds = gold.split(" ").map((sql) => ({ sql, ast: goldAst }));
+  return { catalog: CATALOG, golds, candidate: { sql: candidate, ast: candidateAst } };
+}
+
+// A candidate that reads only t and brings no literal leaves the floor: what the gold shapes.
+const FLOOR = counterexample.generateInstances(ask("ids", "ids"));
+const survived = (instancesChecked: number): Outcome => ({ kind: "survived", instancesChecked });
+const unjudged = (reason: string): Outcome => ({ kind: "not_applicable", reason });
+function refutedOn(gold: string, candidate: string, instance: Db = []): Outcome {
+  const golden = QUERIES[gold]?.(instance);
+  if (golden?.ok !== true) throw new Error(`${gold} does not run on the witness`);
+  const result = QUERIES[candidate]?.(instance) ?? fail("catalog");
+  return { kind: "refuted", witness: { instance, gold: golden.value, candidate: result } };
+}
+const V1: Shape = { literals: [V_IS_1] };
+const SORTED: Shape = { goldKeys: [HIDDEN_KEY] };
+const NOTE: Shape = { tables: "t note" };
+const RANKED = refutedOn("ranked", "numbered", FLOOR[1]);
+const ROW_ORDER = unjudged("the gold result depends on row order");
+
+// Each row ends with the evaluator calls: one per probe, plus one per instance where the
+// candidate diverged, which reads every table in reverse.
+const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
+  ["LIMIT 1 over ties against DISTINCT", ask("limited", "distinct", V1), survived(2), 8],
+  ["row_number over ties against a subquery", ask("numbered", "numberedDesc"), survived(1), 9],
+  ["row_number where the gold ranks ties alike", ask("ranked", "numbered"), RANKED, 3],
+  ["ties a hidden sort key orders", ask("sorted", "sortedDesc", SORTED), survived(1), 9],
+  ["a gold alternative that never runs", ask("ranked absent", "numbered"), RANKED, 3],
+  ["a gold alternative that runs only reversed", ask("ranked firstId", "numbered"), survived(1), 9],
+  ["a gold that numbers rows in stored order", ask("share", "shareDesc"), ROW_ORDER, 9],
+  ["a candidate equal to the gold query", ask("limited", "limited", V1), survived(5), 5],
+];
+
+test.each(TIE_CASES)("findCounterexample on tied rows: %s", async (_name, asked, expected, n) => {
+  const adapter = fakeAdapter();
+  const outcome = await counterexample.findCounterexample(adapter, asked);
+  expect([outcome, adapter.calls]).toEqual([expected, n]);
+});
+
+test("findCounterexample convicts no one when the reversed instance does not load", async () => {
+  const backwards = (db: Db): boolean =>
+    stored(db).some(({ id }, at, all) => id < (all[at - 1]?.id ?? id));
+  const adapter = fakeAdapter(backwards);
+  const outcome = await counterexample.findCounterexample(adapter, ask("share", "shareDesc"));
+  const reason = "the reversed synthetic instance did not load: runtime: runtime";
+  expect([outcome, adapter.calls]).toEqual([unjudged(reason), 9]);
+});
+
+const TASK: funnel.ExecutedSubmission["task"] = {
+  question: "Which ids?",
+  goldSql: ["SELECT id FROM t"],
+  evidence: null,
+  baselineSql: null,
+};
+const ONE = table(["id"], [[1]]);
+const ALSO_READS = "refuted on gold-only data; candidate also reads: public.note";
+const DETAIL_CASES: readonly (readonly [string, Request, string | null])[] = [
+  ["a floor witness while the candidate also reads note", ask("ids", "noted", NOTE), ALSO_READS],
+  ["a witness on candidate-informed data", ask("ids", "unnoted", NOTE), null],
+  ["a floor witness over the gold's own tables", ask("ranked", "numbered"), null],
+];
+
+test.each(DETAIL_CASES)("gradeCorrectness on %s", async (_name, asked, detail) => {
+  const outcome = await counterexample.findCounterexample(fakeAdapter(), asked);
+  const golds = [{ ast: astOf("t", []), table: ONE }] as const;
+  const submission = { ...asked.candidate, table: ONE, golds, task: TASK, catalog: CATALOG };
+  const evidence = { reached: "counterexample_checked", submission, outcome } as const;
+  const verdict = funnel.gradeCorrectness(evidence);
+  const graded = verdict.kind === "graded" ? verdict : null;
+  const error = graded !== null && "error" in graded.correctness ? graded.correctness.error : null;
+  expect([outcome.kind, error, graded?.detail]).toEqual(["refuted", "coincidental_fp", detail]);
+});
