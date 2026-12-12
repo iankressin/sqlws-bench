@@ -11,10 +11,13 @@ import type * as T from "../src/types.ts";
 import { isDbId, isTrialToken } from "../src/types.ts";
 
 const SONNET = "claude-sonnet-5-5";
+const JSON_TYPE = "application/json";
 const MS_PER_S = 1_000;
 const NS_PER_MS = 1_000_000;
 const CLOSE_SLACK_MS = 1_500;
 const PROMPT_REPLY_MS = 2_000;
+const REPLY_SETTLE_MS = 300;
+const BOUND_MS = REQUEST_IDLE_TIMEOUT_S * MS_PER_S + CLOSE_SLACK_MS;
 const SILENCE_MS = REQUEST_IDLE_TIMEOUT_S * MS_PER_S + 500;
 const A_JSON = `{"type":"message","model":"${SONNET}","content":[],"usage":{"input_tokens":20,"output_tokens":9}}`;
 
@@ -95,29 +98,68 @@ function rawExchange(port: number, sent: string, waitMs: number): Promise<string
   });
 }
 
-test(
-  "a stalled /db request is cut within the idle bound while a silent model stream completes",
-  async () => {
-    const silentStream = (): Response => {
-      const body = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          await Bun.sleep(SILENCE_MS);
-          controller.enqueue(new TextEncoder().encode(A_JSON));
-          controller.close();
-        },
-      });
-      return new Response(body, { headers: { "content-type": "application/json" } });
+// Sends followUp once the first reply has arrived. Resolves with that reply's status line and
+// whether the gateway closed the socket within waitMs of the follow-up.
+function keepAliveExchange(port: number, first: string, followUp: string, waitMs: number) {
+  return new Promise<string>((resolve) => {
+    const socket = net.connect(port, "127.0.0.1", () => socket.write(first));
+    let statusLine = "no reply";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (state: string): void => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(`${statusLine}, then ${state}`);
     };
-    const { gateway, token, llm } = await rig(silentStream);
-    const head = `POST /db/${token}/query HTTP/1.1\r\nHost: gateway\r\nContent-Length: 100\r\n\r\n`;
-    const stalled = rawExchange(gateway.port, `${head}{"sql":`, SILENCE_MS + CLOSE_SLACK_MS);
+    socket.on("data", (chunk: Buffer) => {
+      if (statusLine !== "no reply") return;
+      statusLine = chunk.toString("latin1").split("\r\n", 1)[0] ?? "";
+      setTimeout(() => {
+        socket.write(followUp);
+        timer = setTimeout(() => settle("open"), waitMs);
+      }, REPLY_SETTLE_MS);
+    });
+    socket.on("close", () => settle("closed"));
+  });
+}
+
+const silentStream = (): Response => {
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      await Bun.sleep(SILENCE_MS);
+      controller.enqueue(new TextEncoder().encode(A_JSON));
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { "content-type": "application/json" } });
+};
+
+test(
+  "the idle bound closes stalled and idle sockets but spares a pending trial response",
+  async () => {
+    const slow = await rig(silentStream);
+    const quick = await rig(() => new Response(A_JSON, { headers: { "content-type": JSON_TYPE } }));
+    const halfDb = (token: string): string =>
+      `POST /db/${token}/query HTTP/1.1\r\nHost: gateway\r\nContent-Length: 100\r\n\r\n{"sql":`;
+    const body = JSON.stringify({ model: SONNET });
+    const llmHead = `POST /llm/${quick.token}/anthropic/v1/messages HTTP/1.1\r\nHost: gateway\r\n`;
+    const llm = `${llmHead}Content-Type: ${JSON_TYPE}\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+    const unknown = "GET /db/trial_unknown/query HTTP/1.1\r\nHost: gateway\r\n\r\n";
     const startNs = Bun.nanoseconds();
-    const elapsedMs = (): number => (Bun.nanoseconds() - startNs) / NS_PER_MS;
-    const streamed = llm().then((response) => response.text());
-    expect(await stalled).toBe("closed silently");
-    expect(elapsedMs()).toBeLessThan(REQUEST_IDLE_TIMEOUT_S * MS_PER_S + CLOSE_SLACK_MS);
+    const streamed = slow.llm().then((response) => response.text());
+    const sockets = await Promise.all([
+      rawExchange(slow.gateway.port, halfDb(slow.token), BOUND_MS),
+      keepAliveExchange(quick.gateway.port, unknown, "", BOUND_MS),
+      keepAliveExchange(quick.gateway.port, llm, "", BOUND_MS),
+      keepAliveExchange(quick.gateway.port, llm, halfDb(quick.token), BOUND_MS),
+    ]);
+    expect(sockets).toEqual([
+      "closed silently",
+      "HTTP/1.1 404 Not Found, then closed",
+      "HTTP/1.1 200 OK, then closed",
+      "HTTP/1.1 200 OK, then closed",
+    ]);
     expect(await streamed).toBe(A_JSON);
-    expect(elapsedMs()).toBeGreaterThanOrEqual(SILENCE_MS);
+    expect((Bun.nanoseconds() - startNs) / NS_PER_MS).toBeGreaterThanOrEqual(SILENCE_MS);
   },
   { timeout: 4 * SILENCE_MS },
 );

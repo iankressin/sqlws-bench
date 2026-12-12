@@ -76,10 +76,13 @@ interface Trial {
   readonly meter: WireMeter;
 }
 
+type IdleTimer = Pick<Bun.Server<undefined>, "timeout">;
+
 interface RouteContext {
   readonly options: GatewayOptions;
   readonly providerByAuthority: ReadonlyMap<string, ProviderId>;
   readonly findTrial: (raw: string) => Trial | undefined;
+  readonly server: IdleTimer;
 }
 
 function authorityOf(url: URL): string {
@@ -132,6 +135,31 @@ function proxyForTrial(
   });
 }
 
+// The idle bound would also cut a slow query or a silent model stream. A trial's request lifts it
+// once its body is in, and the end of its response restores it for the keep-alive socket.
+async function serveTrialRequest(
+  server: IdleTimer,
+  request: Request,
+  handle: (received: Request) => Promise<Response>,
+): Promise<Response> {
+  const lift = (): void => server.timeout(request, IDLE_TIMEOUT_DISABLED_S);
+  const restore = (): void => server.timeout(request, REQUEST_IDLE_TIMEOUT_S);
+  if (request.body === null) lift();
+  const body = request.body?.pipeThrough(new TransformStream({ flush: lift })) ?? null;
+  const received = body === null ? request : new Request(request, { body });
+  const response = await handle(received).catch((error: unknown) => {
+    restore();
+    throw error;
+  });
+  if (response.body === null) {
+    restore();
+    return response;
+  }
+  // Bun calls cancel when the response source fails or the client leaves.
+  const ends = { flush: restore, cancel: restore };
+  return new Response(response.body.pipeThrough(new TransformStream(ends)), response);
+}
+
 function routeDb(
   ctx: RouteContext,
   request: Request,
@@ -143,7 +171,9 @@ function routeDb(
   if (endpoint === undefined || request.method !== "POST") {
     return denial("bad_request", "Use POST /db/<token>/query, explain, or submit.");
   }
-  return handleDbRequest(ctx.options, trial.gate, endpoint, request);
+  return serveTrialRequest(ctx.server, request, (received) =>
+    handleDbRequest(ctx.options, trial.gate, endpoint, received),
+  );
 }
 
 function routeLlm(
@@ -159,7 +189,9 @@ function routeLlm(
   }
   const { search } = new URL(request.url);
   const upstreamUrl = new URL(`${options.upstreamBases[provider]}${rest}${search}`);
-  return proxyForTrial(options, trial, { request, provider, upstreamUrl });
+  return serveTrialRequest(ctx.server, request, (received) =>
+    proxyForTrial(options, trial, { request: received, provider, upstreamUrl }),
+  );
 }
 
 function routePlain(ctx: RouteContext, request: Request): Response | Promise<Response> {
@@ -180,19 +212,9 @@ function routeIntercepted(ctx: RouteContext, request: Request): Response | Promi
   }
   const trial = ctx.findTrial(sentinelCredential(request, url));
   if (trial === undefined) return unknownTrial();
-  return proxyForTrial(ctx.options, trial, { request, provider, upstreamUrl: url });
-}
-
-// The idle bound also cuts a response that stays silent, such as a slow query or a model that
-// thinks before it answers. It is lifted once the body is in; the trial timeout bounds the rest.
-function liftIdleBoundOnceReceived(server: Bun.Server<undefined>, request: Request): Request {
-  const lift = (): void => server.timeout(request, IDLE_TIMEOUT_DISABLED_S);
-  if (request.body === null) {
-    lift();
-    return request;
-  }
-  const body = request.body.pipeThrough(new TransformStream({ flush: lift }));
-  return new Request(request, { body });
+  return serveTrialRequest(ctx.server, request, (received) =>
+    proxyForTrial(ctx.options, trial, { request: received, provider, upstreamUrl: url }),
+  );
 }
 
 function requirePort(server: { readonly port: number | undefined }): number {
@@ -205,7 +227,7 @@ export async function startGatewayServer(options: GatewayOptions): Promise<Gatew
   const findTrial = (raw: string): Trial | undefined =>
     isTrialToken(raw) ? trials.get(raw) : undefined;
   const providerByAuthority = providersByAuthority(options.upstreamBases);
-  const ctx: RouteContext = { options, providerByAuthority, findTrial };
+  const shared = { options, providerByAuthority, findTrial };
   const serveOptions = {
     hostname: LOOPBACK,
     port: 0,
@@ -220,7 +242,7 @@ export async function startGatewayServer(options: GatewayOptions): Promise<Gatew
       : await issueLeafCert(await ensureMitmCa(options.mitmCacheDir), hosts);
   const http = Bun.serve({
     ...serveOptions,
-    fetch: (request, server) => routePlain(ctx, liftIdleBoundOnceReceived(server, request)),
+    fetch: (request, server) => routePlain({ ...shared, server }, request),
   });
   const tls =
     leaf === null
@@ -228,8 +250,7 @@ export async function startGatewayServer(options: GatewayOptions): Promise<Gatew
       : Bun.serve({
           ...serveOptions,
           tls: leaf,
-          fetch: (request, server) =>
-            routeIntercepted(ctx, liftIdleBoundOnceReceived(server, request)),
+          fetch: (request, server) => routeIntercepted({ ...shared, server }, request),
         });
   const front = await startFront({
     httpPort: requirePort(http),
