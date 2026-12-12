@@ -181,6 +181,26 @@ describe("postgres:17 integration", () => {
     expect(got).toEqual([want, want, want, want]);
   });
 
+  // A failed login raises 3D000 at FATAL, which ends the session. Here it comes at ERROR, which ends
+  // only the statement, so it is an answer about the query.
+  test("a statement error with a login SQLSTATE returns as an error on every path", async () => {
+    const sql = "SELECT pg_database_size('nope')";
+    const error = { kind: "catalog", message: 'database "nope" does not exist' } as const;
+    expect(await live().executeReadOnly(DB, sql, ROOMY_CAPS)).toEqual({ ok: false, error });
+    const synthetic = await live().evalOnSyntheticInstance([], [sql], QUERY_TIMEOUT_MS);
+    expect(synthetic).toEqual({ ok: true, value: [{ ok: false, error }] });
+    const login = live().executeReadOnly(dbId("bench_missing"), "SELECT 1", ROOMY_CAPS);
+    expect(await login.catch(String)).toBe(
+      'PostgresError: database "bench_missing" does not exist',
+    );
+    const wrong = createPostgresAdmin({
+      adminUrl: adminUrl.replace(ADMIN_PASSWORD, "x"),
+      readOnlyUrl: adminUrl,
+    });
+    const build = wrong.buildDatabase(dbId("bench_never"), [], QUERY_TIMEOUT_MS);
+    expect(await build.catch(String)).toBe("Error: PostgreSQL failed outside the query");
+  });
+
   test("bench_ro reads tables but cannot write, create, or see other sessions", async () => {
     await using ro = new SQL({ url: roDbUrl, max: 1 });
     const sqlState = (s: string) => ro.begin("read write", (tx) => tx.unsafe(s)).catch(errno);

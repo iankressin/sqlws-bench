@@ -45,15 +45,16 @@ const SQLSTATE_KINDS: readonly (readonly [string, DbError["kind"] | "fault"])[] 
   ["42883", "catalog"],
   ["42704", "catalog"],
   ["42702", "catalog"],
+  ["3D000", "catalog"],
   ["3F000", "catalog"],
   ["42", "syntax"],
   ["08", "fault"],
-  ["28", "fault"],
-  ["3D", "fault"],
-  ["53", "fault"],
   ["57P", "fault"],
   ["58", "fault"],
 ];
+// FATAL and PANIC end the session, so they are faults whatever their SQLSTATE. A failed login and
+// pg_database_size('nope') both raise 3D000, the first at FATAL and the second at ERROR.
+const SESSION_ENDING_SEVERITIES = new Set(["FATAL", "PANIC"]);
 
 export function withDatabase(url: string, database: string): string {
   const parsed = new URL(url);
@@ -87,7 +88,9 @@ export function elapsedMs(startNs: number): number {
 }
 
 export function toDbError(error: unknown): DbError {
-  if (error instanceof SQL.PostgresError && error.errno !== undefined) {
+  const statementScoped =
+    error instanceof SQL.PostgresError && !SESSION_ENDING_SEVERITIES.has(error.severity ?? "");
+  if (statementScoped && error.errno !== undefined) {
     const sqlState = error.errno;
     const kind = SQLSTATE_KINDS.find(([prefix]) => sqlState.startsWith(prefix))?.[1] ?? "runtime";
     if (kind !== "fault") return { kind, message: error.message };
