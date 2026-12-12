@@ -67,6 +67,17 @@ const COPY_STATE_SQL = `SELECT
     WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT LIKE 'pg\\_%'
       AND n.nspname <> 'information_schema')`;
 
+// Settings a server or a role may carry. The first three change which plan reads notes, and the
+// rest change how a date, an interval and a float are spelled.
+const SKEWED_SETTINGS: readonly (readonly [string, string])[] = [
+  ["enable_seqscan", "off"],
+  ["enable_bitmapscan", "off"],
+  ["random_page_cost", "0.01"],
+  ["DateStyle", "German"],
+  ["IntervalStyle", "iso_8601"],
+  ["extra_float_digits", "-5"],
+];
+
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
 const int = (value: number): T.CanonicalValue => ({ kind: "int", value: String(value) });
@@ -212,6 +223,43 @@ describe("the synthetic copy of a task database on postgres:17", () => {
       expect(both).toMatchObject([{ ok: true }, { ok: true }]);
     } finally {
       await second.close();
+    }
+  });
+
+  // An index scan returns the ids sorted. The plan under built-in settings reads them as stored.
+  test("an evaluation follows neither the planner nor the display settings of the role", async () => {
+    await using server = admin("postgres");
+    const alter = async (change: (name: string, value: string) => string): Promise<void> => {
+      for (const [name, value] of SKEWED_SETTINGS) {
+        await server.unsafe(`ALTER ROLE bench_ro ${change(name, value)}`);
+      }
+    };
+    await alter((name, value) => `SET ${name} = '${value}'`);
+    const fresh = await createPostgresDialect(lab());
+    try {
+      const notes = table((await fresh.introspectSchema(DB)).tables, "notes");
+      const rows = [3, 1, 2].map((id) => [int(id), { kind: "null" as const }]);
+      const sqls = [
+        "SELECT id FROM notes WHERE id > 0",
+        "SELECT DATE '2020-01-02', INTERVAL '26 hours', 0.1::float8 + 0.2",
+      ];
+      const ran = await fresh.evalOnSyntheticInstance(
+        [{ table: notes, rows }],
+        sqls,
+        QUERY_TIMEOUT_MS,
+      );
+      const spelled = [
+        { kind: "date", value: "2020-01-02" },
+        { kind: "text", value: "1 day 02:00:00" },
+        { kind: "float", value: 0.1 + 0.2 },
+      ];
+      const want = [[[int(3)], [int(1)], [int(2)]], [spelled]].map((read) => ({
+        value: { rows: read },
+      }));
+      expect(ran).toMatchObject({ ok: true, value: want });
+    } finally {
+      await fresh.close();
+      await alter((name) => `RESET ${name}`);
     }
   });
 

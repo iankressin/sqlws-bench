@@ -30,6 +30,12 @@ const TABLE_SAVEPOINT = "bench_table";
 const ROW_SAVEPOINT = "bench_row";
 const INTEGRITY_VIOLATION_CLASS = "23";
 const CANONICAL_TYPE_SQL = "SELECT format_type(to_regtype($1), to_regtypemod($1))";
+// A plan can decide whether a query fails, so the verdict must not follow what the server, the
+// database or the role sets. Every planner setting takes its built-in value, with three fixed.
+const PIN_PLANNER_SQL = `SELECT pg_catalog.set_config(name, boot_val, true) FROM pg_catalog.pg_settings
+  WHERE category LIKE 'Query Tuning%' OR name IN ('work_mem', 'hash_mem_multiplier');
+SELECT pg_catalog.set_config('max_parallel_workers_per_gather', '0', true),
+  pg_catalog.set_config('jit', 'off', true), pg_catalog.set_config('cursor_tuple_fraction', '1', true)`;
 
 // to_regtype returns NULL for an unknown type and raises an error for text that is no type name.
 async function canonicalType(conn: SQL, sqlType: string): Promise<Result<string, string>> {
@@ -229,10 +235,11 @@ async function enterCopy(
   const keys = [...new Set(schemas.map(lockKey))].toSorted((a, b) => (a < b ? -1 : 1));
   const missing = schemas.filter((schema) => !environment.schemas.includes(schema));
   const statements = [
+    PIN_PLANNER_SQL,
     ...keys.map((key) => `SELECT pg_catalog.pg_advisory_xact_lock(${key})`),
     ...missing.map((schema) => `CREATE SCHEMA ${quoteIdent(schema)}`),
   ];
-  if (statements.length > 0) await conn.unsafe(statements.join("; "));
+  await conn.unsafe(statements.join("; "));
 }
 
 // The session is the read-only role's own login to a copy that holds no row of the source. It
