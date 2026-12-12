@@ -149,8 +149,15 @@ const graded = (correctness: Correctness, detail: string | null = null): FunnelV
 
 function gradeOutcome(outcome: CounterexampleOutcome): FunnelVerdict {
   switch (outcome.kind) {
-    case "refuted":
-      return graded({ stage: "strict_ex", error: "coincidental_fp", witness: outcome.witness });
+    case "refuted": {
+      const { witness, candidateAlsoReads: tables } = outcome;
+      const correctness: Correctness = { stage: "strict_ex", error: "coincidental_fp", witness };
+      if (tables === undefined) return graded(correctness);
+      return graded(
+        correctness,
+        `refuted on gold-only data; candidate also reads: ${tables.join(", ")}`,
+      );
+    }
     case "survived":
       if (outcome.instancesChecked < 1) {
         throw new Error("a survived counterexample check needs at least one checked instance");

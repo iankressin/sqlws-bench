@@ -57,17 +57,19 @@ export interface CounterexampleRequest {
   readonly candidate: ParsedQuery;
 }
 
-// survived counts the instances where a gold query ran and is never 0. not_applicable means no
-// gold query ran on the floor, the instances that the candidate has no part in shaping.
+// The tables a floor witness holds empty because only the candidate reads them.
+type FloorNote = { readonly candidateAlsoReads?: readonly [string, ...string[]] };
+
+// survived counts the instances where the candidate matched a gold query and is never 0.
+// not_applicable means no floor instance judged the candidate, so the candidate shaped nothing.
 export type CounterexampleOutcome =
-  | { readonly kind: "refuted"; readonly witness: CounterexampleWitness }
+  | ({ readonly kind: "refuted"; readonly witness: CounterexampleWitness } & FloorNote)
   | { readonly kind: "survived"; readonly instancesChecked: number }
   | { readonly kind: "not_applicable"; readonly reason: string };
 
+type Refuted = Extract<CounterexampleOutcome, { readonly kind: "refuted" }>;
 type InstanceVerdict =
-  | Extract<CounterexampleOutcome, { readonly kind: "refuted" }>
-  | { readonly kind: "agrees" }
-  | { readonly kind: "invalid"; readonly reason: string };
+  Refuted | { readonly kind: "agrees" } | { readonly kind: "invalid"; readonly reason: string };
 
 // The catalog and the gold queries alone shape a floor probe, so the candidate cannot make it
 // invalid. An informed probe also takes the candidate's tables and literals, which adds coverage.
@@ -397,6 +399,28 @@ function judgeInstance(
   return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
 }
 
+// Tied rows can leave a query without one right answer, and then the stored row order picks it.
+// A gold result that changes when every table is stored in reverse convicts no one.
+async function judgeBothOrders(
+  evaluator: SyntheticEvaluator,
+  request: CounterexampleRequest,
+  instance: SyntheticInstance,
+  before: readonly Evaluated[],
+): Promise<InstanceVerdict> {
+  const verdict = judgeInstance(request, instance, before);
+  if (verdict.kind !== "refuted") return verdict;
+  const reversed = instance.map(({ table, rows }) => ({ table, rows: rows.toReversed() }));
+  const sqls = request.golds.map((gold) => gold.sql);
+  const after = await evaluator.evalOnSyntheticInstance(reversed, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+  if (!after.ok) return invalid("the reversed synthetic instance did not load", after.error);
+  const moved = request.golds.some(({ ast }, index) => {
+    const [first, second] = [before[index], after.value[index]];
+    if (first?.ok !== true || second?.ok !== true) return first?.ok !== second?.ok;
+    return !compareTables(first.value, second.value, { orderByKeys: ast.orderByKeys }).strictEx;
+  });
+  return moved ? invalid("the gold result depends on row order") : verdict;
+}
+
 async function judgeProbe(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
@@ -405,15 +429,20 @@ async function judgeProbe(
   const sqls = [...request.golds.map((gold) => gold.sql), request.candidate.sql];
   let failure: DbError | undefined;
   for (const instance of attempts) {
-    const evaluated = await evaluator.evalOnSyntheticInstance(
-      instance,
-      sqls,
-      SYNTHETIC_EVAL_TIMEOUT_MS,
-    );
-    if (evaluated.ok) return judgeInstance(request, instance, evaluated.value);
-    failure = evaluated.error;
+    const load = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+    if (load.ok) return judgeBothOrders(evaluator, request, instance, load.value);
+    failure = load.error;
   }
   return invalid("the synthetic instance did not load", failure);
+}
+
+// A floor instance holds the tables outside the gold's key closure empty, where an honest join
+// through an undeclared key finds no rows, so the grade names them.
+function onFloor(refuted: Refuted, request: CounterexampleRequest): Refuted {
+  const goldTables = tablesToFill(request.catalog, request.golds);
+  const extra = refuted.witness.instance.filter(({ table }) => !goldTables.includes(table));
+  const [first, ...rest] = extra.map(({ table }) => `${table.schema}.${table.name}`);
+  return first === undefined ? refuted : { ...refuted, candidateAlsoReads: [first, ...rest] };
 }
 
 export async function findCounterexample(
@@ -424,7 +453,7 @@ export async function findCounterexample(
   let reason = "no query names a catalog table";
   for (const { kind, attempts } of probesFor(request)) {
     const verdict = await judgeProbe(evaluator, request, attempts);
-    if (verdict.kind === "refuted") return verdict;
+    if (verdict.kind === "refuted") return kind === "floor" ? onFloor(verdict, request) : verdict;
     if (verdict.kind === "agrees") instancesChecked += 1;
     else if (kind === "floor") reason = verdict.reason;
   }
