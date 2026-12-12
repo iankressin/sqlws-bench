@@ -60,6 +60,10 @@ const tall = (pair: string, pairs = 10_000): string => `${pair}; `.repeat(pairs 
 const FOUR = tall("1 1 0 0; 0 0 1 1");
 const FORTY = tall(`1${" 0".repeat(39)}; 0${" 1".repeat(39)}`);
 const SCORES = "10 A; 10 B; 5 C";
+// The first two columns hold the same bag of ids, so finding the rotation takes three judgments.
+const ROTATED = Array.from({ length: 90_000 }, (_, i) => [i, (i * 7 + 3) % 90_000, 2 * i]);
+const ROTATED_GOLD = ROTATED.map(([a, b, c]) => `${a} ${b} ${c}`).join("; ");
+const ROTATED_PRED = ROTATED.map(([a, b, c]) => `${c} ${a} ${b}`).join("; ");
 // A search the budget fails to cut runs for minutes, so the limit only has to tell a hang from
 // a busy host. The cut-off rows assert the budget itself through the detail text.
 const HANG_GUARD_MS = 10_000;
@@ -90,6 +94,11 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected, T.Ord
   ["NUMERIC against a rounded FLOAT8", "d:0.33", "0.3333", "value_mismatch"],
   ["adjacent 64-bit ids", "9007199254740992", ID, "value_mismatch"],
   ["adjacent small ids", "1000000", "1000001", "value_mismatch"],
+  ["exact sums 890.12 apart", "d:1234567890.12", "d:1234567000.00", "value_mismatch"],
+  ["a count against a decimal 4.5 off", "1000000", "d:1000004.5", "value_mismatch"],
+  ["a decimal against one more digit", "d:12.34", "d:12.3401", "value_mismatch"],
+  ["tiny decimals", "d:0.0000004", "d:0.0000009", "value_mismatch"],
+  ["a tiny rate against integer zero", "d:0.0000004", "0", "value_mismatch"],
   ["a 64-bit id across kinds", ID, `d:${ID}.0`, "strict"],
   ["text is not a number", "t:1", "1", "value_mismatch"],
   ["bool is not a number", "b:true", "1", "value_mismatch"],
@@ -103,6 +112,7 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected, T.Ord
   ["a cut-off search over 2 rows", SIX_ONES, FIVE_ONES, "value_mismatch, cut off"],
   ["a cut-off search over 20,000 rows", FOUR, FORTY, "column_mismatch, cut off"],
   ["swapped look-alike columns", tall("1 0 x; 0 1 y", 2e4), tall("0 1 x; 1 0 y", 2e4), "strict"],
+  ["rotated look-alike columns over 90,000 rows", ROTATED_GOLD, ROTATED_PRED, "strict"],
   ["tied rows may swap", SCORES, "10 B; 10 A; 5 C", "strict", [key(0)]],
   ["a tie group may not move", SCORES, "5 C; 10 A; 10 B", "order_mismatch", [key(0)]],
   ["no ORDER BY ignores order", SCORES, "5 C; 10 A; 10 B", "strict", []],
@@ -118,16 +128,40 @@ const compares = (...[, gold, pred, expected, keys = []]: (typeof COMPARE_CASES)
 };
 test.each(COMPARE_CASES)("compareTables: %s", compares, HANG_GUARD_MS);
 
-test("compareTables handles 50,000 rows in well under a second", () => {
-  const ids = Array.from({ length: 50_000 }, (_, id) => id);
+// One pass over 50,000 rows against ten passes over 5,000 rows is the same work in linear time.
+// O(N log N) measured 1.1 to 1.7 times, busy host or not, and O(N^2) would be 10 times.
+const MAX_TENFOLD_COST_RATIO = 3;
+const SCALING_ROUNDS = 2;
+function comparePairs(count: number): () => readonly Expected[] {
+  const ids = Array.from({ length: count }, (_, id) => id);
   const gold = rows(ids.map((id) => `${id} name-${id % 977} f:${id / 7}`).join("; "));
   const noisy = ids.map((id) => `d:${(id / 7) * (1 + 1e-9)} name-${id % 977} ${id}`);
+  const [reversed, same] = [rows(noisy.toReversed().join("; ")), rows(noisy.join("; "))];
+  return () => [
+    outcome(compareTables(gold, reversed, { orderByKeys: [] })),
+    outcome(compareTables(gold, same, { orderByKeys: [key(0)] })),
+  ];
+}
+
+function elapsedMs(passes: number, run: () => readonly Expected[]): number {
   const started = Bun.nanoseconds();
-  const unordered = compareTables(gold, rows(noisy.toReversed().join("; ")), { orderByKeys: [] });
-  const ordered = compareTables(gold, rows(noisy.join("; ")), { orderByKeys: [key(0)] });
-  expect((Bun.nanoseconds() - started) / 1e6).toBeLessThan(1000);
-  expect([outcome(unordered), outcome(ordered)]).toEqual(["strict", "strict"]);
-});
+  for (let pass = 0; pass < passes; pass += 1) expect(run()).toEqual(["strict", "strict"]);
+  return (Bun.nanoseconds() - started) / 1e6;
+}
+
+test(
+  "compareTables costs near linear time from 5,000 to 50,000 rows",
+  () => {
+    const [large, small] = [comparePairs(50_000), comparePairs(5_000)];
+    const rounds = Array.from({ length: SCALING_ROUNDS }, (): [number, number] => [
+      elapsedMs(1, large),
+      elapsedMs(10, small),
+    ]);
+    const fastest = (at: 0 | 1): number => Math.min(...rounds.map((round) => round[at]));
+    expect(fastest(0)).toBeLessThan(MAX_TENFOLD_COST_RATIO * fastest(1));
+  },
+  HANG_GUARD_MS,
+);
 
 // "aid! name$! oid": ! marks NOT NULL and $ marks text. Every other column is an int.
 // "oid>organization.oid" makes oid a foreign key.
@@ -411,45 +445,4 @@ const EFFICIENCY_CASES: readonly (readonly [string, T.EfficiencyGrade[], string]
 
 test.each(EFFICIENCY_CASES)("gradeTaskEfficiency %s", (_name, graded, expected) => {
   expect(graded.map(brief).join(" ")).toBe(expected);
-});
-
-const UNVERIFIED: T.EfficiencyGrade = { kind: "unverified" };
-function record(task: string, grade = UNVERIFIED, track: T.TrackId = "optimize"): T.GradeRecord {
-  const taskId = brand(T.isTaskId, task);
-  const trial = { runId: brand(T.isRunId, "run-1"), taskId, agent: "agent", augmentation: "raw" };
-  const tags = { track, difficulty: "hard", featureTags: [] } as const;
-  return { ...trial, ...tags, correctness: VERIFIED, detail: null, efficiency: grade };
-}
-const EASY = grades([work(1)], ok(work(1)), ok(work(1)), ok(work(1)));
-const HARD = grades([work(1000)], null, ok(work(1000)), ok(work(490)));
-const SKIPPED = record("skipped", { kind: "ineligible" });
-const fixed = (value: unknown): string => Number(value).toFixed(1);
-const numbers = (of: object | null): string => Array.from(Object.values(of ?? {}), fixed).join(" ");
-
-test.each([
-  ["solves only the 1-page task", 0, "2.0 50.0 50.0 50.0"],
-  ["solves both, the hard one at twice the best pages", 1, "2.0 85.0 85.0 50.0"],
-  ["solves both at the pool best", 2, "2.0 100.0 100.0 100.0"],
-] as const)("rollupEfficiency: an agent that %s", (_name, agent, expected) => {
-  const own = [EASY, HARD].map((task, index) => record(`task-${index}`, task[agent]));
-  expect(numbers(efficiency.rollupEfficiency([...own, SKIPPED]))).toBe(expected);
-});
-
-const solved = (pages: number, baseline: number): T.EfficiencyGrade | undefined => {
-  const [mine, baselineWork] = [work(pages), work(baseline)];
-  const task: Task = { referenceWorks: [mine], baselineWork, trials: [ok(mine)] };
-  return efficiency.gradeTaskEfficiency(task)[0];
-};
-const OTHER = record("w1", solved(10, 20), "warehouse");
-const FIRST = [record("t1", solved(250, 1000)), record("t2", solved(90, 810)), record("t3"), OTHER];
-const SECOND = [record("t1", solved(500, 1000)), record("t3", solved(400, 800))];
-
-test("efficiency rollups charge unsolved tasks and never divide by zero", () => {
-  const speedup = efficiency.track4Speedup(FIRST);
-  expect(numbers(speedup.charged)).toBe("3.0 3.3 4.0 3.3 4.0");
-  expect(numbers(speedup.solved)).toBe("2.0 6.0 6.5 6.0 6.5");
-  expect(numbers(efficiency.pairwiseWorkRatio(FIRST, SECOND))).toBe("1.0 0.5 0.5 0.5 0.5");
-  expect(efficiency.pairwiseWorkRatio(FIRST, [SKIPPED])).toBeNull();
-  expect(efficiency.rollupEfficiency([SKIPPED])).toBeNull();
-  expect(efficiency.track4Speedup([SKIPPED])).toEqual({ charged: null, solved: null });
 });

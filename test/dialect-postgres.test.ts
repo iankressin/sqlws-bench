@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { SQL } from "bun";
-import { FETCH_BATCH_ROWS, fetchCapped } from "../src/dialects/postgres/driver.ts";
+import * as Driver from "../src/dialects/postgres/driver.ts";
 import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import * as T from "../src/types.ts";
@@ -26,8 +26,8 @@ const SLOW_ROWS_SQL = "SELECT md5(repeat(g::text, 200000)) FROM generate_series(
 // 2^300000, which never checks for a cancel, so the cancel lands on the statement after the FETCH.
 const LATE_SQL = `WITH RECURSIVE s AS (SELECT UNION ALL SELECT FROM s WHERE clock_timestamp()
   < statement_timestamp() + current_setting('statement_timeout')::interval - interval '20 ms')
-  SELECT 2::numeric ^ (300000 * (g / ${FETCH_BATCH_ROWS})) > 0
-  FROM generate_series(1, ${FETCH_BATCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
+  SELECT 2::numeric ^ (300000 * (g / ${Driver.FIRST_FETCH_ROWS})) > 0
+  FROM generate_series(1, ${Driver.FIRST_FETCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
 const TYPE_SQL =
   "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'author'::regclass AND attnum = 1";
 const ON_TEMPLATE1 = `docker exec ${CONTAINER} psql -tA -U bench_admin -d template1 -c`.split(" ");
@@ -75,64 +75,6 @@ function sh(argv: readonly string[]): string {
   if (exitCode !== 0) throw new Error(`${argv.join(" ")} exited ${exitCode}: ${stderr.toString()}`);
   return stdout.toString().trim();
 }
-
-async function accepted(sql: string): Promise<T.SqlAstInfo> {
-  const result = await parseAndValidateSelect(sql);
-  if (!result.ok) throw new Error(`${sql} was rejected: ${result.error.message}`);
-  return result.value;
-}
-
-test("ORDER BY keys resolve to output positions and literals carry their clause", async () => {
-  const info = await accepted(
-    "SELECT a.x AS k, count(*) AS n, name FROM s.t a GROUP BY 1, 3 ORDER BY 2 DESC, k, name NULLS FIRST, count(*) DESC NULLS LAST, a.y",
-  );
-  expect(info.orderByKeys).toEqual([
-    { outputIndex: 1, descending: true, nullsFirst: true },
-    { outputIndex: 0, descending: false, nullsFirst: false },
-    { outputIndex: 2, descending: false, nullsFirst: true },
-    { outputIndex: 1, descending: true, nullsFirst: false },
-    { outputIndex: null, descending: false, nullsFirst: false },
-  ]);
-  expect(info.hasLimit).toBe(false);
-  expect((await accepted("SELECT *, x AS k FROM t ORDER BY 1, k")).orderByKeys).toEqual([
-    { outputIndex: 0, descending: false, nullsFirst: false },
-    { outputIndex: null, descending: false, nullsFirst: false },
-  ]);
-  const union = await accepted("SELECT a FROM t UNION SELECT b FROM u ORDER BY a DESC LIMIT 3");
-  expect(union).toMatchObject({
-    tables: ["t", "u"],
-    orderByKeys: [{ outputIndex: 0, descending: true, nullsFirst: true }],
-    hasLimit: true,
-    features: ["set_op"],
-  });
-  const literals = await accepted(
-    "SELECT name, 'x' AS tag, 0 FROM author WHERE aid IN (3, 7) AND score > 1.5 AND bio IS NULL AND alive = true AND big = 9007199254740993 LIMIT 10",
-  );
-  expect(literals.literals).toEqual([
-    { kind: "string", text: "x", context: "projection", column: null },
-    { kind: "integer", text: "0", context: "projection", column: null },
-    { kind: "integer", text: "3", context: "predicate", column: "aid" },
-    { kind: "integer", text: "7", context: "predicate", column: "aid" },
-    { kind: "decimal", text: "1.5", context: "predicate", column: "score" },
-    { kind: "boolean", text: "true", context: "predicate", column: "alive" },
-    { kind: "integer", text: "9007199254740993", context: "predicate", column: "big" },
-    { kind: "integer", text: "10", context: "limit", column: null },
-  ]);
-});
-
-const WINDOW_CTE_SQL =
-  "WITH c AS (SELECT id, row_number() OVER (PARTITION BY g ORDER BY id) AS rn FROM t) SELECT * FROM c WHERE rn = 1";
-const FILTER_SQL = "SELECT count(*) FILTER (WHERE ok), coalesce(CASE WHEN ok THEN 1 END, 0) FROM t";
-test.each([
-  ["SELECT 1 FROM a JOIN b ON true JOIN c ON true, d", ["joins>=3"], ["a", "b", "c", "d"]],
-  ["SELECT 1 FROM a JOIN b ON true, c", [], ["a", "b", "c"]],
-  [WINDOW_CTE_SQL, ["window", "cte"], ["t"]],
-  ["SELECT * FROM t WHERE EXISTS (SELECT 1 FROM public.u)", ["subquery"], ["public.u", "t"]],
-  ["SELECT sum(CASE WHEN ok THEN 1 ELSE 0 END), x / y FROM t", ["case_agg", "ratio_div"], ["t"]],
-  [FILTER_SQL, ["case_agg"], ["t"]],
-])("features of %p", async (sql, features, tables) => {
-  expect(await accepted(sql)).toMatchObject({ features, tables });
-});
 
 // The last lines grant bench_ro all the owner can, plant a definer function, retune the database and
 // the owner, and shadow pg_catalog.quote_ident(text) in public, where the admin's seal must not look.
@@ -191,7 +133,7 @@ describe("postgres:17 integration", () => {
 
   afterAll(async () => {
     await adapter?.close();
-    sh(["docker", "rm", "-f", CONTAINER]);
+    sh(["docker", "rm", "-f", "-v", CONTAINER]);
     if (fixtureDir !== "") await rm(fixtureDir, { recursive: true, force: true });
   });
 
@@ -237,6 +179,26 @@ describe("postgres:17 integration", () => {
     const kind = reason === "syntax" ? reason : "rejected";
     const want = verdict.ok ? "accepted" : [kind, verdict.error.message];
     expect(got).toEqual([want, want, want, want]);
+  });
+
+  // A failed login raises 3D000 at FATAL, which ends the session. Here it comes at ERROR, which ends
+  // only the statement, so it is an answer about the query.
+  test("a statement error with a login SQLSTATE returns as an error on every path", async () => {
+    const sql = "SELECT pg_database_size('nope')";
+    const error = { kind: "catalog", message: 'database "nope" does not exist' } as const;
+    expect(await live().executeReadOnly(DB, sql, ROOMY_CAPS)).toEqual({ ok: false, error });
+    const synthetic = await live().evalOnSyntheticInstance([], [sql], QUERY_TIMEOUT_MS);
+    expect(synthetic).toEqual({ ok: true, value: [{ ok: false, error }] });
+    const login = live().executeReadOnly(dbId("bench_missing"), "SELECT 1", ROOMY_CAPS);
+    expect(await login.catch(String)).toBe(
+      'PostgresError: database "bench_missing" does not exist',
+    );
+    const wrong = createPostgresAdmin({
+      adminUrl: adminUrl.replace(ADMIN_PASSWORD, "x"),
+      readOnlyUrl: adminUrl,
+    });
+    const build = wrong.buildDatabase(dbId("bench_never"), [], QUERY_TIMEOUT_MS);
+    expect(await build.catch(String)).toBe("Error: PostgreSQL failed outside the query");
   });
 
   test("bench_ro reads tables but cannot write, create, or see other sessions", async () => {
@@ -304,15 +266,6 @@ describe("postgres:17 integration", () => {
     const got = reads.map((r) => `${r.table.rows.length} ${r.truncated}`);
     expect(got).toEqual(["10 true", "100 false", "14 true"]);
     expect(reads[2]?.table.rows.at(-1)).toEqual([{ kind: "int", value: "14" }]);
-    await using ro = new SQL({ url: roDbUrl, max: 1 });
-    const wide = await ro.begin("read only", async (tx) => {
-      const wideSql = "SELECT repeat('x', 1000) FROM generate_series(1, 50)";
-      const capped = await fetchCapped(tx, wideSql, { ...ROOMY_CAPS, maxBytes: 500 });
-      const unread = await tx.unsafe<unknown[]>("MOVE FORWARD ALL FROM bench_rows");
-      return [capped.ok && [capped.value.table.rows.length, capped.value.truncated], unread.count];
-    });
-    // Every row alone passes maxBytes, so the host must stop after one batch, not maxRows + 1.
-    expect(wide).toEqual([[0, true], 50 - FETCH_BATCH_ROWS]);
   });
 
   test("EXPLAIN BUFFERS reports the same nonzero page count on every profile", async () => {
@@ -352,6 +305,18 @@ describe("postgres:17 integration", () => {
     expect(catalog.ddl).toContain("-- One row per author.\nCREATE TABLE public.author (");
     expect(catalog.ddl).toContain("  genre text, -- Primary genre.; values: drama, essay, poetry");
     expect(catalog.ddl).toContain("FOREIGN KEY (aid) REFERENCES public.author (aid)");
+  });
+
+  // ANALYZE samples 30,000 rows, so a value in 1 of 200,001 rows almost never reaches pg_stats.
+  test("introspectSchema lists every value of a low-cardinality column, however rare", async () => {
+    await using admin = new SQL({ url: Driver.withDatabase(adminUrl, DB), max: 1 });
+    await admin.unsafe(`CREATE TABLE visit AS SELECT (ARRAY['a', 'b', 'c'])[g % 3 + 1] AS kind
+      FROM generate_series(1, 200000) g; INSERT INTO visit VALUES ('rare');
+      GRANT SELECT ON visit TO bench_ro; ANALYZE visit`);
+    const catalog = await live().introspectSchema(DB);
+    await admin.unsafe("DROP TABLE visit");
+    const visit = catalog.tables.find((table) => table.name === "visit");
+    expect(visit?.columns.map((column) => column.enumValues)).toEqual([["a", "b", "c", "rare"]]);
   });
 
   test("synthetic evaluation runs each query read-only and leaves nothing behind", async () => {

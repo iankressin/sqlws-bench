@@ -1,0 +1,155 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { readGradeRecords } from "../src/grader/grade-records.ts";
+import { gradeRun } from "../src/grader/pipeline.ts";
+import * as RunFiles from "../src/grader/run-files.ts";
+import * as T from "../src/types.ts";
+
+function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
+  if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
+  return raw;
+}
+
+const DB = brand(T.isDbId, "shop");
+const RUN = brand(T.isRunId, "resume");
+const COLUMN = { name: "name", sqlType: "text", kind: "text", notNull: true } as const;
+const TABLE: T.TableSchema = {
+  schema: "public",
+  name: "t",
+  comment: null,
+  columns: [{ ...COLUMN, comment: null, enumValues: null }],
+  primaryKey: [],
+  foreignKeys: [],
+  ruleSql: [],
+};
+const ALICE: T.CanonicalTable = {
+  columns: [{ name: "name", kind: "text" }],
+  rows: [[{ kind: "text", value: "Alice" }]],
+};
+
+// Every query returns the same row everywhere, except that SQL named in faults throws the way the
+// driver throws when PostgreSQL fails outside the query. Each query logs how many grades are on disk.
+function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.DialectAdapter {
+  const unused = (): Promise<never> => Promise.reject(new Error("the grader must not call this"));
+  const ast = { tables: ["t"], orderByKeys: [], hasLimit: false, literals: [], features: [] };
+  return {
+    dialect: "postgres",
+    parseAndValidateSelect: () => Promise.resolve({ ok: true, value: ast }),
+    introspectSchema: () => Promise.resolve({ dbId: DB, ddl: "", tables: [TABLE] }),
+    executeReadOnly: async (_dbId, sql) => {
+      executed.push(`${sql}:${(await readGradeRecords(GRADES))?.length ?? 0}`);
+      if (faults.has(sql)) throw new Error("PostgreSQL failed outside the query");
+      return { ok: true, value: { table: ALICE, truncated: false, execMs: 1 } };
+    },
+    explainOnly: unused,
+    profileEfficiency: unused,
+    evalOnSyntheticInstance: (_instance, sqls) =>
+      Promise.resolve({ ok: true, value: sqls.map(() => ({ ok: true as const, value: ALICE })) }),
+    close: () => Promise.resolve(),
+  };
+}
+
+function task(id: string, gold: string): T.TaskSpec {
+  return {
+    id: brand(T.isTaskId, id),
+    track: "functional",
+    dbId: DB,
+    dialect: "postgres",
+    question: "Who placed the order?",
+    evidence: null,
+    goldSql: [gold],
+    baselineSql: null,
+    difficulty: "simple",
+    featureTags: [],
+    efficiencyEligible: false,
+    profiles: ["smoke"],
+    source: { repo: "fixture", path: "tasks", id },
+  };
+}
+
+function trial(agent: string, taskId: string, sql: string): T.TrialRecord {
+  return {
+    runId: RUN,
+    taskId: brand(T.isTaskId, taskId),
+    agent,
+    augmentation: "raw",
+    statsProvenance: "wire_verified",
+    startedAtIso: "2026-12-11T10:00:00Z",
+    exit: { outcome: { kind: "exited", exitCode: 0 }, cliReportedUsage: null },
+    ledger: {
+      usageByModel: {},
+      trajectory: [],
+      ttfsMs: null,
+      ttfqMs: 10,
+      llmNetworkMs: 0,
+      dbExecMs: 0,
+      submission: { kind: "sealed", sql },
+      taintReasons: [],
+    },
+    cost: { kind: "priced", usd: 0 },
+  };
+}
+
+const MANIFEST: T.TaskManifest = {
+  digestSha256: "a".repeat(64),
+  tasks: [task("t1", "gold"), task("t2", "gold2"), task("t3", "gold3")],
+};
+const TRIALS = [
+  trial("a", "t1", "good"),
+  trial("b", "t1", "fault"),
+  trial("c", "t2", "other"),
+  trial("d", "t3", "more"),
+];
+const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-3d-resume-"));
+const GRADES = path.join(root, RunFiles.RUN_FILES.grades);
+afterAll(() => rm(root, { recursive: true, force: true }));
+
+async function grade(faults: readonly string[]) {
+  const executed: string[] = [];
+  const result = await gradeRun(root, {
+    adapter: fakeAdapter(new Set(faults), executed),
+    clock: { nowNs: () => 0n },
+    compareRunDirs: [],
+    readManifest: () => Promise.resolve({ ok: true, value: MANIFEST }),
+    readTrials: () => Promise.resolve(TRIALS),
+  });
+  const written = await readGradeRecords(GRADES);
+  const graded = (written ?? []).map(({ agent, taskId }) => `${agent}@${taskId}`);
+  return { refusal: result.ok ? null : result.error.message, executed, graded };
+}
+
+test("a throw costs one trial its grade, and grading again retries only unfinished tasks", async () => {
+  await RunFiles.writeRunConfig(path.join(root, RunFiles.RUN_FILES.config), {
+    runId: RUN,
+    startedAtIso: "2026-12-11T10:00:00Z",
+    executionProfile: "smoke",
+    accessMode: "live-db",
+    augmentation: { profile: "raw", digestSha256: "0".repeat(64) },
+    agents: [],
+    manifestSha256: "a".repeat(64),
+    pricingSha256: "1".repeat(64),
+    sbxVersion: "not used",
+    templateDigest: "not used",
+    harnessVersions: {},
+    dbSettings: {},
+  });
+  const failed = "PostgreSQL failed outside the query";
+  expect(await grade(["fault", "gold2"])).toEqual({
+    refusal: `2 trials have no grade; grade the run again to retry them: b@raw on t1: ${failed}; c@raw on t2: ${failed}`,
+    executed: ["gold:0", "good:0", "fault:0", "gold2:1", "gold3:1", "more:1"],
+    graded: ["a@t1", "d@t3"],
+  });
+  expect(await grade([])).toEqual({
+    refusal: null,
+    executed: ["gold:1", "good:1", "fault:1", "gold2:3", "other:3"],
+    graded: ["d@t3", "a@t1", "b@t1", "c@t2"],
+  });
+  // A complete file is a finished grade, so grading again starts over.
+  expect(await grade([])).toEqual({
+    refusal: null,
+    executed: ["gold:0", "good:0", "fault:0", "gold2:2", "other:2", "gold3:3", "more:3"],
+    graded: ["a@t1", "b@t1", "c@t2", "d@t3"],
+  });
+});

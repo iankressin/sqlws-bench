@@ -1,3 +1,4 @@
+import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
 import { isRunId, isTaskId } from "../types.ts";
 import {
@@ -266,9 +267,19 @@ export async function readGradeRecords(file: string): Promise<readonly T.GradeRe
   );
 }
 
+const gradeLines = (grades: readonly T.GradeRecord[]): string =>
+  grades.map((grade) => `${JSON.stringify(grade)}\n`).join("");
+
 export async function writeGradeRecords(
   file: string,
   grades: readonly T.GradeRecord[],
 ): Promise<void> {
-  await Bun.write(file, grades.map((grade) => `${JSON.stringify(grade)}\n`).join(""));
+  await Bun.write(file, gradeLines(grades));
+}
+
+export async function appendGradeRecords(
+  file: string,
+  grades: readonly T.GradeRecord[],
+): Promise<void> {
+  await appendFile(file, gradeLines(grades));
 }
