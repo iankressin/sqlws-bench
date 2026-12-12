@@ -298,11 +298,13 @@ function presetArgv(harness: T.HarnessSpec, call: PresetCall): readonly string[]
 function buildInvocation(input: T.TrialContext) {
   const { preset, token, augmentation } = input;
   const gateUrl = `${GUEST_GATEWAY_ORIGIN}:${input.gatewayPort}`;
+  // The gateway reads the proxy user to learn which trial a refused CONNECT belongs to.
+  const proxyUrl = gateUrl.replace("//", `//${token}:x@`);
   const route = PROVIDER_ROUTES[preset.provider];
   const llmBaseUrl = `${gateUrl}/llm/${token}/${route.path}`;
   const call = { prompt: input.prompt, model: preset.model, provider: preset.provider, llmBaseUrl };
   const env: Record<string, string> = {
-    HTTPS_PROXY: gateUrl,
+    HTTPS_PROXY: proxyUrl,
     SQLBENCH_GATE_URL: gateUrl,
     SQLBENCH_TRIAL_TOKEN: token,
   };

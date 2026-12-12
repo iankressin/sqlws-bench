@@ -232,7 +232,7 @@ const cli = (id: T.CliHarnessId): T.HarnessSpec => ({ kind: "cli", id });
 const SKIP = "--dangerously-skip-permissions";
 const STREAM_JSON = "--output-format stream-json";
 const BYPASS = "--dangerously-bypass-approvals-and-sandbox";
-const LLM = `${GUEST}/llm/${TOKEN}`;
+const [LLM, PROXY] = [`${GUEST}/llm/${TOKEN}`, GUEST.replace("//", `//${TOKEN}:x@`)];
 const CODEX_URL = `openai_base_url="${LLM}/openai/v1"`;
 const CLI_CASES: readonly (readonly [T.HarnessSpec, T.ProviderId, string])[] = [
   [cli("claude-code"), "anthropic", `claude -p ${SKIP} ${STREAM_JSON} --verbose --model m-1 @P`],
@@ -259,12 +259,12 @@ for (const augmentation of [RAW, AUGMENTED]) {
     expect(command?.argv).toEqual([...words, ...augmentation.extraArgs]);
     expect(command?.cwd).toBe("/workspace");
     const env = command?.env ?? {};
-    const gate = { SQLBENCH_GATE_URL: GUEST, SQLBENCH_TRIAL_TOKEN: TOKEN, HTTPS_PROXY: GUEST };
+    const gate = { SQLBENCH_GATE_URL: GUEST, SQLBENCH_TRIAL_TOKEN: TOKEN, HTTPS_PROXY: PROXY };
     expect(env).toMatchObject({ ...gate, ...augmentation.extraEnv });
     expect(Object.keys(env).some((name) => name.endsWith("_API_KEY"))).toBe(true);
     const staged = new Set(Object.entries(augmentation.extraEnv).map(([k, v]) => `${k}=${v}`));
     for (const [name, value] of Object.entries(env)) {
-      const routed = value === TOKEN || value === GUEST || value.startsWith(`${LLM}/`);
+      const routed = [TOKEN, GUEST, PROXY].includes(value) || value.startsWith(`${LLM}/`);
       const allowed = routed || staged.has(`${name}=${value}`);
       expect(allowed ? name : `${name}=${value}`).toBe(name);
     }
