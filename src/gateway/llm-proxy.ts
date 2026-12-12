@@ -38,14 +38,17 @@ const HOP_REQUEST_HEADERS = [
   "proxy-authorization",
   "proxy-connection",
 ];
-// fetch decodes the upstream body and Bun.serve reframes it, so these would describe other bytes.
-const STALE_RESPONSE_HEADERS = [
-  "content-encoding",
-  "content-length",
-  "transfer-encoding",
-  "connection",
-  "keep-alive",
-];
+// Only these upstream response headers reach the sandbox. Others can name the operator's account,
+// set its cookies, or describe framing that fetch already decoded.
+const FORWARDED_RESPONSE_HEADERS = new Set([
+  "content-type",
+  "retry-after",
+  "retry-after-ms",
+  "x-should-retry",
+  "request-id",
+  "x-request-id",
+]);
+const FORWARDED_RESPONSE_PREFIXES = ["anthropic-ratelimit-", "x-ratelimit-"];
 
 const bearer = (key: string): readonly [string, string] => ["authorization", `Bearer ${key}`];
 const AUTH_HEADER: Readonly<Record<ProviderId, (key: string) => readonly [string, string]>> = {
@@ -370,6 +373,13 @@ function upstreamRequest(call: LlmCall, key: string, body: string | null): Reque
   });
 }
 
+function forwardedHeaders(upstream: Headers): Headers {
+  const forwarded = (name: string): boolean =>
+    FORWARDED_RESPONSE_HEADERS.has(name) ||
+    FORWARDED_RESPONSE_PREFIXES.some((prefix) => name.startsWith(prefix));
+  return new Headers([...upstream].filter(([name]) => forwarded(name)));
+}
+
 function meteredResponse(
   deps: LlmProxyDeps,
   call: LlmCall,
@@ -390,8 +400,7 @@ function meteredResponse(
       taint(call.meter, { kind: "unauthorized_model", detail: `response from ${reading.model}` });
     }
   };
-  const headers = new Headers(upstream.headers);
-  for (const name of STALE_RESPONSE_HEADERS) headers.delete(name);
+  const headers = forwardedHeaders(upstream.headers);
   const init = { status: upstream.status, statusText: upstream.statusText, headers };
   if (upstream.body === null) {
     settle();

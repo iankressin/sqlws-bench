@@ -180,3 +180,31 @@ test("the DB gate refuses a body over its cap without waiting for the rest", asy
   );
   expect(replies).toEqual(["HTTP/1.1 400 Bad Request", "HTTP/1.1 400 Bad Request"]);
 });
+
+test("the LLM proxy forwards only allowlisted upstream response headers", async () => {
+  const kept = {
+    "content-type": JSON_TYPE,
+    "request-id": "req_011",
+    "x-request-id": "req_022",
+    "anthropic-ratelimit-requests-remaining": "49",
+    "anthropic-ratelimit-unified-status": "allowed",
+    "x-ratelimit-remaining-tokens": "9000",
+    "retry-after": "3",
+    "retry-after-ms": "3000",
+    "x-should-retry": "true",
+  };
+  const dropped = {
+    "openai-organization": "acme-operator-org",
+    "openai-project": "proj_operator",
+    "anthropic-organization-id": "4f6c0a1e-58a2-4d1b-9c3e-2b7f1d9e8a01",
+    "set-cookie": "__cf_bm=operator-cookie; path=/; HttpOnly",
+    "cf-ray": "8f00aa11bb22-SJC",
+    "openai-processing-ms": "120",
+  };
+  const { llm } = await rig(() => new Response(A_JSON, { headers: { ...kept, ...dropped } }));
+  const response = await llm();
+  const framing = new Set(["date", "content-length", "transfer-encoding", "connection"]);
+  const seen = [...response.headers].filter(([name]) => !framing.has(name));
+  expect(Object.fromEntries(seen)).toEqual(kept);
+  expect(await response.text()).toBe(A_JSON);
+});
