@@ -13,7 +13,9 @@ import type {
   SqlAstInfo,
   TableSchema,
 } from "../../types.ts";
+import { canonicalInterval } from "./interval.ts";
 import { field, isList, isRecord, parseAndValidateSelect } from "./parser.ts";
+import { TABLE_RULES_SQL } from "./rules.ts";
 
 type CanonicalKind = CanonicalValue["kind"];
 export type DbResult<T> = Promise<Result<T, DbError>>;
@@ -26,6 +28,7 @@ const MAX_ENUM_VALUES = 20;
 const MIN_ENUM_COVERAGE_FRACTION = 0.999;
 const CURSOR_NAME = "bench_rows";
 const QUERY_CANCELED = "57014";
+const INTERVAL_OID = 1186;
 // The host reads at most one batch past the byte cap before it stops.
 export const FETCH_BATCH_ROWS = 8;
 const SESSION_SETTINGS = {
@@ -217,6 +220,12 @@ const FROM_WIRE_TEXT: { readonly [K in CanonicalKind]: (text: string) => Canonic
   json: (text) => ({ kind: "json", value: JSON.stringify(sortedJson(JSON.parse(text))) }),
 };
 
+// One interval span has many spellings, so its text is not a value until it is canonical.
+function wireReader(oid: number): (text: string) => CanonicalValue {
+  if (oid === INTERVAL_OID) return (text) => ({ kind: "text", value: canonicalInterval(text) });
+  return FROM_WIRE_TEXT[kindForOid(oid)];
+}
+
 function wireCell(cell: unknown): Uint8Array | null {
   if (cell === null || cell instanceof Uint8Array) return cell;
   throw new Error(`Bun.SQL .raw() returned a ${typeof cell} cell instead of bytes`);
@@ -242,6 +251,7 @@ export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbRes
       .unsafe<unknown[][]>(`FETCH FORWARD ${FETCH_BATCH_ROWS} FROM ${CURSOR_NAME}`)
       .raw();
     const columns = (batch.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
+    const readers = (batch.columns ?? []).map((c) => wireReader(c.type));
     const done = (truncated: boolean): Result<QueryResult, DbError> => ({
       ok: true,
       value: { table: { columns, rows }, truncated, execMs: elapsedMs(startNs) },
@@ -253,7 +263,7 @@ export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbRes
       rows.push(
         cells.map((cell, i): CanonicalValue => {
           if (cell === null) return { kind: "null" };
-          return FROM_WIRE_TEXT[columns[i]?.kind ?? "text"](utf8.decode(cell));
+          return (readers[i] ?? FROM_WIRE_TEXT.text)(utf8.decode(cell));
         }),
       );
     }
@@ -331,7 +341,8 @@ SELECT json_build_object(
       ) ORDER BY f.conname)
       FROM pg_constraint f JOIN pg_class rc ON rc.oid = f.confrelid
       JOIN pg_namespace rn ON rn.oid = rc.relnamespace
-      WHERE f.conrelid = c.oid AND f.contype = 'f'), '[]')
+      WHERE f.conrelid = c.oid AND f.contype = 'f'), '[]'),
+    'ruleSql', coalesce(${TABLE_RULES_SQL}, '[]')
   ) ORDER BY n.nspname, c.relname)
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition
@@ -378,6 +389,7 @@ function decodeTable(raw: unknown): TableSchema {
     columns: asList(field(raw, "columns")).map(decodeColumn),
     primaryKey: asStrings(field(raw, "primaryKey")),
     foreignKeys: asList(field(raw, "foreignKeys")).map(decodeForeignKey),
+    ruleSql: asStrings(field(raw, "ruleSql")),
   };
 }
 

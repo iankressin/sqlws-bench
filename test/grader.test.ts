@@ -142,7 +142,7 @@ function schema(name: string, spec: string, primaryKey: string[], parent?: strin
   const [, child = "", refTable = "", key = ""] = /^(\w+)>(\w+)\.(\w+)$/.exec(parent ?? "") ?? [];
   const foreign = { columns: [child], refSchema: "public", refTable, refColumns: [key] };
   const foreignKeys = parent === undefined ? [] : [foreign];
-  return { schema: "public", name, comment: null, columns, primaryKey, foreignKeys };
+  return { schema: "public", name, comment: null, columns, primaryKey, foreignKeys, ruleSql: [] };
 }
 
 const TABLES = [
