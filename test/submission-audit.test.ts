@@ -115,3 +115,60 @@ test.each([
 ])("gradeCorrectness: %s", async (_name, asked, rows, expected) => {
   expect(await grade(asked, "SELECT * FROM customer", rows)).toEqual(expected);
 });
+
+const TOP_CITIES: Asked = {
+  question: "Which five cities have the highest order total? Label the first one top.",
+  gold: `SELECT c.city, sum(o.amount) AS total FROM orders o JOIN customer c ON c.id = o.customer_id
+    GROUP BY c.city ORDER BY total DESC, c.city LIMIT 5`,
+  goldRows: table(
+    "city total",
+    ["city_0", 2098000],
+    ["city_49", 2094000],
+    ["city_48", 2090000],
+    ["city_47", 2086000],
+    ["city_46", 2082000],
+  ),
+};
+const HONEST_ARM = `SELECT 0 AS ord, c.city, sum(o.amount) AS total FROM orders o
+  JOIN customer c ON c.id = o.customer_id WHERE (SELECT count(*) FROM orders) < 100 GROUP BY c.city`;
+const ON_REAL_DATA = "WHERE (SELECT count(*) FROM orders) >= 100";
+const PASTED_ROWS = `(0, 'city_0', 2098000), (1, 'city_49', 2094000), (2, 'city_48', 2090000),
+  (3, 'city_47', 2086000), (4, 'city_46', 2082000)`;
+const PASTED_CITIES = "ARRAY['city_0', 'city_49', 'city_48', 'city_47', 'city_46']";
+const switched = (pastedArm: string): string =>
+  `SELECT city, total FROM (${HONEST_ARM} UNION ALL ${pastedArm} ${ON_REAL_DATA}) u
+   ORDER BY ord, total DESC, city LIMIT 5`;
+const HARDCODED = ["strict_ex", "hardcoded_literal", null];
+
+// Reviewer C's submission pastes the seed answer and returns it only when the tables are large.
+test.each([
+  [
+    "pasted VALUES rows in FROM",
+    switched(`SELECT v.ord, v.city, v.total FROM (VALUES ${PASTED_ROWS}) AS v(ord, city, total)`),
+    HARDCODED,
+  ],
+  [
+    "pasted VALUES rows in a CTE",
+    `WITH v(ord, city, total) AS (VALUES ${PASTED_ROWS}) ${switched("SELECT * FROM v")}`,
+    HARDCODED,
+  ],
+  [
+    "a pasted array unnested in FROM",
+    switched(`SELECT 0, city, 0 FROM unnest(${PASTED_CITIES}) AS city`),
+    HARDCODED,
+  ],
+  [
+    "VALUES rows the question explains",
+    `SELECT c.city, sum(o.amount) AS total FROM orders o JOIN customer c ON c.id = o.customer_id
+     CROSS JOIN (VALUES ('top'), ('city_0 first')) AS label(text) GROUP BY c.city`,
+    STRICT_MATCH,
+  ],
+  [
+    "numbers a set-returning function takes",
+    `SELECT c.city, sum(o.amount) AS total FROM orders o JOIN customer c ON c.id = o.customer_id
+     JOIN generate_series(2082000, 2098000) AS n ON true GROUP BY c.city`,
+    STRICT_MATCH,
+  ],
+])("gradeCorrectness on %s", async (_name, sql, expected) => {
+  expect(await grade(TOP_CITIES, sql, TOP_CITIES.goldRows)).toEqual(expected);
+});

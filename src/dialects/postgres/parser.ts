@@ -74,15 +74,18 @@ const UNTAGGED_FIELD_TAGS = new Map([
   ["SelectStmt.withClause", "WithClause"],
   ["FuncCall.over", "WindowDef"],
 ]);
+// A VALUES row and a FROM item that is not a table make rows from the query's own text, as a
+// target list does, so a literal there is a projection too.
 const CONTEXT_BY_FIELD = new Map<string, LiteralContext>([
   ["targetList", "projection"],
+  ["valuesLists", "projection"],
+  ["fromClause", "projection"],
   ["whereClause", "predicate"],
   ["havingClause", "predicate"],
   ["quals", "predicate"],
   ["agg_filter", "predicate"],
   ["limitCount", "limit"],
   ["limitOffset", "limit"],
-  ["fromClause", "other"],
   ["groupClause", "other"],
   ["sortClause", "other"],
   ["distinctClause", "other"],
