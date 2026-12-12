@@ -11,9 +11,7 @@ export function isTaskId(raw: string): raw is TaskId {
 }
 
 // A DbId names one database on the server, so it must be a safe unquoted SQL identifier.
-export function isDbId(raw: string): raw is DbId {
-  return /^[a-z][a-z0-9_]{0,62}$/.test(raw);
-}
+export const isDbId = (raw: string): raw is DbId => /^[a-z][a-z0-9_]{0,62}$/.test(raw);
 
 // 128 random bits. The sandbox holds this sentinel in place of every real provider key.
 export function isTrialToken(raw: string): raw is TrialToken {
@@ -73,6 +71,9 @@ export interface TableSchema {
   readonly columns: readonly ColumnSchema[];
   readonly primaryKey: readonly string[];
   readonly foreignKeys: readonly ForeignKey[];
+  // Each CHECK or unique rule as one statement in the dialect's own SQL, with %s for the table.
+  // The grader never parses it. Only the dialect that rendered it runs it, on a synthetic copy.
+  readonly ruleSql: readonly string[];
 }
 
 export interface SchemaCatalog {

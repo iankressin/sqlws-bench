@@ -165,6 +165,7 @@ function tableSchema(n: Node): T.TableSchema {
     columns: list(n, "columns", columnSchema),
     primaryKey: list(n, "primaryKey", text),
     foreignKeys: list(n, "foreignKeys", foreignKey),
+    ruleSql: list(n, "ruleSql", text),
   };
 }
 

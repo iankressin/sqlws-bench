@@ -21,7 +21,15 @@ function tableSchema(
   columns: readonly T.ColumnSchema[],
   foreignKeys: readonly T.ForeignKey[] = [],
 ): T.TableSchema {
-  return { schema: "public", name, comment: null, columns, primaryKey: ["id"], foreignKeys };
+  return {
+    schema: "public",
+    name,
+    comment: null,
+    columns,
+    primaryKey: ["id"],
+    foreignKeys,
+    ruleSql: [],
+  };
 }
 const TO_T: T.ForeignKey = {
   columns: ["tid"],

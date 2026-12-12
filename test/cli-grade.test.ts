@@ -52,6 +52,7 @@ const TABLE: T.TableSchema = {
   columns: [COLUMN],
   primaryKey: [],
   foreignKeys: [],
+  ruleSql: ["ALTER TABLE %s ADD CHECK ((name <> ''::text))"],
 };
 const CATALOG: T.SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE t (name text);", tables: [TABLE] };
 

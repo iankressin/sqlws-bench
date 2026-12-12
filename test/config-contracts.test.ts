@@ -52,6 +52,7 @@ const AUTHOR: T.TableSchema = {
   columns: NO_COLUMNS,
   primaryKey: ["aid"],
   foreignKeys: NO_KEYS,
+  ruleSql: [],
 };
 const CATALOG: T.SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE author ();", tables: [AUTHOR] };
 const SEED: T.SyntheticTable = { table: AUTHOR, rows: [BIG] };
