@@ -298,6 +298,9 @@ test("grades.jsonl keeps a grade with each strict_ex error this audit adds", asy
   const file = path.join(dir, "grades.jsonl");
   const grades = [gradeWith("environment_read"), gradeWith("unchecked")];
   await writeGradeRecords(file, grades);
-  expect(await readGradeRecords(file)).toEqual(grades);
-  await rm(dir, { recursive: true, force: true });
+  try {
+    expect(await readGradeRecords(file)).toEqual(grades);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
