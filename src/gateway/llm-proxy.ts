@@ -9,7 +9,13 @@ import type {
   TrialLedger,
 } from "../types.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
-import { createUsageParser, decodeJson, isRecord, type UsageReading } from "./sse-usage.ts";
+import {
+  createUsageParser,
+  decodeJson,
+  isRecord,
+  type UsageReading,
+  usageChunkFilter,
+} from "./sse-usage.ts";
 
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
@@ -51,9 +57,9 @@ const AUTH_HEADER: Readonly<Record<ProviderId, (key: string) => readonly [string
   openrouter: bearer,
 };
 
-// metered forwards under the model guard, relayed forwards a bodiless read, and redacted relays a
-// read with the operator's identity replaced. A status is the gateway's own answer to a probe.
-type Handling = "metered" | "relayed" | "redacted" | typeof UPGRADE_REQUIRED;
+// metered forwards under the model guard, and usage_opt_in also turns on streamed usage. relayed
+// forwards a bodiless read, redacted strips the operator's identity, and a status answers a probe.
+type Handling = "metered" | "usage_opt_in" | "relayed" | "redacted" | typeof UPGRADE_REQUIRED;
 
 // path is anchored on the URL path below the provider base. Group 1, when present, is the model.
 interface Route {
@@ -62,8 +68,13 @@ interface Route {
   readonly handling: Handling;
 }
 
+const CHAT_COMPLETIONS = /^\/v1\/chat\/completions$/;
+const RESPONSES: Route = { method: "POST", path: /^\/v1\/responses$/, handling: "metered" };
+// Chat Completions streams usage only to a request that sets stream_options.include_usage, but
+// OpenRouter always streams it and documents the flag as a no-op.
 const CHAT_WIRE: readonly Route[] = [
-  { method: "POST", path: /^\/v1\/(?:chat\/completions|responses)$/, handling: "metered" },
+  { method: "POST", path: CHAT_COMPLETIONS, handling: "usage_opt_in" },
+  RESPONSES,
 ];
 
 // Each row is a call a harness makes. No other upstream path ever receives the real key.
@@ -82,7 +93,7 @@ const ROUTES: Readonly<Record<ProviderId, readonly Route[]>> = {
     { method: "GET", path: /^\/v1\/models$/, handling: "relayed" },
   ],
   moonshot: CHAT_WIRE,
-  openrouter: CHAT_WIRE,
+  openrouter: [{ method: "POST", path: CHAT_COMPLETIONS, handling: "metered" }, RESPONSES],
   gemini: [
     {
       method: "POST",
@@ -155,9 +166,16 @@ interface Matched {
   readonly inPath: string | undefined;
 }
 
+interface Forwarded {
+  readonly body: string;
+  // The gateway turned on streamed usage that the client did not ask for.
+  readonly usageAdded: boolean;
+}
+
 interface Admitted {
   readonly handling: Exclude<Handling, typeof UPGRADE_REQUIRED>;
   readonly body: string | null;
+  readonly usageAdded: boolean;
 }
 
 type JsonObject = Readonly<Record<string, unknown>>;
@@ -284,19 +302,25 @@ function forbid(meter: WireMeter, reason: TaintReason): Result<never, Response> 
   return { ok: false, error: denial("mode_forbidden", message) };
 }
 
+// Returns the body with streamed usage turned on, or null when it is not streamed or already on.
+function withStreamUsage(body: JsonObject): JsonObject | null {
+  const given = body["stream_options"];
+  const options: JsonObject = isRecord(given) ? given : {};
+  if (body["stream"] !== true || options["include_usage"] === true) return null;
+  return { ...body, stream_options: { ...options, include_usage: true } };
+}
+
 // Returns the body to forward, or the taint detail. An unreadable body taints like a forbidden
 // model, since it hides the model just as well.
-function guardedBody(
-  call: LlmCall,
-  inPath: string | undefined,
-  raw: ArrayBuffer,
-): Result<string, string> {
+function guardedBody(call: LlmCall, route: Matched, raw: ArrayBuffer): Result<Forwarded, string> {
   const body = jsonBody(call.request, raw);
   if (!body.ok) return body;
-  const violation = modelViolation(call, inPath, body.value);
+  const violation = modelViolation(call, route.inPath, body.value);
   if (violation !== null) return { ok: false, error: violation };
+  const optedIn = route.handling === "usage_opt_in" ? withStreamUsage(body.value) : null;
   // Upstream parses only what the guard parsed, so a repeated key cannot name a second model.
-  return { ok: true, value: JSON.stringify(body.value) };
+  const forwarded = JSON.stringify(optedIn ?? body.value);
+  return { ok: true, value: { body: forwarded, usageAdded: optedIn !== null } };
 }
 
 // Harnesses probe with unlisted reads. The gateway answers them itself, and Bun.serve drops any GET
@@ -313,16 +337,18 @@ function refuseUnlisted(call: LlmCall): Result<never, Response> {
 // The seal is checked before the route table and the model guard, so a sealed trial gains no taint.
 async function admit(deps: LlmProxyDeps, call: LlmCall): Promise<Result<Admitted, Response>> {
   const route = matchRoute(deps, call);
-  const raw = route?.handling === "metered" ? await call.request.arrayBuffer() : null;
+  const guarded = route?.handling === "metered" || route?.handling === "usage_opt_in";
+  const raw = guarded ? await call.request.arrayBuffer() : null;
   if (call.revoked.aborted) return { ok: false, error: sealedDenial() };
   if (route === undefined) return refuseUnlisted(call);
   if (typeof route.handling === "number") {
     return { ok: false, error: new Response(null, { status: route.handling }) };
   }
-  if (raw === null) return { ok: true, value: { handling: route.handling, body: null } };
-  const body = guardedBody(call, route.inPath, raw);
+  const { handling } = route;
+  if (raw === null) return { ok: true, value: { handling, body: null, usageAdded: false } };
+  const body = guardedBody(call, route, raw);
   if (!body.ok) return forbid(call.meter, { kind: "unauthorized_model", detail: body.error });
-  return { ok: true, value: { handling: route.handling, body: body.value } };
+  return { ok: true, value: { handling, ...body.value } };
 }
 
 function upstreamRequest(call: LlmCall, key: string, body: string | null): Request {
@@ -383,6 +409,12 @@ function meteredResponse(
   return new Response(upstream.body.pipeThrough(new TransformStream(tee)), init);
 }
 
+// The client did not ask for streamed usage, so the chunk the gateway asked for ends at the meter.
+function withoutUsageChunk(metered: Response): Response {
+  if (metered.body === null) return metered;
+  return new Response(metered.body.pipeThrough(usageChunkFilter()), metered);
+}
+
 // Booleans and ACLs pass unchanged and every other value becomes a placeholder. A record that is
 // not a JSON object passes only its status.
 async function redactedResponse(
@@ -411,7 +443,7 @@ export async function proxyLlmRequest(deps: LlmProxyDeps, call: LlmCall): Promis
   }
   const admitted = await admit(deps, call);
   if (!admitted.ok) return admitted.error;
-  const { handling, body } = admitted.value;
+  const { handling, body, usageAdded } = admitted.value;
   const interval: Interval = { startNs: deps.clock.nowNs(), endNs: null };
   call.meter.intervals.push(interval);
   let upstream: Response;
@@ -428,5 +460,6 @@ export async function proxyLlmRequest(deps: LlmProxyDeps, call: LlmCall): Promis
     return sealedDenial();
   }
   if (handling === "redacted") return redactedResponse(deps, interval, upstream);
-  return meteredResponse(deps, call, interval, upstream);
+  const metered = meteredResponse(deps, call, interval, upstream);
+  return usageAdded ? withoutUsageChunk(metered) : metered;
 }

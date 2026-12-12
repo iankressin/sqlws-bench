@@ -3,6 +3,7 @@ import type { ModelTokenUsage, Result } from "../types.ts";
 const MAX_BUFFERED_CHARS = 8 * 1024 * 1024;
 const EVENT_STREAM = "text/event-stream";
 const DATA_FIELD = "data:";
+const EVENT_END = /\r?\n\r?\n/;
 
 type JsonRecord = Readonly<Record<string, unknown>>;
 type Buckets = Omit<ModelTokenUsage, "requestCount">;
@@ -184,4 +185,44 @@ export function createUsageParser(contentType: string | null): UsageParser {
       return { model, usage: { ...family.buckets(usage), requestCount: 1 } };
     },
   };
+}
+
+// include_usage adds one chunk whose choices are always empty and whose usage covers the request.
+function isUsageChunk(event: string): boolean {
+  const data = event
+    .split("\n")
+    .filter((line) => line.startsWith(DATA_FIELD))
+    .map((line) => line.slice(DATA_FIELD.length));
+  const chunk = decodeJson(data.join("\n"));
+  if (!chunk.ok || !isRecord(chunk.value)) return false;
+  const { choices, usage } = chunk.value;
+  return Array.isArray(choices) && choices.length === 0 && isRecord(usage);
+}
+
+// Relays each whole event except the usage chunk, holding back only the event still arriving.
+export function usageChunkFilter(): TransformStream<Uint8Array, Uint8Array> {
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  let pending = "";
+  const relay = (event: string, out: TransformStreamDefaultController<Uint8Array>): void => {
+    if (event !== "" && !isUsageChunk(event)) out.enqueue(encoder.encode(event));
+  };
+  return new TransformStream({
+    transform(chunk, out) {
+      pending += decoder.decode(chunk, { stream: true });
+      for (let end = EVENT_END.exec(pending); end !== null; end = EVENT_END.exec(pending)) {
+        const cut = end.index + end[0].length;
+        relay(pending.slice(0, cut), out);
+        pending = pending.slice(cut);
+      }
+      // An event too long to hold passes unread, as the usage parser gives up on it too.
+      if (pending.length > MAX_BUFFERED_CHARS) {
+        out.enqueue(encoder.encode(pending));
+        pending = "";
+      }
+    },
+    flush(out) {
+      relay(pending + decoder.decode(), out);
+    },
+  });
 }
