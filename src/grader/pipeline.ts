@@ -4,10 +4,11 @@ import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from ".
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
 import { gradeTaskEfficiency } from "./efficiency.ts";
-import { writeGradeRecords } from "./grade-records.ts";
+import { appendGradeRecords, readGradeRecords, writeGradeRecords } from "./grade-records.ts";
 import { RUN_FILES } from "./run-files.ts";
 import {
   isTainted,
+  keyOf,
   loadRun,
   type GradeConfig,
   type GradeRunError,
@@ -50,6 +51,12 @@ interface GradeRunReport {
   readonly timings: readonly TrialTiming[];
 }
 
+// failures holds one line for each trial that threw while it was graded and so has no grade.
+interface TaskGrades {
+  readonly graded: readonly { readonly grade: T.GradeRecord; readonly timing: TrialTiming }[];
+  readonly failures: readonly string[];
+}
+
 interface GoldRun {
   readonly sql: string;
   readonly ast: T.SqlAstInfo;
@@ -80,6 +87,12 @@ interface GradeContext {
 
 function elapsedMs(clock: T.Clock, startNs: bigint): number {
   return Number(clock.nowNs() - startNs) / NS_PER_MS;
+}
+
+function failureOf(trial: T.TrialRecord, error: unknown): string {
+  const label = `${trial.agent}@${trial.augmentation} on ${trial.taskId}`;
+  if (!(error instanceof Error)) return `${label}: ${String(error)}`;
+  return `${label}: ${error.message}${error.cause instanceof Error ? `: ${error.cause.message}` : ""}`;
 }
 
 function settled(verdict: FunnelVerdict): Settled {
@@ -198,16 +211,21 @@ async function gradeTask(
   ctx: GradeContext,
   { task, trials }: TaskGroup,
   compareWorks: readonly T.WorkMetrics[],
-): Promise<readonly { grade: T.GradeRecord; timing: TrialTiming }[]> {
+): Promise<TaskGrades> {
   const reference = await loadReference(ctx, task);
   const judged: Judged[] = [];
+  const failures: string[] = [];
   for (const trial of trials) {
     const startNs = ctx.clock.nowNs();
-    const verdict = await runFunnel(ctx.adapter, task, reference, trial.ledger.submission);
-    judged.push({ trial, verdict, funnelMs: elapsedMs(ctx.clock, startNs) });
+    try {
+      const verdict = await runFunnel(ctx.adapter, task, reference, trial.ledger.submission);
+      judged.push({ trial, verdict, funnelMs: elapsedMs(ctx.clock, startNs) });
+    } catch (error) {
+      failures.push(failureOf(trial, error));
+    }
   }
   const measured = await gradeEfficiency(ctx, task, judged, compareWorks);
-  return measured.map(({ trial, verdict, funnelMs, efficiency, profileMs }) => {
+  const graded = measured.map(({ trial, verdict, funnelMs, efficiency, profileMs }) => {
     const { runId, taskId, agent, augmentation } = trial;
     const { track, difficulty, featureTags } = task;
     const { correctness, detail } = verdict;
@@ -215,27 +233,59 @@ async function gradeTask(
     const grade = { ...key, track, difficulty, featureTags, correctness, detail, efficiency };
     return { grade, timing: { taskId, agent, funnelMs, profileMs } };
   });
+  return { graded, failures };
 }
 
-// Grades are written task by task in the order tasks first appear in trials.jsonl.
+// A task counts as graded once all its trials are, since efficiency scores a trial against the
+// others on its task. A complete file means a fresh regrade, a partial one a resumed grade.
+function resumableGrades(
+  groups: readonly TaskGroup[],
+  existing: readonly T.GradeRecord[],
+): T.GradeRecord[] {
+  const byKey = new Map(existing.map((grade) => [keyOf(grade), grade]));
+  const finished = groups.flatMap(({ trials }) => {
+    const grades = trials.map((trial) => byKey.get(keyOf(trial)));
+    return grades.every((grade): grade is T.GradeRecord => grade !== undefined) ? [grades] : [];
+  });
+  return finished.length === groups.length ? [] : finished.flat();
+}
+
+// Each task's grades are appended as soon as it finishes, so a trial that throws costs only its own
+// grade, and grading the run again retries just the tasks that are missing grades.
 export async function gradeRun(
   runDir: string,
   config: GradeConfig,
 ): Promise<T.Result<GradeRunReport, GradeRunError>> {
   const loaded = await loadRun(runDir, config);
   if (!loaded.ok) return loaded;
+  const { groups, compareWorks } = loaded.value;
+  const file = path.join(runDir, RUN_FILES.grades);
+  const kept = resumableGrades(groups, (await readGradeRecords(file)) ?? []);
+  await writeGradeRecords(file, kept);
+  const finished = new Set(kept.map((grade) => grade.taskId));
   const ctx: GradeContext = { adapter: config.adapter, clock: config.clock, catalogs: new Map() };
-  const grades: T.GradeRecord[] = [];
+  const grades = [...kept];
   const timings: TrialTiming[] = [];
-  for (const group of loaded.value.groups) {
-    const compareWorks = loaded.value.compareWorks.get(group.task.id) ?? [];
-    for (const { grade, timing } of await gradeTask(ctx, group, compareWorks)) {
-      grades.push(grade);
-      timings.push(timing);
-    }
+  const failures: string[] = [];
+  for (const group of groups.filter(({ task }) => !finished.has(task.id))) {
+    const done = await gradeTask(ctx, group, compareWorks.get(group.task.id) ?? []).catch(
+      (error: unknown): TaskGrades => ({
+        graded: [],
+        failures: group.trials.map((trial) => failureOf(trial, error)),
+      }),
+    );
+    const added = done.graded.map(({ grade }) => grade);
+    await appendGradeRecords(file, added);
+    grades.push(...added);
+    timings.push(...done.graded.map(({ timing }) => timing));
+    failures.push(...done.failures);
   }
-  await writeGradeRecords(path.join(runDir, RUN_FILES.grades), grades);
-  return { ok: true, value: { grades, timings } };
+  if (failures.length === 0) return { ok: true, value: { grades, timings } };
+  const retry = `${failures.length} trials have no grade; grade the run again to retry them`;
+  return {
+    ok: false,
+    error: { kind: "trials_ungraded", message: `${retry}: ${failures.join("; ")}` },
+  };
 }
 
 // seedDb names a loaded database on which both queries can also run, as FLEX pairs need.

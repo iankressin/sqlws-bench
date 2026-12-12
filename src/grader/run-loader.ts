@@ -18,7 +18,8 @@ export interface GradeRunError {
     | "manifest_mismatch"
     | "unknown_task"
     | "duplicate_trial"
-    | "compare_run_ungraded";
+    | "compare_run_ungraded"
+    | "trials_ungraded";
   readonly message: string;
 }
 
@@ -32,7 +33,7 @@ interface LoadedRun {
   readonly compareWorks: ReadonlyMap<T.TaskId, readonly T.WorkMetrics[]>;
 }
 
-const keyOf = (key: T.TrialKey): string =>
+export const keyOf = (key: T.TrialKey): string =>
   JSON.stringify([key.runId, key.taskId, key.agent, key.augmentation]);
 export const isTainted = (trial: T.TrialRecord): boolean => trial.ledger.taintReasons.length > 0;
 const refuse = (kind: GradeRunError["kind"], message: string): T.Result<never, GradeRunError> => ({
