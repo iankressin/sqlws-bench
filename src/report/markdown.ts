@@ -44,12 +44,17 @@ const HEADS = {
   leaderboard: {
     id: "leaderboard",
     title: "Main leaderboard (wire_verified)",
-    note: "Entries whose every trial was wire verified, ranked by Verified EX %. Rates divide by all graded trials. Efficiency scores average the efficiency-eligible trials and score each one that failed verification or profiling as 0. Medians use the nearest-rank method.",
+    note: "Entries whose every trial was wire verified, ranked by Verified EX %. Rates divide by all graded trials that are not tainted. Efficiency scores average the efficiency-eligible trials and score each one that failed verification or profiling as 0. Medians use the nearest-rank method.",
   },
   unverified: {
     id: "unverified",
     title: "Unverified entries (cli_stream_unverified)",
     note: "Entries with at least one trial whose LLM traffic bypassed the wire proxy. Their tokens and costs are self-reported, so they stay out of the main leaderboard.",
+  },
+  tainted: {
+    id: "tainted",
+    title: "Tainted trials",
+    note: "The gateway recorded a rule break in each of these trials. They are graded and stay in the Trials table, and no leaderboard, delta, breakdown or work ratio counts them.",
   },
   detail: {
     id: "detail",
@@ -258,6 +263,7 @@ function runTable(stats: ReportStats): ReportTable {
       ["Pricing SHA-256", config.pricingSha256],
       ["sbx version", config.sbxVersion],
       ["Template digest", config.templateDigest],
+      ["Tainted trials", String(stats.tainted.length)],
       ...pairs("Harness version", config.harnessVersions),
       ...pairs("DB setting", config.dbSettings),
     ],
@@ -273,6 +279,20 @@ function unpricedTable(entries: readonly Entry[]): ReportTable {
         ? [[label, String(cost.unpricedTrials), cost.models.join(", ")]]
         : [],
     ),
+  };
+}
+
+function taintedTable(tainted: readonly GradedTrial[]): ReportTable {
+  return {
+    ...HEADS.tainted,
+    columns: ["Agent", "Run", "Task", "Stage", "Reasons"],
+    rows: tainted.map(({ trial, grade }) => [
+      entryLabel(trial),
+      trial.runId,
+      trial.taskId,
+      grade.correctness.stage,
+      trial.ledger.taintReasons.map((reason) => `${reason.kind}: ${reason.detail}`).join("; "),
+    ]),
   };
 }
 
@@ -328,6 +348,7 @@ export function buildReportTables(stats: ReportStats): {
     runTable(stats),
     entryTable(HEADS.leaderboard, stats.leaderboard, LEADERBOARD_METRICS),
     entryTable(HEADS.unverified, stats.unverified, LEADERBOARD_METRICS),
+    taintedTable(stats.tainted),
     entryTable(HEADS.detail, entries, DETAIL_METRICS),
     unpricedTable(entries),
     deltaTable(HEADS.augmentationDeltas, "Agent", stats.augmentationDeltas),
