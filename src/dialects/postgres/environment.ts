@@ -31,6 +31,9 @@ const FUNCTIONS = new Set([
   "lastval",
   "setval",
 ]);
+// These clocks move within a transaction. They show the driver's cursor batches, which EXPLAIN
+// lacks, and the time the harness spent before the query. now() stays fixed, so it shows neither.
+const MOVING_CLOCKS = new Set(["statement_timestamp", "clock_timestamp", "timeofday"]);
 const PRIVILEGE_FUNCTION = /^has_\w+_privilege$/;
 // regclass and its kin look a name up in the catalogs, as a type and as its input function.
 const REG_NAME = /^_?reg(class|collation|config|dictionary|namespace|oper|proc|role|type)/;
@@ -52,11 +55,13 @@ const SYSTEM_COLUMNS = new Set(["tableoid", "xmin", "xmax", "cmin", "cmax", "cti
 const READS_ENVIRONMENT: Readonly<Record<UseKind, (name: string) => boolean>> = {
   function: (name) =>
     FUNCTIONS.has(name) ||
+    MOVING_CLOCKS.has(name) ||
     PRIVILEGE_FUNCTION.test(name) ||
     REG_NAME.test(name) ||
     FUNCTION_PREFIXES.some((prefix) => name.startsWith(prefix)),
   keyword: (name) => !CLOCK_KEYWORDS.has(name),
-  type: (name) => REG_NAME.test(name),
+  // A catalog row type such as pg_sequences has reg columns, which a record cast fills from text.
+  type: (name) => REG_NAME.test(name) || name.startsWith("pg_"),
   column: (name) => SYSTEM_COLUMNS.has(name),
   // pg_catalog comes first on every search path, and a CTE of the same name hides only part of
   // a query, so the name alone decides.

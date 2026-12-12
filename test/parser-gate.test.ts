@@ -38,12 +38,13 @@ test.each([
 
 const CTE_MASK =
   "WITH pg_class AS (SELECT 1 AS n) SELECT (SELECT relname FROM pg_class LIMIT 1) FROM t";
-const CLOCK = "SELECT now(), CURRENT_DATE, LOCALTIMESTAMP(3), clock_timestamp() FROM t";
+const CLOCK = "SELECT now(), CURRENT_DATE, LOCALTIMESTAMP(3), transaction_timestamp() FROM t";
 const LOOKALIKES =
   "SELECT regexp_replace(a, 'x', 'y'), regr_slope(a, b), inet_merge(c, d), a::text FROM t";
 const BY_ROW = "SELECT c.xmin, (c).tableoid, (c.*).ctid FROM t c";
-const TYPED =
-  "SELECT 'x'::regclass, regtype 'int4', '{t}'::pg_catalog.regclass[] FROM json_to_record('{}') AS r(a regproc)";
+const TYPED = `SELECT 'x'::regclass, regtype 'int4', '{t}'::pg_catalog.regclass[],
+  (jsonb_populate_record(NULL::pg_sequences, '{"data_type": "t"}')).data_type::oid
+  FROM json_to_record('{}') AS r(a regproc)`;
 // One name from each refused family, then every function that the audit refuses by its own name.
 const REFUSED_CALLS = [
   ..."pg_relation_size _pg_truetypid current_database inet_client_addr inet_server_port".split(" "),
@@ -51,6 +52,7 @@ const REFUSED_CALLS = [
   ..."getpgusername getdatabaseencoding get_current_ts_config version obj_description".split(" "),
   ..."col_description shobj_description format_type oidvectortypes row_security_active".split(" "),
   ..."mxid_age nextval currval lastval setval".split(" "),
+  ..."statement_timestamp clock_timestamp timeofday".split(" "),
 ];
 const CALLS = `SELECT ${REFUSED_CALLS.map((name) => `pg_catalog."${name}"()`).join(", ")} FROM t`;
 const CALLED = REFUSED_CALLS.map((name) => `function ${name}`).toSorted();
@@ -65,7 +67,7 @@ test.each([
     "SELECT session_user, CURRENT_SCHEMA, user, current_role FROM t",
     "current_role current_schema session_user user".split(" ").map((name) => `keyword ${name}`),
   ],
-  [TYPED, ["type regclass", "type regproc", "type regtype"]],
+  [TYPED, ["type pg_sequences", "type regclass", "type regproc", "type regtype"]],
   [BY_ROW, ["column ctid", "column tableoid", "column xmin"]],
   [
     "SELECT reltuples FROM pg_class, PG_Stat_User_Tables",
