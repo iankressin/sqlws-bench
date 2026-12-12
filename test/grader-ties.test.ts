@@ -145,6 +145,8 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
   },
   // SELECT id FROM t
   ids: (db) => ids(stored(db)),
+  // SELECT id FROM t WHERE g = (SELECT g FROM t), whose subquery fails on a second row
+  single: (db) => (stored(db).length > 1 ? fail("runtime") : ids(stored(db))),
   // SELECT id FROM t LIMIT 2
   firstTwo: (db) => ids(stored(db).slice(0, 2)),
   // SELECT id FROM t WHERE id IN ((SELECT min(id) FROM t), (SELECT max(id) FROM t))
@@ -213,6 +215,9 @@ const SORTED: Shape = { goldKeys: [HIDDEN_KEY] };
 const NOTE: Shape = { tables: "t note" };
 const RANKED = refutedOn("ranked", "numbered", FLOOR[1]);
 const ROW_ORDER = unjudged("the gold result depends on row order");
+const SHARED_FAILURE = unjudged(
+  "the candidate failed where a gold query failed too: runtime: runtime",
+);
 
 const SHARE_OFF = refutedOn("share", "shareOff", FLOOR[1]);
 const MAX_FIRST = refutedOn("ranked", "rankedIfMaxFirst", FLOOR[1]);
@@ -246,14 +251,20 @@ const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
   [
     "a candidate equal to a gold that runs only reversed",
     ask("share firstId", "firstId"),
-    ROW_ORDER,
-    9,
+    SHARED_FAILURE,
+    5,
   ],
   [
     "a candidate right only when stored in reverse",
     ask("ranked share", "rankedIfMaxFirst"),
     MAX_FIRST,
     6,
+  ],
+  [
+    "a candidate equal to a gold that fails past one row",
+    ask("single ids", "single"),
+    survived(1),
+    5,
   ],
 ];
 

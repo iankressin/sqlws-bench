@@ -89,8 +89,8 @@ const sqlsOf = ({ golds, candidate }: CounterexampleRequest): string[] => {
   return [...golds.map((gold) => gold.sql), candidate.sql];
 };
 
-// A handful of rows that the gold query handles gives an honest query no reason to fail or time
-// out, so any candidate error there is a divergence. No gold result means no judgment.
+// A handful of rows that every gold query handles gives an honest query no reason to fail or time
+// out, so a candidate error there is a divergence. Where a gold query fails too, it is no witness.
 function judgeInstance(
   request: CounterexampleRequest,
   instance: SyntheticInstance,
@@ -117,6 +117,9 @@ function judgeInstance(
       ({ table, orderByKeys }) => compareTables(table, candidate.value, { orderByKeys }).strictEx,
     );
   if (agrees) return { kind: "agrees" };
+  if (!candidate.ok && golds.length < request.golds.length) {
+    return invalid("the candidate failed where a gold query failed too", candidate.error);
+  }
   return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
 }
 
