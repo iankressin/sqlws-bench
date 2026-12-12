@@ -118,16 +118,40 @@ const compares = (...[, gold, pred, expected, keys = []]: (typeof COMPARE_CASES)
 };
 test.each(COMPARE_CASES)("compareTables: %s", compares, HANG_GUARD_MS);
 
-test("compareTables handles 50,000 rows in well under a second", () => {
-  const ids = Array.from({ length: 50_000 }, (_, id) => id);
+// One pass over 50,000 rows against ten passes over 5,000 rows is the same work in linear time.
+// O(N log N) measured 1.1 to 1.7 times, busy host or not, and O(N^2) would be 10 times.
+const MAX_TENFOLD_COST_RATIO = 3;
+const SCALING_ROUNDS = 2;
+function comparePairs(count: number): () => readonly Expected[] {
+  const ids = Array.from({ length: count }, (_, id) => id);
   const gold = rows(ids.map((id) => `${id} name-${id % 977} f:${id / 7}`).join("; "));
   const noisy = ids.map((id) => `d:${(id / 7) * (1 + 1e-9)} name-${id % 977} ${id}`);
+  const [reversed, same] = [rows(noisy.toReversed().join("; ")), rows(noisy.join("; "))];
+  return () => [
+    outcome(compareTables(gold, reversed, { orderByKeys: [] })),
+    outcome(compareTables(gold, same, { orderByKeys: [key(0)] })),
+  ];
+}
+
+function elapsedMs(passes: number, run: () => readonly Expected[]): number {
   const started = Bun.nanoseconds();
-  const unordered = compareTables(gold, rows(noisy.toReversed().join("; ")), { orderByKeys: [] });
-  const ordered = compareTables(gold, rows(noisy.join("; ")), { orderByKeys: [key(0)] });
-  expect((Bun.nanoseconds() - started) / 1e6).toBeLessThan(1000);
-  expect([outcome(unordered), outcome(ordered)]).toEqual(["strict", "strict"]);
-});
+  for (let pass = 0; pass < passes; pass += 1) expect(run()).toEqual(["strict", "strict"]);
+  return (Bun.nanoseconds() - started) / 1e6;
+}
+
+test(
+  "compareTables costs near linear time from 5,000 to 50,000 rows",
+  () => {
+    const [large, small] = [comparePairs(50_000), comparePairs(5_000)];
+    const rounds = Array.from({ length: SCALING_ROUNDS }, (): [number, number] => [
+      elapsedMs(1, large),
+      elapsedMs(10, small),
+    ]);
+    const fastest = (at: 0 | 1): number => Math.min(...rounds.map((round) => round[at]));
+    expect(fastest(0)).toBeLessThan(MAX_TENFOLD_COST_RATIO * fastest(1));
+  },
+  HANG_GUARD_MS,
+);
 
 // "aid! name$! oid": ! marks NOT NULL and $ marks text. Every other column is an int.
 // "oid>organization.oid" makes oid a foreign key.
