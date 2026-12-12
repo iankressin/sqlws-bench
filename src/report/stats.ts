@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import { charged, isTainted, TAINTED } from "./taint.ts";
 
 const RAW_AUGMENTATION = "raw";
 const MIN_LOGICAL_WORK = 1;
@@ -86,7 +87,7 @@ export interface ReportStats {
     Record<"track" | "difficulty" | "featureTag" | "errorCategory", Breakdown>
   >;
   readonly workRatios: Grid<WorkRatio | null>;
-  // A tainted trial broke a gateway rule. It appears in trials and in no aggregate above.
+  // A tainted trial broke a gateway rule. Every aggregate above counts it as a failed trial.
   readonly tainted: readonly GradedTrial[];
   readonly trials: readonly GradedTrial[];
 }
@@ -401,7 +402,8 @@ function byLeaderboardRank(a: Entry, b: Entry): number {
   return verifiedGap !== 0 ? verifiedGap : compareText(a.label, b.label);
 }
 
-function errorCategories({ grade }: GradedTrial): readonly T.ErrorCategory[] {
+function errorCategories({ trial, grade }: GradedTrial): readonly string[] {
+  if (isTainted(trial)) return [TAINTED];
   return grade.correctness.stage === "verified_ex" ? [] : [grade.correctness.error];
 }
 
@@ -412,9 +414,7 @@ export function buildReportStats(
 ): T.Result<ReportStats, ReportInputError> {
   const joined = joinTrials(trials, grades);
   if (!joined.ok) return joined;
-  const isTainted = ({ trial }: GradedTrial): boolean => trial.ledger.taintReasons.length > 0;
-  const clean = joined.value.filter((graded) => !isTainted(graded));
-  const groups = groupBy(clean, ({ trial }) => [entryLabel(trial)]);
+  const groups = groupBy(joined.value.map(charged), ({ trial }) => [entryLabel(trial)]);
   const labelled = [...groups].sort(([a], [b]) => compareText(a, b));
   const entries = labelled.map(([label, cohort]): Entry => {
     const { agent, augmentation } = cohort[0].trial;
@@ -441,7 +441,7 @@ export function buildReportStats(
       harnessDeltas: harnessDeltas(entries, config.agents),
       breakdowns,
       workRatios: workRatioGrid(ordered),
-      tainted: joined.value.filter(isTainted),
+      tainted: joined.value.filter(({ trial }) => isTainted(trial)),
       trials: joined.value,
     },
   };

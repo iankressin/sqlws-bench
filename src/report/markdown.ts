@@ -44,7 +44,7 @@ const HEADS = {
   leaderboard: {
     id: "leaderboard",
     title: "Main leaderboard (wire_verified)",
-    note: "Entries whose every trial was wire verified, ranked by Verified EX %. Rates divide by all graded trials that are not tainted. Efficiency scores average the efficiency-eligible trials and score each one that failed verification or profiling as 0. Medians use the nearest-rank method.",
+    note: "Entries whose every trial was wire verified, ranked by Verified EX %. Rates divide by all graded trials, and each tainted trial counts as a failed trial. Efficiency scores average the efficiency-eligible trials and score each one that failed verification or profiling as 0. Medians use the nearest-rank method.",
   },
   unverified: {
     id: "unverified",
@@ -54,7 +54,7 @@ const HEADS = {
   tainted: {
     id: "tainted",
     title: "Tainted trials",
-    note: "The gateway recorded a rule break in each of these trials. They are graded and stay in the Trials table, and no leaderboard, delta, breakdown or work ratio counts them.",
+    note: "The gateway recorded a rule break in each of these trials. Every leaderboard, delta and breakdown counts each one as a failed trial of its agent, whatever its graded stage, and no efficiency score, cost per verified query or work ratio credits it.",
   },
   detail: {
     id: "detail",
@@ -90,7 +90,7 @@ const HEADS = {
   errorCategory: {
     id: "by-error-category",
     title: "Trials by error category",
-    note: "Each trial counts under the funnel error that stopped it. Verified trials have no error.",
+    note: "Each trial counts under the funnel error that stopped it, and each tainted trial under tainted. Verified trials have no error.",
   },
   workRatios: {
     id: "work-ratios",
