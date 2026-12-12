@@ -4,8 +4,15 @@ import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from ".
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
 import { gradeTaskEfficiency } from "./efficiency.ts";
-import { readGradeRecords, writeGradeRecords } from "./grade-records.ts";
-import { readRunConfig, RUN_FILES } from "./run-files.ts";
+import { writeGradeRecords } from "./grade-records.ts";
+import { RUN_FILES } from "./run-files.ts";
+import {
+  isTainted,
+  loadRun,
+  type GradeConfig,
+  type GradeRunError,
+  type TaskGroup,
+} from "./run-loader.ts";
 
 const NS_PER_MS = 1_000_000;
 const SUBMISSION_EXEC_TIMEOUT_MS = 30_000;
@@ -28,25 +35,6 @@ const OVER_CAPS: T.DbError = {
 
 type Profile = T.Result<T.WorkMetrics, T.DbError>;
 type Settled = Extract<FunnelVerdict, { readonly kind: "graded" }>;
-
-// Trials and the manifest belong to layers the grader may not import, so their readers come in.
-interface GradeConfig {
-  readonly adapter: T.DialectAdapter;
-  readonly clock: T.Clock;
-  readonly compareRunDirs: readonly string[];
-  readonly readManifest: (file: string) => Promise<T.Result<T.TaskManifest, string>>;
-  readonly readTrials: (file: string) => Promise<readonly T.TrialRecord[]>;
-}
-
-interface GradeRunError {
-  readonly kind:
-    | "manifest_unreadable"
-    | "manifest_mismatch"
-    | "unknown_task"
-    | "duplicate_trial"
-    | "compare_run_ungraded";
-  readonly message: string;
-}
 
 // funnelMs covers parsing, execution, comparison, the audit and the counterexample search.
 // profileMs is 0 for a trial that was not profiled and near 0 when its SQL was already measured.
@@ -73,16 +61,6 @@ interface Reference {
   readonly golds: readonly [GoldRun, ...GoldRun[]];
 }
 
-interface TaskGroup {
-  readonly task: T.TaskSpec;
-  readonly trials: T.TrialRecord[];
-}
-
-interface LoadedRun {
-  readonly groups: readonly TaskGroup[];
-  readonly compareWorks: ReadonlyMap<T.TaskId, readonly T.WorkMetrics[]>;
-}
-
 interface Judged {
   readonly trial: T.TrialRecord;
   readonly verdict: Settled;
@@ -100,14 +78,6 @@ interface GradeContext {
   readonly catalogs: Map<T.DbId, T.SchemaCatalog>;
 }
 
-const keyOf = (key: T.TrialKey): string =>
-  JSON.stringify([key.runId, key.taskId, key.agent, key.augmentation]);
-const isTainted = (trial: T.TrialRecord): boolean => trial.ledger.taintReasons.length > 0;
-const refuse = (kind: GradeRunError["kind"], message: string): T.Result<never, GradeRunError> => ({
-  ok: false,
-  error: { kind, message },
-});
-
 function elapsedMs(clock: T.Clock, startNs: bigint): number {
   return Number(clock.nowNs() - startNs) / NS_PER_MS;
 }
@@ -115,60 +85,6 @@ function elapsedMs(clock: T.Clock, startNs: bigint): number {
 function settled(verdict: FunnelVerdict): Settled {
   if (verdict.kind === "graded") return verdict;
   throw new Error("the correctness funnel left a submission ungraded");
-}
-
-// A compared run adds the work of its verified, untainted submissions to each task's pool.
-async function readCompareWorks(
-  config: GradeConfig,
-  manifestSha256: string,
-): Promise<T.Result<LoadedRun["compareWorks"], GradeRunError>> {
-  const works = new Map<T.TaskId, T.WorkMetrics[]>();
-  for (const dir of config.compareRunDirs) {
-    const other = await readRunConfig(path.join(dir, RUN_FILES.config));
-    if (other.manifestSha256 !== manifestSha256) {
-      return refuse("manifest_mismatch", `${dir} ran a different task manifest than this run`);
-    }
-    const grades = await readGradeRecords(path.join(dir, RUN_FILES.grades));
-    if (grades === null) return refuse("compare_run_ungraded", `${dir} has no grades; grade it`);
-    const trials = await config.readTrials(path.join(dir, RUN_FILES.trials));
-    const tainted = new Set(trials.filter(isTainted).map(keyOf));
-    for (const grade of grades) {
-      if (grade.efficiency.kind !== "profiled" || tainted.has(keyOf(grade))) continue;
-      works.set(grade.taskId, [...(works.get(grade.taskId) ?? []), grade.efficiency.work]);
-    }
-  }
-  return { ok: true, value: works };
-}
-
-async function loadRun(
-  runDir: string,
-  config: GradeConfig,
-): Promise<T.Result<LoadedRun, GradeRunError>> {
-  const snapshot = await readRunConfig(path.join(runDir, RUN_FILES.config));
-  const tasksFile = path.join(runDir, RUN_FILES.tasks);
-  const manifest = await config.readManifest(tasksFile);
-  if (!manifest.ok) return refuse("manifest_unreadable", manifest.error);
-  const { digestSha256, tasks } = manifest.value;
-  if (digestSha256 !== snapshot.manifestSha256) {
-    const recorded = `the run recorded ${snapshot.manifestSha256}`;
-    return refuse("manifest_mismatch", `${tasksFile} hashes to ${digestSha256}, but ${recorded}`);
-  }
-  const taskById = new Map(tasks.map((task) => [task.id, task]));
-  const groups = new Map<T.TaskId, TaskGroup>();
-  const seen = new Set<string>();
-  for (const trial of await config.readTrials(path.join(runDir, RUN_FILES.trials))) {
-    const task = taskById.get(trial.taskId);
-    const label = `trial ${trial.agent}@${trial.augmentation} on ${trial.taskId}`;
-    if (task === undefined) return refuse("unknown_task", `${label} is not in ${tasksFile}`);
-    if (seen.has(keyOf(trial))) return refuse("duplicate_trial", `${label} is recorded twice`);
-    seen.add(keyOf(trial));
-    const group = groups.get(task.id) ?? { task, trials: [] };
-    group.trials.push(trial);
-    groups.set(task.id, group);
-  }
-  const compareWorks = await readCompareWorks(config, digestSha256);
-  if (!compareWorks.ok) return compareWorks;
-  return { ok: true, value: { groups: [...groups.values()], compareWorks: compareWorks.value } };
 }
 
 // prepare admitted every gold query, so one that fails here is a fault, not a grade.
