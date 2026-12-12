@@ -12,6 +12,9 @@ import { compareTables } from "./compare.ts";
 import { instancesOf, namedTables, type ParsedQuery, tablesToFill } from "./synthetic-instances.ts";
 
 const SYNTHETIC_EVAL_TIMEOUT_MS = 10_000;
+// Bounds the extra calls on one diverging instance. With the stored order and the reverse, four
+// rotations still let each row of a six-row table, the largest the generator makes, come first.
+const MAX_ROW_ROTATIONS = 4;
 
 export interface CounterexampleRequest {
   readonly catalog: SchemaCatalog;
@@ -120,41 +123,77 @@ function judgeInstance(
 const ran = (...results: (Evaluated | undefined)[]): CanonicalTable[] =>
   results.flatMap((result) => (result?.ok === true ? [result.value] : []));
 
-// Tied rows let the stored order pick a query's answer. A gold alternative whose result moves in
-// reverse storage excuses the divergence only when a candidate result matches one of its results.
-function excusedByRowOrder(
-  request: CounterexampleRequest,
-  before: readonly Evaluated[],
-  after: readonly Evaluated[],
-): boolean {
-  const candidates = ran(before[request.golds.length], after[request.golds.length]);
-  return request.golds.some(({ ast }, index) => {
-    const same = (gold: CanonicalTable, other: CanonicalTable): boolean =>
-      compareTables(gold, other, { orderByKeys: ast.orderByKeys }).strictEx;
-    const [first, second] = [before[index], after[index]];
-    const stable = first?.ok === true && second?.ok === true && same(first.value, second.value);
-    const golds = ran(first, second);
-    return !stable && golds.some((gold) => candidates.some((candidate) => same(gold, candidate)));
-  });
+type Rows = SyntheticTable["rows"];
+interface RowOrder {
+  readonly name: string;
+  readonly instance: SyntheticInstance;
 }
 
-async function judgeBothOrders(
+function rowOrders(instance: SyntheticInstance): RowOrder[] {
+  const reorder = (name: string, order: (rows: Rows) => Rows): RowOrder => {
+    return { name, instance: instance.map(({ table, rows }) => ({ table, rows: order(rows) })) };
+  };
+  const rotate = (turn: number) => (rows: Rows) => {
+    const at = turn % Math.max(rows.length, 1);
+    return [...rows.slice(at), ...rows.slice(0, at)];
+  };
+  const largest = Math.max(1, ...instance.map(({ rows }) => rows.length));
+  const turns = Array.from({ length: Math.min(largest - 1, MAX_ROW_ROTATIONS) }, (_, at) => at + 1);
+  return [
+    reorder("the reversed synthetic instance", (rows) => rows.toReversed()),
+    ...turns.map((turn) => reorder(`the synthetic instance rotated by ${turn}`, rotate(turn))),
+  ];
+}
+
+type RowOrderReading = "stable" | "moved" | "excused";
+
+// Tied rows let the stored order pick a query's answer. A gold alternative whose result moves
+// across row orders excuses the divergence only when a candidate result matches one of its results.
+function readRowOrders(
+  request: CounterexampleRequest,
+  orders: readonly (readonly Evaluated[])[],
+): RowOrderReading {
+  const candidates = ran(...orders.map((results) => results[request.golds.length]));
+  const readings = request.golds.map(({ ast }, index): RowOrderReading => {
+    const same = (gold: CanonicalTable, other: CanonicalTable): boolean =>
+      compareTables(gold, other, { orderByKeys: ast.orderByKeys }).strictEx;
+    const results = orders.map((evaluated) => evaluated[index]);
+    const [first] = results;
+    const alike = (result: Evaluated | undefined): boolean =>
+      result?.ok === true && first?.ok === true
+        ? same(first.value, result.value)
+        : result?.ok !== true && first?.ok !== true;
+    if (results.every(alike)) return "stable";
+    const golds = ran(...results);
+    const matched = golds.some((gold) => candidates.some((candidate) => same(gold, candidate)));
+    return matched ? "excused" : "moved";
+  });
+  if (readings.includes("excused")) return "excused";
+  return readings.includes("moved") ? "moved" : "stable";
+}
+
+// A gold that keeps one result in the stored and the reversed order costs no further call.
+async function judgeRowOrders(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
   instance: SyntheticInstance,
-  before: readonly Evaluated[],
+  stored: readonly Evaluated[],
 ): Promise<InstanceVerdict> {
-  const verdict = judgeInstance(request, instance, before);
+  const verdict = judgeInstance(request, instance, stored);
   if (verdict.kind !== "refuted") return verdict;
-  const reversed = instance.map(({ table, rows }) => ({ table, rows: rows.toReversed() }));
   const sqls = sqlsOf(request);
-  const after = await evaluator.evalOnSyntheticInstance(reversed, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
-  if (!after.ok) {
-    const why = because("the reversed synthetic instance did not load", after.error);
-    return { ...verdict, rowOrderUnchecked: why };
+  const orders = [stored];
+  for (const { name, instance: reordered } of rowOrders(instance)) {
+    const run = await evaluator.evalOnSyntheticInstance(reordered, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+    if (!run.ok) {
+      return { ...verdict, rowOrderUnchecked: because(`${name} did not load`, run.error) };
+    }
+    orders.push(run.value);
+    const reading = readRowOrders(request, orders);
+    if (reading === "excused") return invalid("the gold result depends on row order");
+    if (reading === "stable") return verdict;
   }
-  if (!excusedByRowOrder(request, before, after.value)) return verdict;
-  return invalid("the gold result depends on row order");
+  return verdict;
 }
 
 async function judgeProbe(
@@ -166,7 +205,7 @@ async function judgeProbe(
   let failure: DbError | undefined;
   for (const instance of attempts) {
     const load = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
-    if (load.ok) return judgeBothOrders(evaluator, request, instance, load.value);
+    if (load.ok) return judgeRowOrders(evaluator, request, instance, load.value);
     failure = load.error;
   }
   return invalid("the synthetic instance did not load", failure);
