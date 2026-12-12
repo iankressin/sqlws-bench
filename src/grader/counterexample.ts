@@ -223,6 +223,22 @@ function onFloor(refuted: Refuted, request: CounterexampleRequest): Refuted {
   return first === undefined ? refuted : { ...refuted, candidateAlsoReads: [first, ...rest] };
 }
 
+// The loader leaves out a row that breaks a rule and may store a cell in another spelling, so the
+// witness holds the rows read back from the tables. An evaluator that cannot read them leaves it.
+async function asStored(evaluator: SyntheticEvaluator, refuted: Refuted): Promise<Refuted> {
+  const { instance } = refuted.witness;
+  // ISO SQL delimits a name with double quotes and doubles a quote inside it.
+  const name = (text: string): string => `"${text.replaceAll('"', '""')}"`;
+  const sqls = instance.map(
+    ({ table }) => `SELECT * FROM ${name(table.schema)}.${name(table.name)}`,
+  );
+  const read = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+  const tables = read.ok ? ran(...read.value) : [];
+  if (tables.length !== instance.length) return refuted;
+  const stored = instance.map(({ table }, at) => ({ table, rows: tables[at]?.rows ?? [] }));
+  return { ...refuted, witness: { ...refuted.witness, instance: stored } };
+}
+
 export async function findCounterexample(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
@@ -231,7 +247,10 @@ export async function findCounterexample(
   let reason = "no query names a catalog table";
   for (const { kind, attempts } of probesFor(request)) {
     const verdict = await judgeProbe(evaluator, request, attempts);
-    if (verdict.kind === "refuted") return kind === "floor" ? onFloor(verdict, request) : verdict;
+    if (verdict.kind === "refuted") {
+      const witnessed = await asStored(evaluator, verdict);
+      return kind === "floor" ? onFloor(witnessed, request) : witnessed;
+    }
     if (verdict.kind === "agrees") instancesChecked += 1;
     else if (kind === "floor") reason = verdict.reason;
   }
