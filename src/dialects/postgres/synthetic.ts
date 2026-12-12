@@ -3,13 +3,13 @@ import type {
   CanonicalRow,
   CanonicalTable,
   CanonicalValue,
-  ColumnSchema,
   DbError,
   Result,
   SyntheticInstance,
   SyntheticTable,
   TableSchema,
 } from "../../types.ts";
+import { withCanonicalTypes } from "./column-types.ts";
 import type { CopySession } from "./copy.ts";
 import {
   type DbResult,
@@ -29,50 +29,12 @@ const SAVEPOINT = "bench_query";
 const TABLE_SAVEPOINT = "bench_table";
 const ROW_SAVEPOINT = "bench_row";
 const INTEGRITY_VIOLATION_CLASS = "23";
-const CANONICAL_TYPE_SQL = "SELECT format_type(to_regtype($1), to_regtypemod($1))";
 // A plan can decide whether a query fails, so the verdict must not follow what the server, the
 // database or the role sets. Every planner setting takes its built-in value, with three fixed.
 const PIN_PLANNER_SQL = `SELECT pg_catalog.set_config(name, boot_val, true) FROM pg_catalog.pg_settings
   WHERE category LIKE 'Query Tuning%' OR name IN ('work_mem', 'hash_mem_multiplier');
 SELECT pg_catalog.set_config('max_parallel_workers_per_gather', '0', true),
   pg_catalog.set_config('jit', 'off', true), pg_catalog.set_config('cursor_tuple_fraction', '1', true)`;
-
-// to_regtype returns NULL for an unknown type and raises an error for text that is no type name.
-async function canonicalType(conn: SQL, sqlType: string): Promise<Result<string, string>> {
-  try {
-    const rows = await conn.unsafe<unknown[][]>(CANONICAL_TYPE_SQL, [sqlType]).values();
-    const name = rows[0]?.[0];
-    return typeof name === "string"
-      ? { ok: true, value: name }
-      : { ok: false, error: "no such type" };
-  } catch (error) {
-    return { ok: false, error: toDbError(error).message };
-  }
-}
-
-// DDL and casts paste the type text, so only the server's spelling of a type it knows reaches them.
-async function withCanonicalTypes(
-  conn: SQL,
-  instance: SyntheticInstance,
-): DbResult<SyntheticInstance> {
-  const canonical = new Map<string, Result<string, string>>();
-  const tables: SyntheticTable[] = [];
-  for (const { table, rows } of instance) {
-    const columns: ColumnSchema[] = [];
-    for (const column of table.columns) {
-      const resolved = canonical.get(column.sqlType) ?? (await canonicalType(conn, column.sqlType));
-      if (!resolved.ok) {
-        const type = JSON.stringify(column.sqlType);
-        const message = `Column ${table.name}.${column.name} has unsupported type ${type}: ${resolved.error}.`;
-        return { ok: false, error: { kind: "rejected", message } };
-      }
-      canonical.set(column.sqlType, resolved);
-      columns.push({ ...column, sqlType: resolved.value });
-    }
-    tables.push({ table: { ...table, columns }, rows });
-  }
-  return { ok: true, value: tables };
-}
 
 function paramText(value: CanonicalValue): string | null {
   switch (value.kind) {
