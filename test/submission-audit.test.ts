@@ -8,12 +8,17 @@ import { readGradeRecords, writeGradeRecords } from "../src/grader/grade-records
 import * as T from "../src/types.ts";
 
 type Submission = funnel.ExecutedSubmission;
-type Cell = string | number;
+type Cell = string | number | null;
 
+// A whole number is an int, any other number a float, and "d:1.10" an exact decimal.
 function cell(value: Cell): T.CanonicalValue {
-  return typeof value === "number"
-    ? { kind: "int", value: String(value) }
-    : { kind: "text", value };
+  if (value === null) return { kind: "null" };
+  if (typeof value === "string") {
+    return value.startsWith("d:")
+      ? { kind: "decimal", value: value.slice(2) }
+      : { kind: "text", value };
+  }
+  return Number.isInteger(value) ? { kind: "int", value: String(value) } : { kind: "float", value };
 }
 
 function table(header: string, ...rows: readonly (readonly Cell[])[]): T.CanonicalTable {
@@ -112,10 +117,27 @@ const ORDER_MISMATCH = [
   "rows match as a multiset but break the gold ORDER BY",
 ];
 
+const of = (goldRows: T.CanonicalTable): Asked => ({ ...BY_CITY, goldRows });
+const NULL_CITIES = table("id city", [3, "Ayr"], [1, null], [2, null]);
+const NULLS_SWAPPED = table("id city", [3, "Ayr"], [2, null], [1, null]);
+const TWINS = table("id city", [1, "Ayr"], [2, "Bath"], [2, "Bath"]);
+const ONE_TWIN = table("id city", [1, "Ayr"], [2, "Bath"]);
+const FEWER = [
+  "exec_valid",
+  "duplicate_rows",
+  "distinct rows agree but gold has 3 rows, predicted has 2",
+];
+const DECIMALS = table("id city", ["d:1.10", "Bath"], ["d:2.50", "Bath"]);
+const FLOATS = table("id city", [2.5, "Bath"], [1.1, "Bath"]);
+
 test.each([
   ["ties of a key under SELECT * may come in any order", BY_CITY, TIE_SWAPPED, STRICT_MATCH],
   ["a key under SELECT * still orders the rows", BY_CITY, UNSORTED, ORDER_MISMATCH],
   ["a name the header holds twice places no key", TWO_CITIES, TWO_SWAPPED, ORDER_MISMATCH],
+  ["NULL keys under SELECT * tie with each other", of(NULL_CITIES), NULLS_SWAPPED, STRICT_MATCH],
+  ["an empty result under SELECT * matches", of(table("id city")), table("id city"), STRICT_MATCH],
+  ["tied duplicate rows keep their count", of(TWINS), ONE_TWIN, FEWER],
+  ["tied rows match a float against its decimal", of(DECIMALS), FLOATS, STRICT_MATCH],
 ])("gradeCorrectness: %s", async (_name, asked, rows, expected) => {
   expect(await grade(asked, "SELECT * FROM customer", rows)).toEqual(expected);
 });

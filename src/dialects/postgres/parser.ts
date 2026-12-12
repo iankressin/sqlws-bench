@@ -324,8 +324,8 @@ function targetIndex(node: Node | undefined, targets: readonly ResTarget[]): num
   }
   const fields = columnFields(node);
   const name = columnRefName(node);
-  const byName =
-    fields.length === 1 ? targets.findIndex((target) => outputName(target) === name) : -1;
+  const bare = fields.length === 1 && name !== null;
+  const byName = bare ? targets.findIndex((target) => outputName(target) === name) : -1;
   if (byName >= 0) return byName;
   const key = expressionKey(node);
   const same = targets.findIndex((target) => expressionKey(target.val) === key);
