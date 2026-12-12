@@ -10,6 +10,14 @@ import type {
   SchemaCatalog,
   SqlAstInfo,
 } from "../../types.ts";
+import {
+  type ByteGuard,
+  fetchCapBytes,
+  guardedCursorSql,
+  MAX_ROW_COLUMNS,
+  newByteGuard,
+  passedCap,
+} from "./byte-guard.ts";
 import { CATALOG_PARAMS, CATALOG_SQL, decodeCatalog, renderTable } from "./catalog.ts";
 import { parseAndValidateSelect } from "./parser.ts";
 import { FROM_WIRE_TEXT, kindForOid, wireCell, wireReader } from "./wire-values.ts";
@@ -23,8 +31,8 @@ const NANOS_PER_MS = 1_000_000;
 const CURSOR_NAME = "bench_rows";
 const QUERY_CANCELED = "57014";
 const utf8 = new TextDecoder();
-// The first FETCH shows how wide rows are. Each later one takes only as many rows as fit in what
-// is left of the byte cap at the widest width so far.
+// The first FETCH shows how wide rows are. Each later one asks for only as many rows as fit in what
+// is left of the byte cap at the widest width so far; the byte guard handles rows wider than that.
 export const FIRST_FETCH_ROWS = 8;
 const MAX_FETCH_ROWS = 1_000;
 const SESSION_SETTINGS = {
@@ -139,31 +147,49 @@ export async function inTransaction<T>(
   }
 }
 
+// A failed byte guard ends the FETCH and the transaction, so null means the read is over the cap.
+// PostgreSQL sends a FETCH's rows only once the FETCH succeeds, so a failed one sends none.
+async function fetchBatch(conn: SQL, guard: ByteGuard, batchRows: number, settings: string[]) {
+  await conn.unsafe(
+    "SELECT set_config('statement_timeout', $1, true), set_config($2, '0', true), set_config($3, $4, true)",
+    settings,
+  );
+  return conn
+    .unsafe<unknown[][]>(`FETCH FORWARD ${batchRows} FROM ${CURSOR_NAME}`)
+    .raw()
+    .catch((error: unknown) => {
+      if (passedCap(error, guard)) return null;
+      throw error;
+    });
+}
+
 // .raw() keeps duplicate names, exact digits, and microseconds that .values() would lose.
 // statement_timeout bounds one FETCH, so each FETCH gets only what is left of the read's budget.
 export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbResult<QueryResult> {
   const startNs = Bun.nanoseconds();
-  await conn.unsafe(`DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${sql}`);
+  const guard = newByteGuard();
+  await conn.unsafe(await guardedCursorSql(CURSOR_NAME, sql, guard));
   const rows: CanonicalRow[] = [];
-  let [bytes, widestRowBytes, batchRows] = [0, 1, FIRST_FETCH_ROWS];
+  let columns: QueryResult["table"]["columns"] = [];
+  const done = (truncated: boolean): Result<QueryResult, DbError> => ({
+    ok: true,
+    value: { table: { columns, rows }, truncated, execMs: elapsedMs(startNs) },
+  });
+  let [bytes, widestRowBytes, batchRows, columnCount] = [0, 1, FIRST_FETCH_ROWS, MAX_ROW_COLUMNS];
   for (;;) {
     const remainingMs = caps.timeoutMs - elapsedMs(startNs);
     if (remainingMs <= 0) {
       const message = `Reading the result ran past its ${caps.timeoutMs} ms budget.`;
       return { ok: false, error: { kind: "timeout", message } };
     }
-    await conn.unsafe("SELECT set_config('statement_timeout', $1, true)", [
-      String(Math.ceil(remainingMs)),
-    ]);
-    const batch = await conn
-      .unsafe<unknown[][]>(`FETCH FORWARD ${batchRows} FROM ${CURSOR_NAME}`)
-      .raw();
-    const columns = (batch.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
+    // A FETCH that passes holds at most twice the room left plus 2 + 3 * columns bytes a row.
+    const capBytes = fetchCapBytes(caps.maxBytes - bytes, batchRows, columnCount);
+    const settings = [String(Math.ceil(remainingMs)), guard.usedSetting, guard.capSetting];
+    const batch = await fetchBatch(conn, guard, batchRows, [...settings, String(capBytes)]);
+    if (batch === null) return done(true);
+    columns = (batch.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
     const readers = (batch.columns ?? []).map((c) => wireReader(c.type));
-    const done = (truncated: boolean): Result<QueryResult, DbError> => ({
-      ok: true,
-      value: { table: { columns, rows }, truncated, execMs: elapsedMs(startNs) },
-    });
+    columnCount = columns.length;
     for (const wireRow of batch) {
       const cells = wireRow.map(wireCell);
       const rowBytes = cells.reduce((sum, cell) => sum + (cell?.byteLength ?? 0), 0);
