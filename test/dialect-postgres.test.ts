@@ -26,8 +26,8 @@ const SLOW_ROWS_SQL = "SELECT md5(repeat(g::text, 200000)) FROM generate_series(
 // 2^300000, which never checks for a cancel, so the cancel lands on the statement after the FETCH.
 const LATE_SQL = `WITH RECURSIVE s AS (SELECT UNION ALL SELECT FROM s WHERE clock_timestamp()
   < statement_timestamp() + current_setting('statement_timeout')::interval - interval '20 ms')
-  SELECT 2::numeric ^ (300000 * (g / ${Driver.FETCH_BATCH_ROWS})) > 0
-  FROM generate_series(1, ${Driver.FETCH_BATCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
+  SELECT 2::numeric ^ (300000 * (g / ${Driver.FIRST_FETCH_ROWS})) > 0
+  FROM generate_series(1, ${Driver.FIRST_FETCH_ROWS}) g WHERE (SELECT count(*) FROM s) > 0`;
 const TYPE_SQL =
   "SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'author'::regclass AND attnum = 1";
 const ON_TEMPLATE1 = `docker exec ${CONTAINER} psql -tA -U bench_admin -d template1 -c`.split(" ");
@@ -283,14 +283,26 @@ describe("postgres:17 integration", () => {
     expect(got).toEqual(["10 true", "100 false", "14 true"]);
     expect(reads[2]?.table.rows.at(-1)).toEqual([{ kind: "int", value: "14" }]);
     await using ro = new SQL({ url: roDbUrl, max: 1 });
-    const wide = await ro.begin("read only", async (tx) => {
-      const wideSql = "SELECT repeat('x', 1000) FROM generate_series(1, 50)";
-      const capped = await Driver.fetchCapped(tx, wideSql, { ...ROOMY_CAPS, maxBytes: 500 });
-      const unread = await tx.unsafe<unknown[]>("MOVE FORWARD ALL FROM bench_rows");
-      return [capped.ok && [capped.value.table.rows.length, capped.value.truncated], unread.count];
-    });
-    // Every row alone passes maxBytes, so the host must stop after one batch, not maxRows + 1.
-    expect(wide).toEqual([[0, true], 50 - Driver.FETCH_BATCH_ROWS]);
+    const readWide = (maxBytes: number) =>
+      ro.begin("read only", async (tx) => {
+        const wideSql = "SELECT repeat('x', 1000) FROM generate_series(1, 50)";
+        const capped = await Driver.fetchCapped(tx, wideSql, { ...ROOMY_CAPS, maxBytes });
+        const unread = await tx.unsafe<unknown[]>("MOVE FORWARD ALL FROM bench_rows");
+        return [capped.ok && capped.value.table.rows.length, unread.count];
+      });
+    // Rows of 1,000 bytes: the first batch alone passes a 500 byte cap, and once the host knows the
+    // width it reads one row past a 20,000 byte cap, not maxRows + 1.
+    expect(await readWide(500)).toEqual([0, 50 - Driver.FIRST_FETCH_ROWS]);
+    expect(await readWide(20_000)).toEqual([20, 50 - 21]);
+  });
+
+  // A FETCH gives its rows one statement_timestamp(), so the distinct values count the FETCHes.
+  test("a large read takes at least 500 rows per round trip", async () => {
+    const sql = "SELECT statement_timestamp() FROM generate_series(1, 100000)";
+    const read = await query(sql, { ...ROOMY_CAPS, maxRows: 100_000, maxBytes: 64 << 20 });
+    const fetches = new Set(read.table.rows.map(([cell]) => JSON.stringify(cell))).size;
+    expect([read.table.rows.length, read.truncated]).toEqual([100_000, false]);
+    expect(fetches).toBeLessThanOrEqual(100_000 / 500);
   });
 
   test("EXPLAIN BUFFERS reports the same nonzero page count on every profile", async () => {

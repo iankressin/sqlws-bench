@@ -23,8 +23,10 @@ const NANOS_PER_MS = 1_000_000;
 const CURSOR_NAME = "bench_rows";
 const QUERY_CANCELED = "57014";
 const utf8 = new TextDecoder();
-// The host reads at most one batch past the byte cap before it stops.
-export const FETCH_BATCH_ROWS = 8;
+// The first FETCH shows how wide rows are. Each later one takes only as many rows as fit in what
+// is left of the byte cap at the widest width so far.
+export const FIRST_FETCH_ROWS = 8;
+const MAX_FETCH_ROWS = 1_000;
 const SESSION_SETTINGS = {
   TimeZone: "UTC",
   DateStyle: "ISO, MDY",
@@ -143,7 +145,7 @@ export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbRes
   const startNs = Bun.nanoseconds();
   await conn.unsafe(`DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${sql}`);
   const rows: CanonicalRow[] = [];
-  let bytes = 0;
+  let [bytes, widestRowBytes, batchRows] = [0, 1, FIRST_FETCH_ROWS];
   for (;;) {
     const remainingMs = caps.timeoutMs - elapsedMs(startNs);
     if (remainingMs <= 0) {
@@ -154,7 +156,7 @@ export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbRes
       String(Math.ceil(remainingMs)),
     ]);
     const batch = await conn
-      .unsafe<unknown[][]>(`FETCH FORWARD ${FETCH_BATCH_ROWS} FROM ${CURSOR_NAME}`)
+      .unsafe<unknown[][]>(`FETCH FORWARD ${batchRows} FROM ${CURSOR_NAME}`)
       .raw();
     const columns = (batch.columns ?? []).map((c) => ({ name: c.name, kind: kindForOid(c.type) }));
     const readers = (batch.columns ?? []).map((c) => wireReader(c.type));
@@ -164,7 +166,8 @@ export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbRes
     });
     for (const wireRow of batch) {
       const cells = wireRow.map(wireCell);
-      bytes += cells.reduce((sum, cell) => sum + (cell?.byteLength ?? 0), 0);
+      const rowBytes = cells.reduce((sum, cell) => sum + (cell?.byteLength ?? 0), 0);
+      [bytes, widestRowBytes] = [bytes + rowBytes, Math.max(widestRowBytes, rowBytes)];
       if (rows.length >= caps.maxRows || bytes > caps.maxBytes) return done(true);
       rows.push(
         cells.map((cell, i): CanonicalValue => {
@@ -173,7 +176,9 @@ export async function fetchCapped(conn: SQL, sql: string, caps: ExecCaps): DbRes
         }),
       );
     }
-    if (batch.length < FETCH_BATCH_ROWS) return done(false);
+    if (batch.length < batchRows) return done(false);
+    const roomRows = Math.floor((caps.maxBytes - bytes) / widestRowBytes);
+    batchRows = Math.max(1, Math.min(MAX_FETCH_ROWS, caps.maxRows - rows.length + 1, roomRows));
   }
 }
 
