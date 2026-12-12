@@ -93,10 +93,11 @@ type ParsedFeatureTag =
   "joins>=3" | "window" | "cte" | "subquery" | "set_op" | "case_agg" | "ratio_div";
 export type SqlFeatureTag = ParsedFeatureTag | "null_trap" | "sargability" | "rewrite";
 
-// outputIndex is null when the sort expression is not an output column, so ties cannot be read
-// from the result rows.
+// outputIndex is null when the sort expression is not an output column, so its ties are hidden,
+// or when SELECT * hides the column's position. outputName then names it in the result header.
 export interface OrderByKey {
   readonly outputIndex: number | null;
+  readonly outputName?: string;
   readonly descending: boolean;
   readonly nullsFirst: boolean;
 }

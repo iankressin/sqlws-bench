@@ -111,8 +111,13 @@ function lastName(names: unknown): string | null {
   return isList(names) ? stringNode(names.at(-1)) : null;
 }
 
+function columnFields(value: unknown): readonly unknown[] {
+  const fields = field(field(value, "ColumnRef"), "fields");
+  return isList(fields) ? fields : [];
+}
+
 function columnRefName(value: unknown): string | null {
-  return lastName(field(field(value, "ColumnRef"), "fields"));
+  return stringNode(columnFields(value).at(-1));
 }
 
 function collect(value: unknown, frame: Frame, out: AstNode[]): void {
@@ -273,32 +278,59 @@ function expressionKey(node: Node | undefined): string {
   );
 }
 
+// PostgreSQL names an unaliased column after the column and a function call after the function.
 function outputName(target: ResTarget): string | null {
-  return target.name ?? columnRefName(target.val) ?? lastName(field(target.val, "FuncCall"));
+  const call = field(field(target.val, "FuncCall"), "funcname");
+  return target.name ?? columnRefName(target.val) ?? lastName(call);
 }
 
 function isStar(target: ResTarget): boolean {
-  const fields = field(field(target.val, "ColumnRef"), "fields");
-  return isList(fields) && field(fields.at(-1), "A_Star") !== undefined;
+  return field(columnFields(target.val).at(-1), "A_Star") !== undefined;
 }
 
 function targetIndex(node: Node | undefined, targets: readonly ResTarget[]): number {
   if (node !== undefined && "A_Const" in node && node.A_Const.ival !== undefined) {
     return (node.A_Const.ival.ival ?? 0) - 1;
   }
-  const fields = field(field(node, "ColumnRef"), "fields");
-  const name = isList(fields) && fields.length === 1 ? stringNode(fields[0]) : null;
-  const byName = name === null ? -1 : targets.findIndex((target) => outputName(target) === name);
+  const fields = columnFields(node);
+  const name = columnRefName(node);
+  const byName =
+    fields.length === 1 ? targets.findIndex((target) => outputName(target) === name) : -1;
   if (byName >= 0) return byName;
   const key = expressionKey(node);
-  return targets.findIndex((target) => expressionKey(target.val) === key);
+  const same = targets.findIndex((target) => expressionKey(target.val) === key);
+  if (same >= 0 || fields.length !== 2 || name === null) return same;
+  // A bare column that a qualified key also names is that column, or it would be ambiguous.
+  return targets.findIndex(
+    ({ val }) => columnFields(val).length === 1 && columnRefName(val) === name,
+  );
 }
 
-function outputIndex(node: Node | undefined, targets: readonly ResTarget[]): number | null {
+// The column a key names when a star target expands to it: t.* covers t.name and name.
+function starColumn(key: Node | undefined, targets: readonly ResTarget[]): string | null {
+  const fields = columnFields(key);
+  const qualifier = JSON.stringify(fields.slice(0, -1));
+  const covered = targets.some(({ val }) => {
+    const star = columnFields(val);
+    if (field(star.at(-1), "A_Star") === undefined) return false;
+    const whole = star.length === 1 || fields.length === 1;
+    return whole || JSON.stringify(star.slice(0, -1)) === qualifier;
+  });
+  return covered ? columnRefName(key) : null;
+}
+
+type Placement = Pick<OrderByKey, "outputIndex" | "outputName">;
+const named = (name: string | null): Placement =>
+  name === null ? { outputIndex: null } : { outputIndex: null, outputName: name };
+
+// A star expands to an unknown number of columns, so a key inside or after it keeps only the name
+// that the result header gives its column. A position counts expanded columns, so it keeps none.
+function placement(node: Node | undefined, targets: readonly ResTarget[]): Placement {
   const index = targetIndex(node, targets);
-  if (index < 0 || index >= targets.length) return null;
-  // A star before the key expands to an unknown number of columns.
-  return targets.slice(0, index).some(isStar) ? null : index;
+  const target = targets[index];
+  if (target === undefined) return named(starColumn(node, targets));
+  if (!targets.slice(0, index).some(isStar)) return { outputIndex: index };
+  return named(node !== undefined && "A_Const" in node ? null : outputName(target));
 }
 
 function orderByKeys(select: SelectStmt): OrderByKey[] {
@@ -314,7 +346,7 @@ function orderByKeys(select: SelectStmt): OrderByKey[] {
     // PostgreSQL sorts NULL as larger than every value, so it comes first only when descending.
     const nullsFirst =
       nulls === "SORTBY_NULLS_FIRST" || (nulls !== "SORTBY_NULLS_LAST" && descending);
-    return [{ outputIndex: outputIndex(item.SortBy.node, targets), descending, nullsFirst }];
+    return [{ ...placement(item.SortBy.node, targets), descending, nullsFirst }];
   });
 }
 

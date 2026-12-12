@@ -22,7 +22,7 @@ test("ORDER BY keys resolve to output positions and literals carry their clause"
   expect(info.hasLimit).toBe(false);
   expect((await accepted("SELECT *, x AS k FROM t ORDER BY 1, k")).orderByKeys).toEqual([
     { outputIndex: 0, descending: false, nullsFirst: false },
-    { outputIndex: null, descending: false, nullsFirst: false },
+    { outputIndex: null, outputName: "k", descending: false, nullsFirst: false },
   ]);
   const union = await accepted("SELECT a FROM t UNION SELECT b FROM u ORDER BY a DESC LIMIT 3");
   expect(union).toMatchObject({
