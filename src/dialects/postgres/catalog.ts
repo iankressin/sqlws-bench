@@ -4,8 +4,10 @@ import { TABLE_RULES_SQL } from "./rules.ts";
 import { kindForOid } from "./wire-values.ts";
 
 const MAX_ENUM_VALUES = 20;
-const MIN_ENUM_COVERAGE_FRACTION = 0.999;
-export const CATALOG_PARAMS = [String(MAX_ENUM_VALUES), String(MIN_ENUM_COVERAGE_FRACTION)];
+// The ANALYZE sample only rules out columns with far more values than a list holds. Columns that
+// pass get an exact DISTINCT, so the lists do not depend on which rows the sample drew.
+const MAX_ESTIMATED_DISTINCT = 10 * MAX_ENUM_VALUES;
+export const CATALOG_PARAMS = [String(MAX_ENUM_VALUES), String(MAX_ESTIMATED_DISTINCT)];
 
 export const CATALOG_SQL = `
 SELECT json_build_object(
@@ -23,11 +25,13 @@ SELECT json_build_object(
         'enumValues', CASE
           WHEN t.typtype = 'e' THEN (SELECT json_agg(e.enumlabel ORDER BY e.enumsortorder)
             FROM pg_enum e WHERE e.enumtypid = t.oid HAVING count(*) <= $1)
-          WHEN t.typcategory = 'S' THEN (SELECT json_agg(v ORDER BY v)
-            FROM pg_stats s, unnest(s.most_common_vals::text::text[]) v
-            WHERE s.schemaname = n.nspname AND s.tablename = c.relname AND s.attname = a.attname
-              AND cardinality(s.most_common_vals::text::text[]) <= $1
-              AND s.null_frac + (SELECT sum(f) FROM unnest(s.most_common_freqs) f) >= $2)
+        END,
+        'valuesSql', CASE WHEN t.typtype <> 'e' AND t.typcategory = 'S' AND coalesce((SELECT
+            CASE WHEN s.n_distinct < 0 THEN -s.n_distinct * c.reltuples ELSE s.n_distinct END
+            FROM pg_stats s WHERE s.schemaname = n.nspname AND s.tablename = c.relname
+              AND s.attname = a.attname AND NOT s.inherited), 0) <= $2
+          THEN format('SELECT ARRAY(SELECT DISTINCT %1$I::text COLLATE "C" FROM %2$I.%3$I
+            WHERE %1$I IS NOT NULL ORDER BY 1 LIMIT %4$s)', a.attname, n.nspname, c.relname, $1::int + 1)
         END) ORDER BY a.attnum)
       FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
       WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '[]'),
@@ -136,12 +140,50 @@ export function renderTable(table: TableSchema, ident: (name: string) => string)
   ].join("\n");
 }
 
+// sql reads the exact value list of one text column, which belongs at tables[table].columns[column].
+export interface ValueListQuery {
+  readonly table: number;
+  readonly column: number;
+  readonly sql: string;
+}
+
+function valueListQueries(rawTables: readonly unknown[]): ValueListQuery[] {
+  return rawTables.flatMap((rawTable, table) =>
+    asList(field(rawTable, "columns")).flatMap((rawColumn, column) => {
+      const sql = field(rawColumn, "valuesSql");
+      return sql === null ? [] : [{ table, column, sql: asString(sql) }];
+    }),
+  );
+}
+
 export function decodeCatalog(raw: unknown): {
   readonly keywords: ReadonlySet<string>;
   readonly tables: readonly TableSchema[];
+  readonly valueLists: readonly ValueListQuery[];
 } {
+  const rawTables = asList(field(raw, "tables"));
   return {
     keywords: new Set(asStrings(field(raw, "keywords"))),
-    tables: asList(field(raw, "tables")).map(decodeTable),
+    tables: rawTables.map(decodeTable),
+    valueLists: valueListQueries(rawTables),
   };
+}
+
+// lists[i] is what valueLists[i] returned: up to MAX_ENUM_VALUES + 1 values, so more means none.
+export function withValueLists(
+  tables: readonly TableSchema[],
+  valueLists: readonly ValueListQuery[],
+  lists: readonly unknown[],
+): TableSchema[] {
+  const listed = new Map(
+    valueLists.map((query, i) => [`${query.table}.${query.column}`, lists[i]]),
+  );
+  return tables.map((table, t) => ({
+    ...table,
+    columns: table.columns.map((column, c) => {
+      const values = asList(listed.get(`${t}.${c}`) ?? []).map(asString);
+      const fits = values.length > 0 && values.length <= MAX_ENUM_VALUES;
+      return fits ? { ...column, enumValues: values } : column;
+    }),
+  }));
 }

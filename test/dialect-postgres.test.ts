@@ -307,6 +307,18 @@ describe("postgres:17 integration", () => {
     expect(catalog.ddl).toContain("FOREIGN KEY (aid) REFERENCES public.author (aid)");
   });
 
+  // ANALYZE samples 30,000 rows, so a value in 1 of 200,001 rows almost never reaches pg_stats.
+  test("introspectSchema lists every value of a low-cardinality column, however rare", async () => {
+    await using admin = new SQL({ url: Driver.withDatabase(adminUrl, DB), max: 1 });
+    await admin.unsafe(`CREATE TABLE visit AS SELECT (ARRAY['a', 'b', 'c'])[g % 3 + 1] AS kind
+      FROM generate_series(1, 200000) g; INSERT INTO visit VALUES ('rare');
+      GRANT SELECT ON visit TO bench_ro; ANALYZE visit`);
+    const catalog = await live().introspectSchema(DB);
+    await admin.unsafe("DROP TABLE visit");
+    const visit = catalog.tables.find((table) => table.name === "visit");
+    expect(visit?.columns.map((column) => column.enumValues)).toEqual([["a", "b", "c", "rare"]]);
+  });
+
   test("synthetic evaluation runs each query read-only and leaves nothing behind", async () => {
     const [author] = (await live().introspectSchema(DB)).tables;
     if (author === undefined) throw new Error("author table missing");

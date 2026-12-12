@@ -18,7 +18,13 @@ import {
   newByteGuard,
   passedCap,
 } from "./byte-guard.ts";
-import { CATALOG_PARAMS, CATALOG_SQL, decodeCatalog, renderTable } from "./catalog.ts";
+import {
+  CATALOG_PARAMS,
+  CATALOG_SQL,
+  decodeCatalog,
+  renderTable,
+  withValueLists,
+} from "./catalog.ts";
 import { parseAndValidateSelect } from "./parser.ts";
 import { FROM_WIRE_TEXT, kindForOid, wireCell, wireReader } from "./wire-values.ts";
 
@@ -241,7 +247,14 @@ export async function executeReadOnly(
 
 export async function introspectSchema(pool: SQL, dbId: DbId): Promise<SchemaCatalog> {
   const result = await pool.unsafe<unknown[][]>(CATALOG_SQL, CATALOG_PARAMS).values();
-  const { keywords, tables } = decodeCatalog(result[0]?.[0]);
+  const decoded = decodeCatalog(result[0]?.[0]);
+  const lists = await Promise.all(
+    decoded.valueLists.map(
+      async ({ sql }) => (await pool.unsafe<unknown[][]>(sql).values())[0]?.[0],
+    ),
+  );
+  const { keywords } = decoded;
+  const tables = withValueLists(decoded.tables, decoded.valueLists, lists);
   const ident = (name: string): string =>
     /^[a-z_][a-z0-9_$]*$/.test(name) && !keywords.has(name) ? name : quoteIdent(name);
   return { dbId, ddl: tables.map((table) => renderTable(table, ident)).join("\n\n"), tables };
