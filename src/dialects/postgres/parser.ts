@@ -7,6 +7,7 @@ import type {
   SqlLiteral,
   SqlRejection,
 } from "../../types.ts";
+import { environmentRead, type UseKind } from "./environment.ts";
 
 type AstRecord = Readonly<Record<string, unknown>>;
 type LiteralContext = SqlLiteral["context"];
@@ -194,6 +195,32 @@ function rejectionFor(node: AstNode): SqlRejection | null {
   return null;
 }
 
+type NamedUse = readonly [UseKind, unknown];
+const USE_BY_TAG: Readonly<Record<string, (body: AstRecord) => NamedUse>> = {
+  FuncCall: (body) => ["function", lastName(body["funcname"])],
+  SQLValueFunction: (body) => ["keyword", body["op"]],
+  ColumnRef: (body) => ["column", lastName(body["fields"])],
+  // (t).xmin reads a system column through the row.
+  A_Indirection: (body) => ["column", lastName(body["indirection"])],
+  RangeVar: (body) => ["relation", body["schemaname"] === undefined ? body["relname"] : null],
+};
+
+// A cast, a typed literal and a column definition all name their type in typeName.
+function namedUses({ tag, body }: AstNode): NamedUse[] {
+  const type: NamedUse = ["type", lastName(field(body["typeName"], "names"))];
+  const use = USE_BY_TAG[tag]?.(body);
+  return use === undefined ? [type] : [use, type];
+}
+
+// The exploration gate allows these reads. The grader's audit of a submission refuses them.
+function environmentReads(nodes: readonly AstNode[]): string[] {
+  const reads = nodes.flatMap(namedUses).flatMap(([kind, name]) => {
+    const read = typeof name === "string" ? environmentRead(kind, name) : null;
+    return read === null ? [] : [read];
+  });
+  return [...new Set(reads)].sort();
+}
+
 function referencedTables(nodes: readonly AstNode[]): string[] {
   const cteNames = new Set(
     nodes.filter((node) => node.tag === "CommonTableExpr").map((node) => node.body["ctename"]),
@@ -378,6 +405,7 @@ export async function parseAndValidateSelect(
       hasLimit: hasLimit(statement.value),
       literals: literals(nodes),
       features: FEATURE_RULES.filter(([, matches]) => matches(nodes)).map(([tag]) => tag),
+      environmentReads: environmentReads(nodes),
     },
   };
 }

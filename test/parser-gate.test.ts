@@ -35,3 +35,44 @@ test.each([
   const keys = parsed.ok ? parsed.value.orderByKeys : [];
   expect(keys.map((key) => key.outputIndex ?? key.outputName ?? null)).toEqual(expected);
 });
+
+const CTE_MASK =
+  "WITH pg_class AS (SELECT 1 AS n) SELECT (SELECT relname FROM pg_class LIMIT 1) FROM t";
+const CLOCK = "SELECT now(), CURRENT_DATE, LOCALTIMESTAMP(3), clock_timestamp() FROM t";
+const LOOKALIKES =
+  "SELECT regexp_replace(a, 'x', 'y'), regr_slope(a, b), inet_merge(c, d), a::text FROM t";
+const BY_ROW = "SELECT c.xmin, (c).tableoid, (c.*).ctid FROM t c";
+const TYPED =
+  "SELECT 'x'::regclass, regtype 'int4', '{t}'::pg_catalog.regclass[] FROM json_to_record('{}') AS r(a regproc)";
+// One name from each refused family, then every function that the audit refuses by its own name.
+const REFUSED_CALLS = [
+  ..."pg_relation_size _pg_truetypid current_database inet_client_addr inet_server_port".split(" "),
+  ..."txid_current to_regclass has_table_privilege regclassout session_user system_user".split(" "),
+  ..."getpgusername getdatabaseencoding get_current_ts_config version obj_description".split(" "),
+  ..."col_description shobj_description format_type oidvectortypes row_security_active".split(" "),
+  ..."mxid_age nextval currval lastval setval".split(" "),
+];
+const CALLS = `SELECT ${REFUSED_CALLS.map((name) => `pg_catalog."${name}"()`).join(", ")} FROM t`;
+const CALLED = REFUSED_CALLS.map((name) => `function ${name}`).toSorted();
+
+// The exploration gate accepts every one of these. The list is what the grader's audit refuses.
+test.each([
+  [CLOCK, []],
+  [LOOKALIKES, []],
+  ["SELECT * FROM pg_catalog.pg_class JOIN information_schema.tables ON true", []],
+  [CALLS, CALLED],
+  [
+    "SELECT session_user, CURRENT_SCHEMA, user, current_role FROM t",
+    "current_role current_schema session_user user".split(" ").map((name) => `keyword ${name}`),
+  ],
+  [TYPED, ["type regclass", "type regproc", "type regtype"]],
+  [BY_ROW, ["column ctid", "column tableoid", "column xmin"]],
+  [
+    "SELECT reltuples FROM pg_class, PG_Stat_User_Tables",
+    ["relation pg_class", "relation pg_stat_user_tables"],
+  ],
+  [CTE_MASK, ["relation pg_class"]],
+])("%p reads %p besides table rows", async (sql, reads) => {
+  const parsed = await parseAndValidateSelect(sql);
+  expect(parsed.ok ? parsed.value.environmentReads : parsed.error).toEqual(reads);
+});

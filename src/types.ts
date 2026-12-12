@@ -105,12 +105,15 @@ export interface SqlLiteral {
   readonly column: string | null;
 }
 
+// environmentReads lists what the query reads besides table rows: the session, the catalogs,
+// statistics, storage or its own text. Exploration may. A graded submission may not.
 export interface SqlAstInfo {
   readonly tables: readonly string[];
   readonly orderByKeys: readonly OrderByKey[];
   readonly hasLimit: boolean;
   readonly literals: readonly SqlLiteral[];
   readonly features: readonly SqlFeatureTag[];
+  readonly environmentReads?: readonly string[];
 }
 
 export interface SqlRejection {
