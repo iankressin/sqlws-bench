@@ -1,7 +1,9 @@
 import { stat } from "node:fs/promises";
+import path from "node:path";
 import type {
   ExecOutcome,
   ProviderId,
+  Result,
   SandboxCommand,
   SandboxHandle,
   SandboxRunner,
@@ -23,6 +25,19 @@ const SANDBOX_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/;
 
 const MAX_POLICY_CHECK_BYTES = 16 * 1024;
 const UNLISTED_HOSTS = ["example.com", "api.groq.com"] as const;
+
+export const SANDBOX_TEMPLATE = "sqlbench-agents:v1";
+const COMPILE_TIMEOUT_MS = 10 * 60_000;
+const BUILD_TEMPLATE_TIMEOUT_MS = 60 * 60_000;
+const TEMPLATE_BUILD_ENV = ["GROK_URL", "GROK_SHA256", "AGY_URL", "AGY_SHA256", "HERMES_REF"];
+const BUILD_TEMPLATE_SCRIPT = path.join(import.meta.dir, "../../sandbox-kit/build-template.sh");
+// The gate binary runs in the template image, which docker builds for its server architecture.
+const BUN_TARGETS: Readonly<Record<string, string>> = {
+  arm64: "bun-linux-arm64",
+  aarch64: "bun-linux-arm64",
+  amd64: "bun-linux-x64",
+  x86_64: "bun-linux-x64",
+};
 
 type ProviderHosts = { readonly api: string; readonly denied: readonly string[] };
 
@@ -344,4 +359,68 @@ export function createSbxSandboxRunner(options: { readonly spawn: SpawnFn }): Sa
 
     destroy,
   };
+}
+
+interface HostToolSpec {
+  readonly argv: readonly string[];
+  readonly cwd: string;
+  readonly timeoutMs: number;
+}
+
+// The child inherits this process's environment, which is how build-template.sh gets its inputs.
+export async function execHostTool(spec: HostToolSpec) {
+  const pipes = { stdin: "ignore", stdout: "pipe", stderr: "pipe", killSignal: "SIGKILL" } as const;
+  const proc = Bun.spawn([...spec.argv], { ...pipes, cwd: spec.cwd, timeout: spec.timeoutMs });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return { exitCode, stdout, stderr };
+}
+
+// Runs a host tool, returns its stdout, and throws when the tool fails.
+type ToolRunner = (argv: readonly string[], timeoutMs: number) => Promise<string>;
+
+// sbx prints a sha256 on the template's row only for some image stores, so a missing digest is
+// recorded as unresolved instead of failing the run.
+export async function describeSbx(
+  run: ToolRunner,
+): Promise<{ readonly sbxVersion: string; readonly templateDigest: string }> {
+  const sbxVersion = await run([SBX, "version"], SBX_COMMAND_TIMEOUT_MS);
+  const listArgv = [SBX, "template", "ls", "--digests", "--no-trunc"];
+  const listing = await run(listArgv, SBX_COMMAND_TIMEOUT_MS);
+  const [name = SANDBOX_TEMPLATE] = SANDBOX_TEMPLATE.split(":");
+  const row = listing.split("\n").find((line) => line.includes(name));
+  const digest = /sha256:[0-9a-f]{64}/.exec(row ?? "")?.[0];
+  return { sbxVersion, templateDigest: digest ?? `unresolved (${SANDBOX_TEMPLATE})` };
+}
+
+interface TemplateBuild {
+  readonly run: ToolRunner;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly entryFile: string;
+  readonly binaryDir: string;
+  readonly caCertPath: string;
+}
+
+export async function buildSandboxTemplate(
+  build: TemplateBuild,
+): Promise<Result<{ readonly binary: string; readonly target: string }, string>> {
+  const missing = TEMPLATE_BUILD_ENV.filter((name) => (build.env[name] ?? "") === "");
+  if (missing.length > 0) {
+    return { ok: false, error: `env: ${missing.join(", ")}: expected the template build inputs` };
+  }
+  const archProbe = ["docker", "version", "--format", "{{.Server.Arch}}"];
+  const arch = (await build.run(archProbe, SBX_COMMAND_TIMEOUT_MS)).trim();
+  const target = BUN_TARGETS[arch];
+  if (target === undefined) {
+    return { ok: false, error: `docker server architecture ${arch} has no bun compile target` };
+  }
+  const binary = path.join(build.binaryDir, `sqlbench-${target}`);
+  const compile = ["build", "--compile", `--target=${target}`, build.entryFile];
+  await build.run([process.execPath, ...compile, "--outfile", binary], COMPILE_TIMEOUT_MS);
+  const script = [BUILD_TEMPLATE_SCRIPT, binary, build.caCertPath, SANDBOX_TEMPLATE];
+  await build.run(["bash", ...script], BUILD_TEMPLATE_TIMEOUT_MS);
+  return { ok: true, value: { binary, target } };
 }

@@ -415,3 +415,25 @@ export async function checkHarnessVersion(
   const seen = `${JSON.stringify(outcome)} with banner ${JSON.stringify(banner.trim())}`;
   return { ok: false, error: `${id} --version was rejected: ${seen}` };
 }
+
+// One sandbox answers for every CLI harness the presets use. None is created when they use none.
+export async function probeHarnessVersions(
+  runner: T.SandboxRunner,
+  presets: readonly T.AgentPreset[],
+  spec: T.SandboxSpec,
+): Promise<T.Result<Readonly<Record<string, string>>, string>> {
+  const ids = presets.flatMap(({ harness }) => (harness.kind === "cli" ? [harness.id] : []));
+  if (ids.length === 0) return { ok: true, value: {} };
+  const sandbox = await runner.create(spec);
+  try {
+    const versions: Record<string, string> = {};
+    for (const id of new Set(ids)) {
+      const version = await checkHarnessVersion(runner, sandbox, id);
+      if (!version.ok) return version;
+      versions[id] = version.value;
+    }
+    return { ok: true, value: versions };
+  } finally {
+    await runner.destroy(sandbox);
+  }
+}
