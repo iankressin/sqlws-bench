@@ -50,7 +50,8 @@ interface Loaded {
 }
 
 // FLEX labels answers to a question, not equivalence to gold, so only these labels are proofs.
-const PROVEN_DATASETS: readonly string[] = ["sqleq", "parseval"];
+// ParSEval's labels hold on its real data, not on every row its schema allows, so it only reports.
+const PROVEN_DATASETS: readonly string[] = ["sqleq"];
 
 const pairSchema = (index: number): string => `pair_${index}`;
 

@@ -87,6 +87,9 @@ const ranks = (rows: readonly Row[], name: string, rank: (row: Row, at: number) 
 // toSorted is stable, so tied rows keep the order the scan read them in.
 const byG = (rows: readonly Row[]): Row[] => rows.toSorted((a, b) => a.g - b.g);
 const idDesc = (rows: readonly Row[]): Row[] => rows.toSorted((a, b) => b.id - a.id);
+// Of ids 1 to 5 this hash puts 4 first, a row that neither the stored order nor its reverse leads.
+const hash = ({ id }: Row): number => (2 * id) % 7;
+const byHash = (rows: readonly Row[]): Row[] => rows.toSorted((a, b) => hash(a) - hash(b));
 const firstIfV1 = (rows: readonly Row[]) =>
   ids(
     byG(rows)
@@ -108,6 +111,8 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
   limited: (db) => firstIfV1(stored(db)),
   // The same over SELECT DISTINCT *, whose hash aggregate orders rows by value, not by storage.
   distinct: (db) => firstIfV1(idDesc(stored(db))),
+  // The same over SELECT DISTINCT *, read in the order of its hash aggregate.
+  hashed: (db) => firstIfV1(byHash(stored(db))),
   // SELECT id, row_number() OVER (ORDER BY g) AS rn FROM t
   numbered: (db) => numbered(byG(stored(db))),
   // The same over (SELECT * FROM t ORDER BY id DESC) AS s
@@ -140,6 +145,14 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
   },
   // SELECT id FROM t
   ids: (db) => ids(stored(db)),
+  // SELECT id FROM t LIMIT 2
+  firstTwo: (db) => ids(stored(db).slice(0, 2)),
+  // SELECT id FROM t WHERE id IN ((SELECT min(id) FROM t), (SELECT max(id) FROM t))
+  ends: (db) => {
+    const all = stored(db).map(({ id }) => id);
+    const end = (id: number): boolean => id === Math.min(...all) || id === Math.max(...all);
+    return ids(stored(db).filter(({ id }) => end(id)));
+  },
   // SELECT DISTINCT t.id FROM t JOIN note ON note.tid = t.id
   noted: (db) => ids(stored(db).filter(({ id }) => noted(db).has(id))),
   // SELECT id FROM t WHERE NOT EXISTS (SELECT FROM note WHERE note.tid = t.id)
@@ -196,23 +209,32 @@ const ROW_ORDER = unjudged("the gold result depends on row order");
 
 const SHARE_OFF = refutedOn("share", "shareOff", FLOOR[1]);
 const MAX_FIRST = refutedOn("ranked", "rankedIfMaxFirst", FLOOR[1]);
+// Of six ids, only a fifth rotation stores the two ends first.
+const PAST_CAP = refutedOn("firstTwo", "ends", FLOOR[4]);
 
-// Each row ends with the evaluator calls: one per probe, plus one per instance where the
-// candidate diverged, which reads every query again over every table in reverse.
+// Each row ends with the evaluator calls: one per probe, and where the candidate diverged, one
+// with every table reversed, then one per rotation while a gold result moves.
 const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
   ["LIMIT 1 over ties against DISTINCT", ask("limited", "distinct", V1), survived(2), 8],
+  [
+    "LIMIT 1 over five ties against a hashed DISTINCT",
+    ask("limited", "hashed", V1),
+    survived(4),
+    9,
+  ],
+  ["a candidate only a rotation past the cap would match", ask("firstTwo", "ends"), PAST_CAP, 24],
   ["row_number over ties against a subquery", ask("numbered", "numberedDesc"), survived(1), 9],
   ["row_number where the gold ranks ties alike", ask("ranked", "numbered"), RANKED, 3],
   ["ties a hidden sort key orders", ask("sorted", "sortedDesc", SORTED), survived(1), 9],
   ["a gold alternative that never runs", ask("ranked absent", "numbered"), RANKED, 3],
   ["a gold that numbers rows in stored order", ask("share", "shareDesc"), ROW_ORDER, 9],
   ["a candidate equal to the gold query", ask("limited", "limited", V1), survived(5), 5],
-  ["a wrong candidate on rows numbered in stored order", ask("share", "shareOff"), SHARE_OFF, 3],
+  ["a wrong candidate on rows numbered in stored order", ask("share", "shareOff"), SHARE_OFF, 6],
   [
     "a wrong candidate beside a gold that runs only reversed",
     ask("ranked firstId", "numbered"),
     RANKED,
-    3,
+    6,
   ],
   [
     "a candidate equal to a gold that runs only reversed",
@@ -224,7 +246,7 @@ const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
     "a candidate right only when stored in reverse",
     ask("ranked share", "rankedIfMaxFirst"),
     MAX_FIRST,
-    3,
+    6,
   ],
 ];
 

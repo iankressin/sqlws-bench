@@ -66,6 +66,8 @@ const CORPUS: Readonly<Record<string, string>> = {
     parsevalRow("tpch", 1, "True", "SELECT n_name FROM nation WHERE 1 = n_nationkey"),
     parsevalRow("tpch", 2, "False", "SELECT n_name FROM nation WHERE n_nationkey > 1"),
     parsevalRow("mystery", 3, "True", "SELECT n_name FROM nation"),
+    // Labelled equivalent, although rows the schema allows tell the two queries apart.
+    parsevalRow("tpch", 4, "True", "SELECT n_name FROM nation WHERE n_nationkey > 1"),
     "",
   ].join("\n"),
 };
@@ -120,14 +122,15 @@ describe("verify-scorer against postgres:17", () => {
     if (root !== "") await rm(root, { recursive: true, force: true });
   });
 
-  test("tallies each dataset, and a FLEX disagreement alone does not fail the check", async () => {
+  test("tallies each dataset, and a FLEX or ParSEval disagreement does not fail the check", async () => {
     const { code, lines } = await verify({});
     expect(lines).toEqual([
       "note: parseval: no schema file is known for mystery; its pairs are left out",
       'flex: {"unsoundRefutations":1,"keptEquivalent":0,"refutedDifferent":1,"keptDifferent":0,"skipped":0,"precision":0.5,"recall":1}',
       "flex: refuted equivalent pair bird:2",
       'sqleq: {"unsoundRefutations":0,"keptEquivalent":2,"refutedDifferent":1,"keptDifferent":0,"skipped":1,"precision":1,"recall":1}',
-      'parseval: {"unsoundRefutations":0,"keptEquivalent":1,"refutedDifferent":1,"keptDifferent":0,"skipped":0,"precision":1,"recall":1}',
+      'parseval: {"unsoundRefutations":1,"keptEquivalent":1,"refutedDifferent":1,"keptDifferent":0,"skipped":0,"precision":0.5,"recall":1}',
+      "parseval: refuted equivalent pair tpch:4",
     ]);
     expect(code).toBe(0);
   });
