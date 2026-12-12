@@ -60,6 +60,10 @@ const tall = (pair: string, pairs = 10_000): string => `${pair}; `.repeat(pairs 
 const FOUR = tall("1 1 0 0; 0 0 1 1");
 const FORTY = tall(`1${" 0".repeat(39)}; 0${" 1".repeat(39)}`);
 const SCORES = "10 A; 10 B; 5 C";
+// The first two columns hold the same bag of ids, so finding the rotation takes three judgments.
+const ROTATED = Array.from({ length: 90_000 }, (_, i) => [i, (i * 7 + 3) % 90_000, 2 * i]);
+const ROTATED_GOLD = ROTATED.map(([a, b, c]) => `${a} ${b} ${c}`).join("; ");
+const ROTATED_PRED = ROTATED.map(([a, b, c]) => `${c} ${a} ${b}`).join("; ");
 // A search the budget fails to cut runs for minutes, so the limit only has to tell a hang from
 // a busy host. The cut-off rows assert the budget itself through the detail text.
 const HANG_GUARD_MS = 10_000;
@@ -108,6 +112,7 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected, T.Ord
   ["a cut-off search over 2 rows", SIX_ONES, FIVE_ONES, "value_mismatch, cut off"],
   ["a cut-off search over 20,000 rows", FOUR, FORTY, "column_mismatch, cut off"],
   ["swapped look-alike columns", tall("1 0 x; 0 1 y", 2e4), tall("0 1 x; 1 0 y", 2e4), "strict"],
+  ["rotated look-alike columns over 90,000 rows", ROTATED_GOLD, ROTATED_PRED, "strict"],
   ["tied rows may swap", SCORES, "10 B; 10 A; 5 C", "strict", [key(0)]],
   ["a tie group may not move", SCORES, "5 C; 10 A; 10 B", "order_mismatch", [key(0)]],
   ["no ORDER BY ignores order", SCORES, "5 C; 10 A; 10 B", "strict", []],

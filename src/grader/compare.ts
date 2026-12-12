@@ -2,9 +2,10 @@ import type { CanonicalTable, CanonicalValue, MismatchCategory, OrderByKey } fro
 
 const RELATIVE_TOLERANCE = 1e-5;
 const ABSOLUTE_TOLERANCE = 1e-6;
-// Enough for five judged mappings over 50,000 rows. Spending it all measured 0.2 to 0.6 s.
-const MAX_COLUMN_MAPPING_ROW_COMPARISONS = 250_000;
-const CUT_OFF_DETAIL = `column mapping search cut off after ${MAX_COLUMN_MAPPING_ROW_COMPARISONS} row comparisons`;
+// Enough for five judged mappings over 50,000 rows. Spending it all measured 0.2 to 0.6 s. Larger
+// tables get five judged mappings too, so the row count alone cannot cut a correct result off.
+const MIN_COLUMN_MAPPING_ROW_COMPARISONS = 250_000;
+const MIN_JUDGED_MAPPINGS = 5;
 
 export type TableComparison =
   | { readonly strictEx: true; readonly relaxedEx: true }
@@ -263,6 +264,9 @@ function explore(search: MappingSearch, mapping: Mapping): void {
   }
 }
 
+const mappingBudget = (gold: Prepared): number =>
+  Math.max(MIN_COLUMN_MAPPING_ROW_COMPARISONS, MIN_JUDGED_MAPPINGS * gold.rows.length);
+
 function searchMapping(gold: Prepared, pred: Prepared, keys: readonly OrderByKey[]): Searched {
   if (pred.width < gold.width || pred.rows.length !== gold.rows.length) {
     return { verdict: "rows_differ", cutOff: false };
@@ -273,7 +277,7 @@ function searchMapping(gold: Prepared, pred: Prepared, keys: readonly OrderByKey
   const search: MappingSearch = {
     ...compared,
     candidates: candidateColumns(gold, pred),
-    rowComparisonsLeft: MAX_COLUMN_MAPPING_ROW_COMPARISONS,
+    rowComparisonsLeft: mappingBudget(gold),
     best: "rows_differ",
   };
   explore(search, []);
@@ -318,6 +322,8 @@ export function compareTables(
   const { verdict, cutOff } = searchMapping(gold, pred, options.orderByKeys);
   if (verdict === "match" && gold.width === pred.width) return { strictEx: true, relaxedEx: true };
   const [mismatch, found] = describeMismatch(gold, pred, verdict);
-  const detail = cutOff ? CUT_OFF_DETAIL : found;
+  const detail = cutOff
+    ? `column mapping search cut off after ${mappingBudget(gold)} row comparisons`
+    : found;
   return { strictEx: false, relaxedEx: verdict === "match", mismatch, detail };
 }
