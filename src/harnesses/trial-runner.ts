@@ -285,6 +285,7 @@ const GATE_CODES = {
   sql_rejected: true,
   db_error: true,
   timeout: true,
+  gateway_fault: true,
 } as const satisfies Choices<T.GateError["code"]>;
 const SUBMISSION_KINDS = {
   sealed: true,

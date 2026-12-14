@@ -7,6 +7,7 @@ import {
   startGatewayServer,
   UPSTREAM_BASES,
 } from "../src/gateway/server.ts";
+import { runGateClient } from "../src/sandbox/gate-client.ts";
 import type * as T from "../src/types.ts";
 import { isDbId, isTrialToken } from "../src/types.ts";
 
@@ -38,18 +39,24 @@ const ADAPTER: T.DialectAdapter = {
   evalOnSyntheticInstance: unused,
   close: () => Promise.resolve(),
 };
+const SELECT_AST = { tables: [], orderByKeys: [], hasLimit: false, literals: [], features: [] };
+const CRASHING: T.DialectAdapter = {
+  ...ADAPTER,
+  parseAndValidateSelect: () => Promise.resolve({ ok: true, value: SELECT_AST }),
+  executeReadOnly: () => Promise.reject(new Error("adapter crashed")),
+};
 
 const running: GatewayServer[] = [];
 let serial = 0;
 afterEach(() => Promise.all(running.splice(0).map((gateway) => gateway.stop())));
 
-async function rig(upstream: () => Response) {
+async function rig(upstream: () => Response, adapter = ADAPTER) {
   serial += 1;
   const token = brand(isTrialToken, `trial_${serial.toString(16).padStart(32, "f")}`);
   const gateway = await startGatewayServer({
     clock: { nowNs: () => 0n },
     fetch: () => Promise.resolve(upstream()),
-    dialects: () => ADAPTER,
+    dialects: () => adapter,
     providerKeys: { anthropic: "real-anthropic" },
     execCaps: EXPLORATORY_EXEC_CAPS,
     upstreamBases: UPSTREAM_BASES,
@@ -179,6 +186,21 @@ test("the DB gate refuses a body over its cap without waiting for the rest", asy
     [declared, chunked].map((sent) => rawExchange(gateway.port, sent, PROMPT_REPLY_MS)),
   );
   expect(replies).toEqual(["HTTP/1.1 400 Bad Request", "HTTP/1.1 400 Bad Request"]);
+});
+
+test("a gateway fault reaches the agent's gate client as gateway_fault, not db_error", async () => {
+  const { gateway, token } = await rig(() => new Response(null), CRASHING);
+  const out: string[] = [];
+  const code = await runGateClient({
+    argv: ["query", "SELECT 1"],
+    gateUrl: `http://127.0.0.1:${gateway.port}`,
+    token,
+    fetch: (request) => fetch(request),
+    readFile: unused,
+    write: (text) => void out.push(text),
+  });
+  const said = "sqlbench: gateway_fault: Gateway fault: adapter crashed\n";
+  expect([code, out.join("")]).toEqual([1, said]);
 });
 
 test("the LLM proxy forwards only allowlisted upstream response headers", async () => {

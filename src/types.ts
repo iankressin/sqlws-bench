@@ -203,7 +203,8 @@ export type GateSqlRequest = { readonly sql: string };
 
 type TrialDenial = "unknown_trial" | "trial_sealed" | "budget_exhausted" | "mode_forbidden";
 export interface GateError {
-  readonly code: TrialDenial | "bad_request" | "sql_rejected" | "db_error" | "timeout";
+  readonly code:
+    TrialDenial | "bad_request" | "sql_rejected" | "db_error" | "timeout" | "gateway_fault";
   readonly message: string;
 }
 

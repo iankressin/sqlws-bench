@@ -54,6 +54,7 @@ const STATUS_BY_CODE: Readonly<Record<T.GateError["code"], number>> = {
   sql_rejected: 400,
   db_error: 400,
   timeout: 504,
+  gateway_fault: 500,
 };
 
 test.each(Object.entries(STATUS_BY_CODE))("%s exits 1 with one line", async (code, status) => {

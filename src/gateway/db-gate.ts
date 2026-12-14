@@ -45,6 +45,7 @@ const STATUS: Readonly<Record<GateError["code"], number>> = {
   sql_rejected: 400,
   db_error: 400,
   timeout: 504,
+  gateway_fault: 500,
 };
 
 const DB_ERROR_CODES: Readonly<Record<DbError["kind"], GateError["code"]>> = {
