@@ -31,16 +31,20 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
         "@earendil-works/pi-coding-agent@${PI_VERSION}" \
     && npm cache clean --force
 
-# grok and agy ship as single native executables; the build pins each by checksum.
+# grok ships as one native executable, and agy as a tar.gz that holds one named antigravity.
+# The build pins each download by checksum.
 RUN set -eu; \
     fetch() { \
         test -n "$2" && test -n "$3" || { echo "$1 needs a URL and a SHA-256 build arg" >&2; exit 1; }; \
-        curl --proto '=https' --tlsv1.2 -fsSL "$2" -o "/usr/local/bin/$1"; \
-        echo "$3  /usr/local/bin/$1" | sha256sum -c -; \
-        chmod 0755 "/usr/local/bin/$1"; \
+        curl --proto '=https' --tlsv1.2 -fsSL "$2" -o "$4"; \
+        echo "$3  $4" | sha256sum -c -; \
     }; \
-    fetch grok "${GROK_URL:-}" "${GROK_SHA256:-}"; \
-    fetch agy "${AGY_URL:-}" "${AGY_SHA256:-}"
+    fetch grok "${GROK_URL:-}" "${GROK_SHA256:-}" /usr/local/bin/grok; \
+    chmod 0755 /usr/local/bin/grok; \
+    fetch agy "${AGY_URL:-}" "${AGY_SHA256:-}" /tmp/agy.tar.gz; \
+    tar -xzf /tmp/agy.tar.gz -C /tmp antigravity; \
+    install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
+    rm /tmp/agy.tar.gz /tmp/antigravity
 
 RUN test -n "${HERMES_REF:-}" \
     && python3 -m venv /opt/hermes \

@@ -4,7 +4,8 @@
 #
 # usage: build-template.sh <linux sqlbench binary> <gateway CA cert> [template tag]
 # Required environment: GROK_URL GROK_SHA256 AGY_URL AGY_SHA256 HERMES_REF.
-# Each URL must point at a single Linux executable for this host's architecture.
+# GROK_URL names a Linux executable and AGY_URL a tar.gz that holds one named antigravity,
+# both for this host's architecture. AGY_SHA256 is the checksum of the tar.gz.
 set -euo pipefail
 
 fail() {
