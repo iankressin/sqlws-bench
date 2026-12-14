@@ -8,6 +8,7 @@ import { expandDefogGold, ingestDefog } from "../src/corpus/defog.ts";
 import * as M from "../src/corpus/manifest.ts";
 import { ingestPostgresAir, postgresAirComments, splitPgDump } from "../src/corpus/postgres-air.ts";
 import * as P from "../src/corpus/prepare.ts";
+import { referenceMismatch } from "../src/corpus/reference.ts";
 import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
 import type * as T from "../src/types.ts";
@@ -175,7 +176,7 @@ test("reference results compare the way dbolympics' own checker does", () => {
   ];
   const table: T.CanonicalTable = { columns: [], rows: [row] };
   const reference = '9.43347|0.1000|2023-01-03 09:00:00.41114|t||{"a": [1, 2], "b": 1}'.split("|");
-  const mismatch = (...rows: string[][]) => P.referenceMismatch(table, rows);
+  const mismatch = (...rows: string[][]) => referenceMismatch(table, rows);
   expect(mismatch(["9007199254740993", ...reference])).toBeNull();
   expect(mismatch(["9007199254740992", ...reference])).toStartWith("row 1: ");
   expect(mismatch(["9007199254740993", "9.4346", ...reference.slice(1)])).not.toBeNull();
