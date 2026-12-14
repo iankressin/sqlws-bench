@@ -21,11 +21,14 @@ function envDbUrl(env: Readonly<Record<string, string | undefined>>, key: string
 }
 
 export function parseHostEnv(env: Readonly<Record<string, string | undefined>>): HostEnv {
-  const providerKeys: Partial<Record<T.ProviderId, string>> = {};
+  const keys: Partial<Record<T.ProviderId, string>> = {};
   for (const provider of keysOf(PROVIDER_IDS)) {
     const value = env[`${provider.toUpperCase()}_API_KEY`];
-    if (value !== undefined && value !== "") providerKeys[provider] = value;
+    if (value !== undefined && value !== "") keys[provider] = value;
   }
+  const { anthropic: key, ...others } = keys;
+  const providerKeys: ProviderKeys =
+    key === undefined ? others : { ...others, anthropic: { kind: "api_key", key } };
   const adminUrl = envDbUrl(env, "BENCH_PG_ADMIN_URL");
   const readOnlyUrl = envDbUrl(env, "BENCH_PG_READONLY_URL");
   if ((adminUrl === null) !== (readOnlyUrl === null)) {

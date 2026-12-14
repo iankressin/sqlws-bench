@@ -139,7 +139,8 @@ test("one-hour cache writes are metered apart from 5-minute ones and priced at t
   const start = { type: "message_start", message: { id: "msg_1", model, usage } };
   const fetch: T.FetchFn = () =>
     Promise.resolve(new Response(sse(start), { headers: { "content-type": "text/event-stream" } }));
-  const deps = { clock: { nowNs: () => 0n }, fetch, providerKeys: { anthropic: "real" } };
+  const anthropic = { kind: "api_key", key: "real" } as const;
+  const deps = { clock: { nowNs: () => 0n }, fetch, providerKeys: { anthropic } };
   const meter = createWireMeter();
   const upstreamUrl = new URL(`${UPSTREAM_BASES.anthropic}/v1/messages`);
   for (const _call of [1, 2]) {

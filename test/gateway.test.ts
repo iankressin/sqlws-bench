@@ -27,7 +27,10 @@ const W1: Readonly<Record<string, readonly [base: string, rest: string, auth: st
   openrouter: ["https://openrouter.ai/api", "/v1/chat/completions", "authorization"],
   gemini: ["https://generativelanguage.googleapis.com", GEMINI_STREAM, "x-goog-api-key"],
 };
-const KEYS = Object.fromEntries(Object.keys(W1).map((provider) => [provider, `real-${provider}`]));
+const KEYS = {
+  ...Object.fromEntries(Object.keys(W1).map((provider) => [provider, `real-${provider}`])),
+  anthropic: { kind: "api_key", key: "real-anthropic" },
+} as const;
 
 const A_START = `event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","model":"${DATED}","usage":{"input_tokens":12,"cache_creation_input_tokens":300,"cache_read_input_tokens":2048,"output_tokens":1}}}\n\n`;
 const A_END = `event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"SELECT 'café 日本'"}}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":57}}\n\n`;

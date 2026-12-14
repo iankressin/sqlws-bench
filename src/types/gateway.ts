@@ -9,7 +9,13 @@ import type {
   TrialToken,
 } from "../types.ts";
 
-export type ProviderKeys = Readonly<Partial<Record<ProviderId, string>>>;
+export type AnthropicCredential =
+  | { readonly kind: "api_key"; readonly key: string }
+  | { readonly kind: "subscription"; readonly token: string };
+
+export type ProviderKeys = Readonly<
+  Partial<Record<Exclude<ProviderId, "anthropic">, string>> & { anthropic?: AnthropicCredential }
+>;
 
 export type GateSqlRequest = { readonly sql: string };
 
