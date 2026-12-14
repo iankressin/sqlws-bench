@@ -23,13 +23,13 @@ type Layer =
   { readonly kind: SimpleLayerKind } | { readonly kind: "dialect-impl"; readonly dialect: string };
 
 const EXACT_FILE_LAYERS = new Map<string, SimpleLayerKind>([
-  ["src/types.ts", "types"],
-  ["src/config.ts", "config"],
-  ["src/cli.ts", "cli"],
   ["src/dialects/registry.ts", "dialect-registry"],
 ]);
 
 const FOLDER_LAYERS = new Map<string, SimpleLayerKind>([
+  ["types", "types"],
+  ["config", "config"],
+  ["cli", "cli"],
   ["corpus", "corpus"],
   ["gateway", "gateway"],
   ["sandbox", "sandbox"],
@@ -85,8 +85,14 @@ function classifyLayer(relPath: string): Layer | undefined {
   if (parts[1] === "dialects" && parts[2] !== undefined) {
     return { kind: "dialect-impl", dialect: parts[2] };
   }
-  const folder = parts[1] !== undefined ? FOLDER_LAYERS.get(parts[1]) : undefined;
+  // src/<layer>.ts belongs to the same layer as src/<layer>/.
+  const folder = FOLDER_LAYERS.get((parts[1] ?? "").replace(/\.ts$/, ""));
   return folder !== undefined ? { kind: folder } : undefined;
+}
+
+function reportUnlayered(relPath: string, out: PolicyViolation[]): void {
+  if (!relPath.startsWith("src/")) return;
+  out.push({ file: relPath, line: 1, rule: "layer-dag", message: "File is in no known layer." });
 }
 
 function isAllowedInternalImport(from: Layer, targetRel: string): boolean {
@@ -124,7 +130,10 @@ function checkLayerAndImports(
   }
 
   const layer = classifyLayer(relPath);
-  if (layer === undefined) return;
+  if (layer === undefined) {
+    reportUnlayered(relPath, out);
+    return;
+  }
 
   for (let i = 0; i < lines.length; i += 1) {
     const raw = lines[i] ?? "";
@@ -207,8 +216,7 @@ function checkCommentAndCodeHygiene(
   lines: readonly string[],
   out: PolicyViolation[],
 ): void {
-  const isEnvAllowed =
-    !relPath.startsWith("src/") || relPath === "src/cli.ts" || relPath === "src/config.ts";
+  const isEnvAllowed = !relPath.startsWith("src/") || /^src\/(cli|config)(\.ts$|\/)/.test(relPath);
   const needsMonotonicClock =
     relPath.startsWith("src/gateway/") || relPath.startsWith("src/harnesses/");
   let consecutiveLineComments = 0;
@@ -325,7 +333,7 @@ function auditCodePart(
       file: relPath,
       line: lineNo,
       rule: "boundary-env-only",
-      message: "Read environment variables only in src/cli.ts or src/config.ts.",
+      message: "Read environment variables only in src/cli and src/config (.ts or folder).",
     });
   }
   if (needsMonotonicClock && /\b(?:Date|performance)\.now\s*\(/.test(codePart)) {
