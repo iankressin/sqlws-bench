@@ -17,7 +17,7 @@ import {
   parseJson,
   str,
   text,
-} from "./run-files.ts";
+} from "../types/json.ts";
 
 type FailedStage = Exclude<T.Correctness["stage"], "verified_ex">;
 type ErrorAt<S extends FailedStage> = Extract<T.Correctness, { readonly stage: S }>["error"];

@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import { decodeJson } from "../types/json.ts";
 import { ingestBird } from "./bird.ts";
 import { ingestDefog } from "./defog.ts";
 import {
@@ -96,11 +97,7 @@ function jsonEqual(a: unknown, b: unknown): boolean {
 function parseJson(text: string): T.Result<unknown, string> {
   const trimmed = text.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return { ok: false, error: "not JSON" };
-  try {
-    return { ok: true, value: JSON.parse(trimmed) };
-  } catch (error) {
-    return { ok: false, error: String(error) };
-  }
+  return decodeJson(trimmed);
 }
 
 // Each rule returns null when it does not apply to the pair; the first verdict wins.

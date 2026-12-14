@@ -1,7 +1,8 @@
 import path from "node:path";
 import type * as T from "../types.ts";
 import type { ExecOutcome } from "../types/sandbox.ts";
-import { connectMcp, decodeJson, isJsonList, isJsonObject, postRequest } from "./mcp-client.ts";
+import { decodeJson, isJsonList, isJsonObject, type JsonObject } from "../types/json.ts";
+import { connectMcp, postRequest } from "./mcp-client.ts";
 
 const HOST_GATEWAY = "127.0.0.1";
 const HOST_GATEWAY_ORIGIN = `http://${HOST_GATEWAY}`;
@@ -14,7 +15,6 @@ const MAX_TOOL_OUTPUT_CHARS = 65_536;
 const MAX_TOOL_NAME_CHARS = 64;
 const ANTHROPIC_VERSION = "2023-06-01";
 
-type JsonObject = Readonly<Record<string, unknown>>;
 type ApiAgentSpec = Extract<T.HarnessSpec, { readonly kind: "api-agent" }>;
 
 interface ToolDef {

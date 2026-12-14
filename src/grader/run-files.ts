@@ -3,6 +3,20 @@ import path from "node:path";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isRunId } from "../types.ts";
+import {
+  child,
+  type Choices,
+  fail,
+  list,
+  type Node,
+  node,
+  nullable,
+  num,
+  oneOf,
+  parseJson,
+  str,
+  text,
+} from "../types/json.ts";
 
 export const RUN_FILES = {
   config: "config.json",
@@ -10,14 +24,6 @@ export const RUN_FILES = {
   trials: "trials.jsonl",
   grades: "grades.jsonl",
 } as const;
-
-type JsonObject = Readonly<Record<string, unknown>>;
-export type Choices<K extends string> = Readonly<Record<K, true>>;
-// where is the path of value inside its file, such as grades.jsonl:3.correctness.
-export interface Node {
-  readonly where: string;
-  readonly value: JsonObject;
-}
 
 const PROFILES: Choices<T.ExecutionProfile> = { smoke: true, core: true, full: true };
 const ACCESS_MODES: Choices<T.AccessMode> = { "live-db": true, "schema-only": true };
@@ -45,62 +51,6 @@ const API_STYLES: Choices<T.ApiStyle> = {
   "anthropic-messages": true,
   gemini: true,
 };
-
-export function fail(where: string, problem: string): never {
-  throw new Error(`${where}: ${problem}`);
-}
-
-function isObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function node(value: unknown, where: string): Node {
-  return isObject(value) ? { where, value } : fail(where, "expected an object");
-}
-
-export const child = (n: Node, key: string): Node => node(n.value[key], `${n.where}.${key}`);
-
-export function text(value: unknown, where: string): string {
-  return typeof value === "string" ? value : fail(where, "expected a string");
-}
-
-export const str = (n: Node, key: string): string => text(n.value[key], `${n.where}.${key}`);
-
-export function num(n: Node, key: string): number {
-  const value = n.value[key];
-  const finite = typeof value === "number" && Number.isFinite(value);
-  return finite ? value : fail(`${n.where}.${key}`, "expected a finite number");
-}
-
-export function bool(n: Node, key: string): boolean {
-  const value = n.value[key];
-  return typeof value === "boolean" ? value : fail(`${n.where}.${key}`, "expected a boolean");
-}
-
-export function nullable<V>(n: Node, key: string, read: (n: Node, key: string) => V): V | null {
-  return n.value[key] === null ? null : read(n, key);
-}
-
-export function items<V>(
-  value: unknown,
-  where: string,
-  read: (item: unknown, at: string) => V,
-): V[] {
-  if (!Array.isArray(value)) return fail(where, "expected a list");
-  return value.map((item: unknown, index) => read(item, `${where}[${index}]`));
-}
-
-export function list<V>(n: Node, key: string, read: (item: unknown, at: string) => V): V[] {
-  return items(n.value[key], `${n.where}.${key}`, read);
-}
-
-export function choice<K extends string>(value: unknown, where: string, choices: Choices<K>): K {
-  for (const known in choices) if (known === value) return known;
-  return fail(where, `expected one of ${Object.keys(choices).join("|")}`);
-}
-
-export const oneOf = <K extends string>(n: Node, key: string, choices: Choices<K>): K =>
-  choice(n.value[key], `${n.where}.${key}`, choices);
 
 function stringMap(n: Node): Readonly<Record<string, string>> {
   return Object.fromEntries(Object.keys(n.value).map((key) => [key, str(n, key)]));
@@ -157,16 +107,6 @@ function runConfig(n: Node): RunConfigSnapshot {
     harnessVersions: stringMap(child(n, "harnessVersions")),
     dbSettings: stringMap(child(n, "dbSettings")),
   };
-}
-
-export function parseJson(source: string, where: string): Node {
-  try {
-    const value: unknown = JSON.parse(source);
-    return node(value, where);
-  } catch (cause) {
-    if (cause instanceof SyntaxError) throw new Error(`${where}: invalid JSON`, { cause });
-    throw cause;
-  }
 }
 
 export async function readRunConfig(file: string): Promise<RunConfigSnapshot> {

@@ -4,10 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
-import * as Mcp from "../src/harnesses/mcp-client.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import type * as T from "../src/types.ts";
 import type { SandboxCommand, SandboxRunner, SandboxSpec } from "../src/types/sandbox.ts";
+import { isJsonObject } from "../src/types/json.ts";
 import { isTrialToken } from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -15,7 +15,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
   return raw;
 }
 
-const at = (value: unknown, key: string) => (Mcp.isJsonObject(value) ? value[key] : undefined);
+const at = (value: unknown, key: string) => (isJsonObject(value) ? value[key] : undefined);
 const toolNames = (body: unknown) =>
   [at(body, "tools")].flat().map((tool) => at(tool, "name") ?? at(at(tool, "function"), "name"));
 const failureOf = (run: Promise<unknown>) => run.then(() => "resolved", String);

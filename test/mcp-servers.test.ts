@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { parseProfilesToml } from "../src/config.ts";
-import { connectMcp, isJsonObject } from "../src/harnesses/mcp-client.ts";
+import { connectMcp } from "../src/harnesses/mcp-client.ts";
+import { isJsonObject } from "../src/types/json.ts";
 
 const ROOTS = { baseDir: "/bench", homeDir: "/h" };
 const withServer = (spec: string): string =>

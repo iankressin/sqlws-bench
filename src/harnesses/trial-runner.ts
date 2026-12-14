@@ -3,9 +3,22 @@ import type * as T from "../types.ts";
 import type { CostFn } from "../types/run.ts";
 import type { ExecOutcome, SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
+import {
+  child,
+  type Choices,
+  decodeJson,
+  fail,
+  list,
+  type Node,
+  node,
+  nullable,
+  num,
+  oneOf,
+  str,
+  text,
+} from "../types/json.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
-import { decodeJson, isJsonList, isJsonObject } from "./mcp-client.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
@@ -256,14 +269,6 @@ export function createTrialAppender(file: string): (record: T.TrialRecord) => Pr
   };
 }
 
-type JsonObject = Readonly<Record<string, unknown>>;
-type Choices<K extends string> = Readonly<Record<K, true>>;
-
-interface Node {
-  readonly where: string;
-  readonly value: JsonObject;
-}
-
 const STATS_PROVENANCE = {
   wire_verified: true,
   cli_stream_unverified: true,
@@ -299,42 +304,6 @@ const TAINT_KINDS = {
   blocked_egress: true,
 } as const satisfies Choices<T.TaintReason["kind"]>;
 const COST_KINDS = { priced: true, unpriced: true } as const satisfies Choices<T.TrialCost["kind"]>;
-
-function fail(where: string, problem: string): never {
-  throw new Error(`${where}: ${problem}`);
-}
-
-function node(value: unknown, where: string): Node {
-  return isJsonObject(value) ? { where, value } : fail(where, "expected an object");
-}
-
-const child = (n: Node, key: string): Node => node(n.value[key], `${n.where}.${key}`);
-
-function str(n: Node, key: string): string {
-  const value = n.value[key];
-  return typeof value === "string" ? value : fail(`${n.where}.${key}`, "expected a string");
-}
-
-function num(n: Node, key: string): number {
-  const value = n.value[key];
-  const finite = typeof value === "number" && Number.isFinite(value);
-  return finite ? value : fail(`${n.where}.${key}`, "expected a finite number");
-}
-
-function nullable<V>(n: Node, key: string, read: (n: Node, key: string) => V): V | null {
-  return n.value[key] === null ? null : read(n, key);
-}
-
-function items(n: Node, key: string): readonly unknown[] {
-  const value = n.value[key];
-  return isJsonList(value) ? value : fail(`${n.where}.${key}`, "expected a list");
-}
-
-function oneOf<K extends string>(n: Node, key: string, choices: Choices<K>): K {
-  const value = n.value[key];
-  for (const choice in choices) if (choice === value) return choice;
-  return fail(`${n.where}.${key}`, `expected one of ${Object.keys(choices).join("|")}`);
-}
 
 function usageByModel(n: Node): T.UsageByModel {
   const usage = (u: Node): T.ModelTokenUsage => ({
@@ -375,17 +344,17 @@ function dbCall(n: Node): T.DbCallEntry {
 function ledger(n: Node): T.TrialLedger {
   const sub = child(n, "submission");
   const kind = oneOf(sub, "kind", SUBMISSION_KINDS);
-  const list = <V>(key: string, read: (item: Node) => V): readonly V[] =>
-    items(n, key).map((item, i) => read(node(item, `${n.where}.${key}[${i}]`)));
+  const nodes = <V>(key: string, read: (item: Node) => V): readonly V[] =>
+    list(n, key, (item, at) => read(node(item, at)));
   return {
     usageByModel: usageByModel(child(n, "usageByModel")),
-    trajectory: list("trajectory", dbCall),
+    trajectory: nodes("trajectory", dbCall),
     ttfsMs: nullable(n, "ttfsMs", num),
     ttfqMs: num(n, "ttfqMs"),
     llmNetworkMs: num(n, "llmNetworkMs"),
     dbExecMs: num(n, "dbExecMs"),
     submission: kind === "none" ? { kind } : { kind, sql: str(sub, "sql") },
-    taintReasons: list("taintReasons", (r) => ({
+    taintReasons: nodes("taintReasons", (r) => ({
       kind: oneOf(r, "kind", TAINT_KINDS),
       detail: str(r, "detail"),
     })),
@@ -394,10 +363,7 @@ function ledger(n: Node): T.TrialLedger {
 
 function trialCost(n: Node): T.TrialCost {
   if (oneOf(n, "kind", COST_KINDS) === "priced") return { kind: "priced", usd: num(n, "usd") };
-  const models = items(n, "models").map((model) =>
-    typeof model === "string" ? model : fail(`${n.where}.models`, "expected strings"),
-  );
-  return { kind: "unpriced", models };
+  return { kind: "unpriced", models: list(n, "models", text) };
 }
 
 function trialRecord(n: Node): T.TrialRecord {

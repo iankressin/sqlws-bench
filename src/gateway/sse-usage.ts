@@ -1,39 +1,26 @@
-import type { ModelTokenUsage, Result } from "../types.ts";
+import type { ModelTokenUsage } from "../types.ts";
+import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
 
 const MAX_BUFFERED_CHARS = 8 * 1024 * 1024;
 const EVENT_STREAM = "text/event-stream";
 const DATA_FIELD = "data:";
 const EVENT_END = /\r?\n\r?\n/;
 
-type JsonRecord = Readonly<Record<string, unknown>>;
 type Buckets = Omit<ModelTokenUsage, "requestCount">;
 
-export function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function decodeJson(text: string): Result<unknown, string> {
-  try {
-    const value: unknown = JSON.parse(text);
-    return { ok: true, value };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-function child(record: JsonRecord | null, key: string): JsonRecord | null {
+function child(record: JsonObject | null, key: string): JsonObject | null {
   const value = record?.[key];
-  return isRecord(value) ? value : null;
+  return isJsonObject(value) ? value : null;
 }
 
-function count(record: JsonRecord | null, key: string): number {
+function count(record: JsonObject | null, key: string): number {
   const value = record?.[key];
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 interface WireFamily {
-  readonly locate: (event: JsonRecord) => { readonly model: unknown; readonly usage: unknown };
-  readonly buckets: (usage: JsonRecord) => Buckets;
+  readonly locate: (event: JsonObject) => { readonly model: unknown; readonly usage: unknown };
+  readonly buckets: (usage: JsonObject) => Buckets;
 }
 
 const ANTHROPIC: WireFamily = {
@@ -74,10 +61,10 @@ const GEMINI: WireFamily = {
   },
 };
 
-function firstChoiceUsage(root: JsonRecord): unknown {
+function firstChoiceUsage(root: JsonObject): unknown {
   const choices = root["choices"];
   const first: unknown = Array.isArray(choices) ? choices[0] : undefined;
-  return isRecord(first) ? first["usage"] : undefined;
+  return isJsonObject(first) ? first["usage"] : undefined;
 }
 
 const OPENAI: WireFamily = {
@@ -110,7 +97,7 @@ const OPENAI: WireFamily = {
 };
 
 // The response shape picks the family, so a compatibility endpoint on any provider still meters.
-function familyOf(event: JsonRecord): WireFamily {
+function familyOf(event: JsonObject): WireFamily {
   const type = event["type"];
   if (typeof type === "string" && type.startsWith("message")) return ANTHROPIC;
   if ("usageMetadata" in event || "modelVersion" in event) return GEMINI;
@@ -134,15 +121,15 @@ export function createUsageParser(contentType: string | null): UsageParser {
   let eventData: string[] = [];
   let overflowed = false;
   let model: string | null = null;
-  let usage: JsonRecord = {};
+  let usage: JsonObject = {};
   let family = OPENAI;
 
   function absorb(value: unknown): void {
-    if (!isRecord(value)) return;
+    if (!isJsonObject(value)) return;
     const matched = familyOf(value);
     const found = matched.locate(value);
     if (typeof found.model === "string" && found.model !== "") model = found.model;
-    if (!isRecord(found.usage)) return;
+    if (!isJsonObject(found.usage)) return;
     // Anthropic splits usage across message_start and message_delta, so later fields override.
     usage = { ...usage, ...found.usage };
     family = matched;
@@ -201,9 +188,9 @@ function isUsageChunk(event: string): boolean {
     .filter((line) => line.startsWith(DATA_FIELD))
     .map((line) => line.slice(DATA_FIELD.length));
   const chunk = decodeJson(data.join("\n"));
-  if (!chunk.ok || !isRecord(chunk.value)) return false;
+  if (!chunk.ok || !isJsonObject(chunk.value)) return false;
   const { choices, usage } = chunk.value;
-  return Array.isArray(choices) && choices.length === 0 && isRecord(usage);
+  return Array.isArray(choices) && choices.length === 0 && isJsonObject(usage);
 }
 
 // Relays each whole event except the usage chunk, holding back only the event still arriving.

@@ -1,4 +1,5 @@
 import type { FetchFn, GateError, GateQueryData, GateSqlRequest, Result } from "../types.ts";
+import { decodeJson, isJsonObject } from "../types/json.ts";
 
 const GATE_REQUEST_TIMEOUT_MS = 120_000;
 const EXIT_OK = 0;
@@ -14,7 +15,6 @@ type Verb = "query" | "explain" | "submit";
 type SqlSource =
   | { readonly kind: "inline"; readonly sql: string }
   | { readonly kind: "file"; readonly path: string };
-type Fields = Readonly<Record<string, unknown>>;
 
 export interface GateClientOptions {
   readonly argv: readonly string[];
@@ -40,10 +40,6 @@ const GATE_ERROR_CODES: Readonly<Record<GateError["code"], true>> = {
 // Quote any text a reader could mistake for SQL NULL, or that would break the column layout.
 const NEEDS_QUOTES = /^null$|^"|^\s|\s$|[|\p{Cc}]/iu;
 
-function isFields(value: unknown): value is Fields {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function isCellRow(value: unknown, width: number): value is readonly (string | null)[] {
   return (
     Array.isArray(value) &&
@@ -57,7 +53,7 @@ function isStringList(value: unknown): value is readonly string[] {
 }
 
 function decodeQueryData(value: unknown): GateQueryData | null {
-  if (!isFields(value)) return null;
+  if (!isJsonObject(value)) return null;
   const { columns, rows, truncated, execMs, queriesRemaining } = value;
   if (!isStringList(columns) || !Array.isArray(rows) || typeof truncated !== "boolean") return null;
   if (typeof execMs !== "number" || typeof queriesRemaining !== "number") return null;
@@ -97,13 +93,13 @@ const RENDER_SUCCESS: Readonly<Record<Verb, (value: unknown) => string | null>> 
     return data === null ? null : renderTable(data);
   },
   explain: (value) => {
-    if (!isFields(value)) return null;
+    if (!isJsonObject(value)) return null;
     const { planSummary, execMs } = value;
     if (typeof planSummary !== "string" || typeof execMs !== "number") return null;
     return `${planSummary}\n(planned in ${execMs} ms)\n`;
   },
   submit: (value) =>
-    isFields(value) && typeof value["sealedAtNs"] === "string"
+    isJsonObject(value) && typeof value["sealedAtNs"] === "string"
       ? "Submitted. The trial is sealed and accepts no further queries.\n"
       : null,
 };
@@ -113,28 +109,20 @@ function isGateCode(value: unknown): value is GateError["code"] {
 }
 
 function decodeGateError(value: unknown): GateError | null {
-  if (!isFields(value)) return null;
+  if (!isJsonObject(value)) return null;
   const { code, message } = value;
   return isGateCode(code) && typeof message === "string" ? { code, message } : null;
 }
 
-function parseJson(text: string): Result<unknown, string> {
-  try {
-    return { ok: true, value: JSON.parse(text) };
-  } catch (error) {
-    return { ok: false, error: errorText(error) };
-  }
-}
-
 // The outer error says why the body is not a gate envelope at all.
 function decodeEnvelope(text: string): Result<Result<unknown, GateError>, string> {
-  const parsed = parseJson(text);
+  const parsed = decodeJson(text);
   if (!parsed.ok) return parsed;
   const body = parsed.value;
-  if (isFields(body) && body["ok"] === true && "value" in body) {
+  if (isJsonObject(body) && body["ok"] === true && "value" in body) {
     return { ok: true, value: { ok: true, value: body["value"] } };
   }
-  const error = isFields(body) && body["ok"] === false ? decodeGateError(body["error"]) : null;
+  const error = isJsonObject(body) && body["ok"] === false ? decodeGateError(body["error"]) : null;
   if (error === null) return { ok: false, error: "expected a gate response envelope" };
   return { ok: true, value: { ok: false, error } };
 }

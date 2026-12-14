@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { computeCostUsd, parsePricingToml } from "../src/config.ts";
 import { createWireMeter, proxyLlmRequest, readWireMeter } from "../src/gateway/llm-proxy.ts";
 import { UPSTREAM_BASES } from "../src/gateway/server.ts";
-import { isRecord } from "../src/gateway/sse-usage.ts";
 import type * as T from "../src/types.ts";
+import { isJsonObject } from "../src/types/json.ts";
 
 const MODEL = "gpt-6.2-sol";
 const CHAT = "/v1/chat/completions";
@@ -54,10 +54,10 @@ function inPieces(text: string, step: number): ReadableStream<Uint8Array> {
 // choice, and the others only when include_usage is true, in a chunk with no choices.
 async function answer(request: Request, step: number): Promise<Response> {
   const sent: unknown = await request.json();
-  const body = isRecord(sent) ? sent : {};
+  const body = isJsonObject(sent) ? sent : {};
   if (body["stream"] !== true) return Response.json(COMPLETION);
   const options = body["stream_options"];
-  const asked = isRecord(options) && options["include_usage"] === true;
+  const asked = isJsonObject(options) && options["include_usage"] === true;
   const chunks: object[] = [asked ? NULLED : CHUNK];
   if (request.url.startsWith(UPSTREAM_BASES.openrouter)) chunks.push(ROUTER_USAGE);
   else if (asked) chunks.push(USAGE_CHUNK);

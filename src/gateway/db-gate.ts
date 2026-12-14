@@ -18,7 +18,7 @@ import type {
   TrialLedger,
   TrialRegistration,
 } from "../types.ts";
-import { decodeJson, isRecord } from "./sse-usage.ts";
+import { decodeJson, isJsonObject } from "../types/json.ts";
 
 const NS_PER_MS = 1_000_000;
 const MICROS_PER_MS = 1_000n;
@@ -168,7 +168,8 @@ async function readCappedBody(request: Request): Promise<string | null> {
 async function readSql(request: Request): Promise<Result<string, GateError>> {
   const body = await readCappedBody(request);
   const decoded = body === null ? null : decodeJson(body);
-  const sql = decoded?.ok === true && isRecord(decoded.value) ? decoded.value["sql"] : undefined;
+  const sql =
+    decoded?.ok === true && isJsonObject(decoded.value) ? decoded.value["sql"] : undefined;
   if (typeof sql === "string" && sql.length <= MAX_SQL_CHARS) return { ok: true, value: sql };
   const message = `Send a JSON body {"sql": "SELECT ..."} of at most ${MAX_SQL_CHARS} characters.`;
   return { ok: false, error: { code: "bad_request", message } };

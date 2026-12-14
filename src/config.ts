@@ -1,6 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type * as T from "./types.ts";
+import { type Choices, isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
 
 const AGENTS_FILE = "agents.toml";
 const PROFILES_FILE = "profiles.toml";
@@ -19,9 +20,7 @@ const POSTGRES_URL = /^postgres(?:ql)?:\/\/\S+$/;
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
-type Keys<K extends string> = Readonly<Record<K, true>>;
-
-const PROVIDERS: Keys<T.ProviderId> = {
+const PROVIDERS: Choices<T.ProviderId> = {
   anthropic: true,
   openai: true,
   xai: true,
@@ -29,7 +28,7 @@ const PROVIDERS: Keys<T.ProviderId> = {
   moonshot: true,
   openrouter: true,
 };
-const CLI_HARNESSES: Keys<T.CliHarnessId> = {
+const CLI_HARNESSES: Choices<T.CliHarnessId> = {
   "claude-code": true,
   codex: true,
   "gemini-cli": true,
@@ -38,14 +37,14 @@ const CLI_HARNESSES: Keys<T.CliHarnessId> = {
   agy: true,
   hermes: true,
 };
-const API_STYLES: Keys<T.ApiStyle> = {
+const API_STYLES: Choices<T.ApiStyle> = {
   "openai-chat": true,
   "openai-responses": true,
   "anthropic-messages": true,
   gemini: true,
 };
-const EXECUTION_PROFILES: Keys<T.ExecutionProfile> = { smoke: true, core: true, full: true };
-const ACCESS_MODES: Keys<T.AccessMode> = { "live-db": true, "schema-only": true };
+const EXECUTION_PROFILES: Choices<T.ExecutionProfile> = { smoke: true, core: true, full: true };
+const ACCESS_MODES: Choices<T.AccessMode> = { "live-db": true, "schema-only": true };
 const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
@@ -82,15 +81,12 @@ export type CliCommand =
   | { readonly kind: "grade"; readonly runDir: string; readonly compareRunDirs: readonly string[] }
   | { readonly kind: "report"; readonly runDir: string };
 
-type Table = Readonly<Record<string, unknown>>;
-type Choices<K extends string> = Readonly<Record<K, unknown>>;
-
 // A Node is one TOML table or the parsed argv flags. seen records the keys a parser read, so
 // finish can reject a misspelled key instead of ignoring it.
 interface Node {
   readonly file: string;
   readonly prefix: string;
-  readonly table: Table;
+  readonly table: JsonObject;
   readonly seen: Set<string>;
 }
 
@@ -103,15 +99,7 @@ function fail(node: Node, key: string, problem: string): never {
   throw new ConfigError(`${node.file}: ${node.prefix}${key}: ${problem}, got ${got}`);
 }
 
-function isTable(value: unknown): value is Table {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isList(value: unknown): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-function keysOf<K extends string>(table: Choices<K>): readonly K[] {
+function keysOf<K extends string>(table: Readonly<Record<K, unknown>>): readonly K[] {
   const keys: K[] = [];
   for (const key in table) keys.push(key);
   return keys;
@@ -150,7 +138,7 @@ function num(node: Node, key: string, range: { min: number; max: number; whole: 
 
 function strList(node: Node, key: string): readonly string[] {
   const value = take(node, key) ?? [];
-  if (!isList(value)) fail(node, key, "expected a list of non-empty strings");
+  if (!isJsonList(value)) fail(node, key, "expected a list of non-empty strings");
   const items = value.filter((item): item is string => typeof item === "string" && item !== "");
   if (items.length !== value.length) fail(node, key, "expected a list of non-empty strings");
   return items;
@@ -165,7 +153,12 @@ function strMap(node: Node, key: string): Readonly<Record<string, string>> {
   return Object.fromEntries(entries);
 }
 
-function keyOf<K extends string>(table: Choices<K>, node: Node, key: string, fallback?: K): K {
+function keyOf<K extends string>(
+  table: Readonly<Record<K, unknown>>,
+  node: Node,
+  key: string,
+  fallback?: K,
+): K {
   const value = take(node, key);
   if (value === undefined && fallback !== undefined) return fallback;
   const hit = keysOf(table).find((candidate) => candidate === value);
@@ -174,7 +167,7 @@ function keyOf<K extends string>(table: Choices<K>, node: Node, key: string, fal
 
 function child(node: Node, key: string): Node {
   const value = take(node, key) ?? {};
-  if (!isTable(value)) fail(node, key, "expected a table");
+  if (!isJsonObject(value)) fail(node, key, "expected a table");
   return { file: node.file, prefix: `${node.prefix}${key}.`, table: value, seen: new Set() };
 }
 
@@ -193,7 +186,7 @@ function parseToml(file: string, text: string): Node {
   } catch (cause) {
     throw new ConfigError(`${file}: invalid TOML syntax`, { cause });
   }
-  if (!isTable(root)) throw new ConfigError(`${file}: expected a top-level TOML table`);
+  if (!isJsonObject(root)) throw new ConfigError(`${file}: expected a top-level TOML table`);
   return { file, prefix: "", table: root, seen: new Set() };
 }
 
