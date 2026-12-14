@@ -312,6 +312,15 @@ function describeMismatch(
     : ["row_count_mismatch", counts];
 }
 
+// A key that SELECT * hides carries only its column's name, which the gold result's header places.
+function placedKeys(keys: readonly OrderByKey[], gold: CanonicalTable): OrderByKey[] {
+  return keys.map((key) => {
+    if (key.outputIndex !== null || key.outputName === undefined) return key;
+    const named = gold.columns.flatMap(({ name }, at) => (name === key.outputName ? [at] : []));
+    return named.length === 1 ? { ...key, outputIndex: named[0] ?? null } : key;
+  });
+}
+
 export function compareTables(
   goldTable: CanonicalTable,
   predTable: CanonicalTable,
@@ -319,7 +328,8 @@ export function compareTables(
 ): TableComparison {
   const gold = prepare(goldTable);
   const pred = prepare(predTable);
-  const { verdict, cutOff } = searchMapping(gold, pred, options.orderByKeys);
+  const keys = placedKeys(options.orderByKeys, goldTable);
+  const { verdict, cutOff } = searchMapping(gold, pred, keys);
   if (verdict === "match" && gold.width === pred.width) return { strictEx: true, relaxedEx: true };
   const [mismatch, found] = describeMismatch(gold, pred, verdict);
   const detail = cutOff

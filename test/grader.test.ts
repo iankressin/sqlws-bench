@@ -59,6 +59,10 @@ const tall = (pair: string, pairs = 10_000): string => `${pair}; `.repeat(pairs 
 const FOUR = tall("1 1 0 0; 0 0 1 1");
 const FORTY = tall(`1${" 0".repeat(39)}; 0${" 1".repeat(39)}`);
 const SCORES = "10 A; 10 B; 5 C";
+const NAMED_SCORES = `score name => ${SCORES}`;
+const TWO_SCORES = `score score => ${SCORES}`;
+const BY_SCORE: T.OrderByKey[] = [{ ...key(null), outputName: "score" }];
+const BY_NAME: T.OrderByKey[] = [{ ...key(1), outputName: "score" }];
 // The first two columns hold the same bag of ids, so finding the rotation takes three judgments.
 const ROTATED = Array.from({ length: 90_000 }, (_, i) => [i, (i * 7 + 3) % 90_000, 2 * i]);
 const ROTATED_GOLD = ROTATED.map(([a, b, c]) => `${a} ${b} ${c}`).join("; ");
@@ -116,6 +120,17 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected, T.Ord
   ["a tie group may not move", SCORES, "5 C; 10 A; 10 B", "order_mismatch", [key(0)]],
   ["no ORDER BY ignores order", SCORES, "5 C; 10 A; 10 B", "strict", []],
   ["a hidden sort key proves no ties", SCORES, "10 B; 10 A; 5 C", "order_mismatch", [key(null)]],
+  [
+    "a key the gold header names ties its rows",
+    NAMED_SCORES,
+    "10 B; 10 A; 5 C",
+    "strict",
+    BY_SCORE,
+  ],
+  ["a named key still orders", NAMED_SCORES, "5 C; 10 A; 10 B", "order_mismatch", BY_SCORE],
+  ["a name held twice places no key", TWO_SCORES, "10 B; 10 A; 5 C", "order_mismatch", BY_SCORE],
+  ["a name the header lacks places no key", SCORES, "10 B; 10 A; 5 C", "order_mismatch", BY_SCORE],
+  ["a key with a position keeps it", NAMED_SCORES, "10 B; 10 A; 5 C", "order_mismatch", BY_NAME],
   ["a hidden sort key accepts the gold order", SCORES, SCORES, "strict", [key(0), key(null)]],
   ["tied rows swap under a column permutation", SCORES, "B 10; A 10; C 5", "strict", [key(0)]],
 ];

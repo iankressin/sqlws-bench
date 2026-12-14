@@ -3,7 +3,6 @@ import type {
   CanonicalValue,
   Correctness,
   DbError,
-  OrderByKey,
   SchemaCatalog,
   SqlAstInfo,
   SqlLiteral,
@@ -164,18 +163,9 @@ export function auditSubmission(submission: ExecutedSubmission): AuditFailure | 
   return hardcoded ? "hardcoded_literal" : null;
 }
 
-// A key that SELECT * hides carries only its column's name, which the gold result's header places.
-function placedKeys({ ast, table }: GoldRun): OrderByKey[] {
-  return ast.orderByKeys.map((key) => {
-    if (key.outputIndex !== null || key.outputName === undefined) return key;
-    const named = table.columns.flatMap(({ name }, at) => (name === key.outputName ? [at] : []));
-    return named.length === 1 ? { ...key, outputIndex: named[0] ?? null } : key;
-  });
-}
-
 function compareToGolds(submission: ExecutedSubmission): TableComparison {
   const compare = (gold: GoldRun): TableComparison =>
-    compareTables(gold.table, submission.table, { orderByKeys: placedKeys(gold) });
+    compareTables(gold.table, submission.table, { orderByKeys: gold.ast.orderByKeys });
   const [primary, ...alternatives] = submission.golds;
   let best = compare(primary);
   for (const gold of alternatives) {
