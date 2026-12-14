@@ -2,6 +2,15 @@ import type * as T from "../types.ts";
 import type { HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialKey, type TrialRecord } from "../types/trial.ts";
+import {
+  geomean,
+  groupBy,
+  mapNonEmpty,
+  mean,
+  nonEmpty,
+  type NonEmpty,
+  percentile,
+} from "./sample.ts";
 import { charged, TAINTED } from "./taint.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../types/grade.ts";
 
@@ -9,9 +18,7 @@ const RAW_AUGMENTATION = "raw";
 const MIN_LOGICAL_WORK = 1;
 const MEDIAN_PERCENT = 50;
 const P90_PERCENT = 90;
-const PERCENT_SCALE = 100;
 
-type NonEmpty<Item> = readonly [Item, ...Item[]];
 type Profiled = Extract<EfficiencyGrade, { readonly kind: "profiled" }>;
 
 export interface GradedTrial {
@@ -110,46 +117,6 @@ const DIFFICULTY_ORDER: Ranks<T.Difficulty> = { simple: 1, moderate: 2, hard: 3 
 function compareText(a: string, b: string): number {
   if (a < b) return -1;
   return a > b ? 1 : 0;
-}
-
-function nonEmpty<Item>(items: readonly Item[]): NonEmpty<Item> | null {
-  const [head, ...rest] = items;
-  return head === undefined ? null : [head, ...rest];
-}
-
-function mapNonEmpty<Item, Out>(items: NonEmpty<Item>, map: (item: Item) => Out): NonEmpty<Out> {
-  const [head, ...rest] = items;
-  return [map(head), ...rest.map(map)];
-}
-
-function groupBy<Item>(
-  items: readonly Item[],
-  keysOf: (item: Item) => readonly string[],
-): Map<string, [Item, ...Item[]]> {
-  const groups = new Map<string, [Item, ...Item[]]>();
-  for (const item of items) {
-    for (const key of keysOf(item)) {
-      const group = groups.get(key);
-      if (group === undefined) groups.set(key, [item]);
-      else group.push(item);
-    }
-  }
-  return groups;
-}
-
-function mean(values: NonEmpty<number>): number {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function geomean(values: NonEmpty<number>): number {
-  return Math.exp(mean(mapNonEmpty(values, Math.log)));
-}
-
-// Nearest rank: the smallest observed value with at least `percent` of the sample at or below it.
-function percentile(values: NonEmpty<number>, percent: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const rank = Math.max(1, Math.ceil((percent * sorted.length) / PERCENT_SCALE));
-  return sorted[rank - 1] ?? values[0];
 }
 
 export function entryLabel(key: TrialKey): string {
