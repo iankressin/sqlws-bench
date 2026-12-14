@@ -253,7 +253,7 @@ export async function cached(
 
 export interface PinnedUrl {
   readonly url: string;
-  readonly sha256: string | null;
+  readonly sha256: string;
 }
 
 async function fileSha256(file: string): Promise<string> {
@@ -276,11 +276,6 @@ export async function fetchPinned(
     }
   });
   const actual = await fileSha256(file);
-  if (pin.sha256 === null) {
-    throw new Error(
-      `${file}: no SHA-256 is pinned for ${pin.url}; check the file, then set sha256: "${actual}" in its PinnedUrl under src/corpus`,
-    );
-  }
   if (actual !== pin.sha256) {
     throw new Error(
       `${file}: SHA-256 mismatch for ${pin.url}: expected ${pin.sha256}, actual ${actual}`,

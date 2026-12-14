@@ -133,6 +133,9 @@ export interface ExecCaps {
   readonly maxBytes: number;
 }
 
+// The grader cancels a submitted query after this long, so prepare holds the fastest gold to it.
+export const SUBMISSION_EXEC_TIMEOUT_MS = 30_000;
+
 export interface QueryResult {
   readonly table: CanonicalTable;
   readonly truncated: boolean;

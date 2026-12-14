@@ -1,4 +1,4 @@
-import { mkdir, readdir } from "node:fs/promises";
+import { cp, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { DbId } from "../types.ts";
 import {
@@ -38,6 +38,21 @@ const DBOLYMPICS_REPO = "dbolympics/dbolympics";
 const REFERENCE_DIR = "workload/results/sf1/through-2025-Q4";
 const OPTIMIZE_QUESTION =
   "Rewrite the baseline query so that it returns exactly the same result with less work on PostgreSQL 17.";
+// cargo reads none of these; workload alone is 2,056 files of queries and reference results.
+const UNCOPIED_CRATE_ENTRIES: ReadonlySet<string> = new Set(["target", ".git", "workload"]);
+
+type SourceEdit = { readonly file: string; readonly from: string; readonly to: string };
+
+// Upstream does not compile: these sites pass rng.pick's &&str where &str is expected. Dereferencing
+// draws the same random numbers, so the data still matches the reference CSVs.
+const DBOLYMPICS_EDITS: readonly SourceEdit[] = (
+  [
+    ["src/sim/people.rs", "Device::Desktop => rng.pick(DESKTOP),"],
+    ["src/sim/people.rs", "Device::Mobile => rng.pick(MOBILE),"],
+    ["src/sim/people.rs", "Device::Tablet => rng.pick(TABLET),"],
+    ["src/sim/merchant.rs", "d.push_str(rng.pick(&["],
+  ] as const
+).map(([file, from]) => ({ file, from, to: from.replace("rng.pick(", "*rng.pick(") }));
 
 // ParSEval's dsb and so pairs have no public data generator, so only these three load.
 const PARSEVAL_DATABASES: Readonly<
@@ -46,6 +61,12 @@ const PARSEVAL_DATABASES: Readonly<
   tpch: { ddl: "dss.sql", ri: "dss_ri.sql", data: "tpch" },
   tpcds: { ddl: "tpcds.sql", ri: "tpcds_ri.sql", data: "tpcds" },
   imdb_job: { ddl: "imdb_job.sql", ri: null, data: "imdb" },
+};
+
+// DuckDB's dsdgen spells store.s_tax_percentage; ParSEval's DDL keeps the TPC-DS spec's misspelling.
+const DUCKDB_GENERATORS: Readonly<Record<string, string>> = {
+  tpch: "CALL dbgen(sf=1);",
+  tpcds: "CALL dsdgen(sf=1); ALTER TABLE store RENAME COLUMN s_tax_percentage TO s_tax_precentage;",
 };
 
 // dbolympics' standard-SQL defaults, keyed by signature as in its bench/src/dialect.rs. PostgreSQL
@@ -147,9 +168,10 @@ async function parsevalData(
     });
     return { dir: csvDir, layout: "backslash_escaped" };
   }
-  const call = data === "tpch" ? "dbgen" : "dsdgen";
+  const generate = DUCKDB_GENERATORS[data];
+  if (generate === undefined) throw new Error(`parseval: no DuckDB generator for ${data}`);
   const csvDir = await cached(path.join(dir, "csv"), (tmp) => {
-    const sql = `INSTALL ${data}; LOAD ${data}; CALL ${call}(sf=1); EXPORT DATABASE ${quoteLiteral(tmp)} (FORMAT csv, HEADER true);`;
+    const sql = `INSTALL ${data}; LOAD ${data}; ${generate} EXPORT DATABASE ${quoteLiteral(tmp)} (FORMAT csv, HEADER true);`;
     return runChecked(context, {
       argv: ["duckdb", "-c", sql],
       cwd: dir,
@@ -213,11 +235,33 @@ async function ingestParseval(context: IngestContext): Promise<TrackIngest> {
   return { databases, tasks, quarantined, notes: [] };
 }
 
+export async function copyPatchedCrate(
+  source: string,
+  dest: string,
+  edits: readonly SourceEdit[],
+): Promise<void> {
+  const filter = (from: string) => !UNCOPIED_CRATE_ENTRIES.has(path.relative(source, from));
+  await cp(source, dest, { recursive: true, filter });
+  for (const edit of edits) {
+    const file = path.join(dest, edit.file);
+    const parts = (await Bun.file(file).text()).split(edit.from);
+    if (parts.length !== 2) {
+      const found = `found it ${parts.length - 1} times`;
+      const target = JSON.stringify(edit.from);
+      throw new Error(`${path.join(source, edit.file)}: expected ${target} once, ${found}`);
+    }
+    await Bun.write(file, parts.join(edit.to));
+  }
+}
+
 async function dbolympicsCsv(context: IngestContext, repo: string): Promise<string> {
   const dir = path.join(context.cacheDir, "dbolympics");
   const step = (timeoutMs: number, argv: (tmp: string) => string[]) => (tmp: string) =>
     runChecked(context, { argv: argv(tmp), cwd: dir, timeoutMs });
-  const manifest = path.join(repo, "Cargo.toml");
+  const crate = await cached(path.join(dir, "crate"), (tmp) =>
+    copyPatchedCrate(repo, tmp, DBOLYMPICS_EDITS),
+  );
+  const manifest = path.join(crate, "Cargo.toml");
   const build = ["cargo", "build", "--release", "--locked", "--bin", "dbolympics"];
   const target = await cached(
     path.join(dir, "target"),

@@ -1,5 +1,5 @@
 import type * as T from "../types.ts";
-import { decodeJson } from "../types/json.ts";
+import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import { ingestBird } from "./bird.ts";
 import { ingestDefog } from "./defog.ts";
 import {
@@ -14,17 +14,23 @@ import {
   writeTaskManifest,
 } from "./manifest.ts";
 import { ingestPostgresAir } from "./postgres-air.ts";
+import { referenceMismatch } from "./reference.ts";
 import { ingestTrack4 } from "./track4.ts";
 
 const BUILD_DATABASE_TIMEOUT_MS = 2 * 60 * 60_000;
 const GOLD_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 100_000, maxBytes: 64 << 20 };
+// goldSql[0] is the fastest gold. If the grader would cancel it, no submission can pass the task.
+const FASTEST_GOLD_CAPS: T.ExecCaps = { ...GOLD_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
+const SLOW_FASTEST_GOLD = `gold 1 runs past the grader's ${SUBMISSION_EXEC_TIMEOUT_MS} ms submission limit`;
 const COUNT_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 1, maxBytes: 1 << 10 };
 const HEADROOM_PROFILE: T.ProfileOptions = {
   warmupRuns: 1,
   measuredRuns: 3,
   timeoutMs: 5 * 60_000,
 };
+const ONE_WARM_RUN_PROFILE: T.ProfileOptions = { ...HEADROOM_PROFILE, measuredRuns: 1 };
 const HEADROOM_MIN_PAGES = 500;
+const GOLD_CONCURRENCY = 4;
 const HEADROOM_MIN_EXEC_MS = 25;
 const LARGE_TABLE_MIN_ROWS = 1000;
 const CORE_QUOTA: Readonly<Record<T.TrackId, number>> = {
@@ -60,119 +66,6 @@ const INGESTERS: Readonly<Record<T.TrackId, (context: IngestContext) => Promise<
 };
 
 export type Candidate = { readonly spec: Omit<T.TaskSpec, "profiles">; readonly core: boolean };
-
-const INTEGER = /^[+-]?\d+$/;
-const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
-const TIMESTAMP =
-  /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([+-]\d{2}(?::?\d{2})?)?$/;
-const REFERENCE_TOLERANCE = 1e-4;
-const TRUTH: ReadonlyMap<string, boolean> = new Map([
-  ["t", true],
-  ["true", true],
-  ["f", false],
-  ["false", false],
-]);
-
-function timestampKey(text: string): string | null {
-  const match = TIMESTAMP.exec(text);
-  if (match === null) return null;
-  const fraction = (match[3] ?? "").replace(/0+$/, "");
-  return `${match[1]} ${match[2]}${fraction === "" ? "" : `.${fraction}`}${match[4] ?? ""}`;
-}
-
-function close(expected: number, actual: number): boolean {
-  return Math.abs(actual - expected) <= REFERENCE_TOLERANCE * (1 + Math.abs(expected));
-}
-
-function jsonEqual(a: unknown, b: unknown): boolean {
-  if (typeof a === "number" && typeof b === "number") return close(a, b);
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return a === b;
-  const left = Object.entries(a);
-  const right = new Map(Object.entries(b));
-  return (
-    left.length === right.size && left.every(([k, v]) => right.has(k) && jsonEqual(v, right.get(k)))
-  );
-}
-
-function parseJson(text: string): T.Result<unknown, string> {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return { ok: false, error: "not JSON" };
-  return decodeJson(trimmed);
-}
-
-// Each rule returns null when it does not apply to the pair; the first verdict wins.
-const VALUE_RULES: readonly ((expected: string, actual: string) => boolean | null)[] = [
-  (e, a) => (/^(null)?$/i.test(e) && /^(null)?$/i.test(a) ? true : null),
-  (e, a) => {
-    const [te, ta] = [TRUTH.get(e.toLowerCase()), TRUTH.get(a.toLowerCase())];
-    return te === undefined || ta === undefined ? null : te === ta;
-  },
-  (e, a) => (INTEGER.test(e) && INTEGER.test(a) ? BigInt(e) === BigInt(a) : null),
-  (e, a) => (NUMBER.test(e) && NUMBER.test(a) ? close(Number(e), Number(a)) : null),
-  (e, a) => {
-    const [te, ta] = [timestampKey(e), timestampKey(a)];
-    return te === null || ta === null ? null : te === ta;
-  },
-  (e, a) => {
-    const [je, ja] = [parseJson(e), parseJson(a)];
-    return je.ok && ja.ok ? jsonEqual(je.value, ja.value) : null;
-  },
-];
-
-// Mirrors dbolympics' own checker (docs/NUMERICS.md), with the reference value as `expected`.
-function referenceValueMatches(expected: string, actual: string): boolean {
-  if (expected === actual) return true;
-  for (const rule of VALUE_RULES) {
-    const verdict = rule(expected, actual);
-    if (verdict !== null) return verdict;
-  }
-  return false;
-}
-
-function timestampText(micros: bigint): string {
-  const seconds = micros >= 0n ? micros / 1_000_000n : -((-micros + 999_999n) / 1_000_000n);
-  const fraction = String(micros - seconds * 1_000_000n).padStart(6, "0");
-  const iso = new Date(Number(seconds) * 1000).toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 19)}.${fraction}`;
-}
-
-function referenceText(value: T.CanonicalValue): string {
-  switch (value.kind) {
-    case "null":
-      return "";
-    case "bool":
-      return value.value ? "t" : "f";
-    case "float":
-      return String(value.value);
-    case "timestamp_utc":
-      return timestampText(BigInt(value.value));
-    case "int":
-    case "decimal":
-    case "text":
-    case "bytes":
-    case "date":
-    case "json":
-      return value.value;
-  }
-}
-
-export function referenceMismatch(
-  table: T.CanonicalTable,
-  expected: readonly (readonly string[])[],
-): string | null {
-  if (table.rows.length !== expected.length) {
-    return `${table.rows.length} rows, reference has ${expected.length}`;
-  }
-  for (const [i, row] of table.rows.entries()) {
-    const want = expected[i] ?? [];
-    const texts = row.map(referenceText);
-    const bad = texts.findIndex((text, j) => !referenceValueMatches(want[j] ?? "", text));
-    if (texts.length !== want.length || bad >= 0) {
-      return `row ${i + 1}: ${JSON.stringify(texts)}, reference has ${JSON.stringify(want)}`;
-    }
-  }
-  return null;
-}
 
 function apportion(quota: number): [T.Difficulty, number][] {
   const order: T.Difficulty[] = ["simple", "moderate", "hard"];
@@ -268,7 +161,11 @@ async function runGold(
   for (const [i, sql] of draft.goldSql.entries()) {
     const parsed = await adapter.parseAndValidateSelect(sql);
     if (!parsed.ok) return { ok: false, error: `gold ${i + 1} rejected: ${parsed.error.message}` };
-    const run = await adapter.executeReadOnly(draft.dbId, sql, GOLD_CAPS);
+    const caps = i === 0 ? FASTEST_GOLD_CAPS : GOLD_CAPS;
+    const run = await adapter.executeReadOnly(draft.dbId, sql, caps);
+    if (!run.ok && i === 0 && run.error.kind === "timeout") {
+      return { ok: false, error: SLOW_FASTEST_GOLD };
+    }
     if (!run.ok) return { ok: false, error: `gold ${i + 1} failed: ${run.error.message}` };
     if (run.value.truncated) return { ok: false, error: `gold ${i + 1} exceeds the result caps` };
     results.push({ ast: parsed.value, table: run.value.table });
@@ -298,28 +195,37 @@ function deriveDifficulty(features: readonly T.SqlFeatureTag[]): T.Difficulty {
   return features.length > 0 ? "moderate" : "simple";
 }
 
+async function profileBaseline(
+  adapter: T.DialectAdapter,
+  draft: TaskDraft,
+  options: T.ProfileOptions,
+): Promise<T.Result<T.WorkMetrics, string>> {
+  const sql = draft.baselineSql ?? draft.goldSql[0];
+  const work = await adapter.profileEfficiency(draft.dbId, sql, options);
+  return work.ok ? work : { ok: false, error: `baseline profile failed: ${work.error.message}` };
+}
+
+// A cold run can read a few more pages than a warm one, so the page check warms up as the full
+// profile does; only the time half needs the full profile's three runs.
 async function passesHeadroom(
   adapter: T.DialectAdapter,
   draft: TaskDraft,
 ): Promise<T.Result<void, string>> {
-  const work = await adapter.profileEfficiency(
-    draft.dbId,
-    draft.baselineSql ?? draft.goldSql[0],
-    HEADROOM_PROFILE,
-  );
-  if (!work.ok) return { ok: false, error: `baseline profile failed: ${work.error.message}` };
-  const { logicalWork, execMs } = work.value;
+  const once = await profileBaseline(adapter, draft, ONE_WARM_RUN_PROFILE);
+  if (!once.ok) return once;
+  if (once.value.logicalWork >= HEADROOM_MIN_PAGES) return { ok: true, value: undefined };
+  const warm = await profileBaseline(adapter, draft, HEADROOM_PROFILE);
+  if (!warm.ok) return warm;
+  const { logicalWork, execMs } = warm.value;
   if (logicalWork >= HEADROOM_MIN_PAGES || execMs >= HEADROOM_MIN_EXEC_MS)
     return { ok: true, value: undefined };
   return { ok: false, error: `baseline below headroom: ${logicalWork} pages, ${execMs} ms` };
 }
 
 type Checked = { readonly gold: Gold; readonly features: readonly T.SqlFeatureTag[] };
+type Verdict = T.Result<Checked, string>;
 
-async function gate(
-  adapter: T.DialectAdapter,
-  draft: TaskDraft,
-): Promise<T.Result<Checked, string>> {
+async function gate(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Verdict> {
   const gold = await runGold(adapter, draft);
   if (!gold.ok) return gold;
   const expected = draft.referenceRows;
@@ -331,11 +237,53 @@ async function gate(
   if (draft.requiredTag !== null && !features.includes(draft.requiredTag)) {
     return { ok: false, error: `query lacks the ${draft.requiredTag} tag` };
   }
-  if (draft.track === "optimize") {
-    const headroom = await passesHeadroom(adapter, draft);
-    if (!headroom.ok) return headroom;
-  }
   return { ok: true, value: { gold: gold.value, features } };
+}
+
+async function withHeadroom(
+  adapter: T.DialectAdapter,
+  draft: TaskDraft,
+  verdict: Verdict,
+): Promise<Verdict> {
+  if (!verdict.ok || draft.track !== "optimize") return verdict;
+  const headroom = await passesHeadroom(adapter, draft);
+  return headroom.ok ? verdict : headroom;
+}
+
+async function mapLimit<A, B>(
+  items: readonly A[],
+  limit: number,
+  work: (item: A) => Promise<B>,
+): Promise<B[]> {
+  const results: B[] = [];
+  const queue = items.entries();
+  const worker = async (): Promise<void> => {
+    for (const [i, item] of queue) results[i] = await work(item);
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  return results;
+}
+
+type Gated = { readonly index: number; readonly draft: TaskDraft; readonly verdict: Verdict };
+
+// Each database's gold checks run GOLD_CONCURRENCY at a time, then its gold reruns and baseline
+// profiles run alone, so no timing runs under load. Defog's databases interleave, hence the sort.
+async function gateAll(adapter: T.DialectAdapter, drafts: readonly TaskDraft[]): Promise<Gated[]> {
+  const gated: Gated[] = [];
+  for (const group of Map.groupBy(drafts.entries(), ([, draft]) => draft.dbId).values()) {
+    const checked = await mapLimit(group, GOLD_CONCURRENCY, async ([index, draft]) => ({
+      index,
+      draft,
+      verdict: await gate(adapter, draft),
+    }));
+    for (const item of checked) {
+      // The other checks' load can push a gold 1 past the cap that it beats alone.
+      const slow = !item.verdict.ok && item.verdict.error === SLOW_FASTEST_GOLD;
+      const verdict = slow ? await gate(adapter, item.draft) : item.verdict;
+      gated.push({ ...item, verdict: await withHeadroom(adapter, item.draft, verdict) });
+    }
+  }
+  return gated.sort((a, b) => a.index - b.index);
 }
 
 function toCandidate(draft: TaskDraft, checked: Checked, scansLargeTable: boolean): Candidate {
@@ -375,8 +323,7 @@ async function prepareTrack(
     quarantined: [...ingest.quarantined],
     notes: ingest.notes,
   };
-  for (const draft of ingest.tasks) {
-    const verdict = await gate(deps.adapter, draft);
+  for (const { draft, verdict } of await gateAll(deps.adapter, ingest.tasks)) {
     if (!verdict.ok) {
       outcome.quarantined.push({ id: draft.id, reason: verdict.error });
       continue;
