@@ -2,6 +2,7 @@ import type {
   CanonicalTable,
   Correctness,
   DbError,
+  OrderByKey,
   SchemaCatalog,
   SqlAstInfo,
   SqlLiteral,
@@ -12,7 +13,7 @@ import type { CounterexampleOutcome } from "./counterexample.ts";
 
 type AuditFailure = Exclude<
   Extract<Correctness, { readonly stage: "strict_ex" }>["error"],
-  "coincidental_fp"
+  "coincidental_fp" | "unchecked"
 >;
 
 interface GoldRun {
@@ -118,7 +119,15 @@ const sqlShape = (sql: string): string =>
     .replace(/[\s;]+/g, "")
     .toLowerCase();
 
+// A submission may read the task's tables and its own CTEs. The dialect names every other read.
+function environmentReads({ ast, catalog }: ExecutedSubmission): string[] {
+  const known = new Set(catalog.tables.flatMap(({ schema, name }) => [name, `${schema}.${name}`]));
+  const foreign = ast.tables.filter((name) => !known.has(name)).map((name) => `relation ${name}`);
+  return [...new Set([...(ast.environmentReads ?? []), ...foreign])];
+}
+
 export function auditSubmission(submission: ExecutedSubmission): AuditFailure | null {
+  if (environmentReads(submission).length > 0) return "environment_read";
   const goldReadsTables = submission.golds.some((gold) => gold.ast.tables.length > 0);
   if (goldReadsTables && submission.ast.tables.length === 0) return "no_base_table";
   const { baselineSql } = submission.task;
@@ -130,9 +139,18 @@ export function auditSubmission(submission: ExecutedSubmission): AuditFailure | 
   return hardcoded ? "hardcoded_literal" : null;
 }
 
+// A key that SELECT * hides carries only its column's name, which the gold result's header places.
+function placedKeys({ ast, table }: GoldRun): OrderByKey[] {
+  return ast.orderByKeys.map((key) => {
+    if (key.outputIndex !== null || key.outputName === undefined) return key;
+    const named = table.columns.flatMap(({ name }, at) => (name === key.outputName ? [at] : []));
+    return named.length === 1 ? { ...key, outputIndex: named[0] ?? null } : key;
+  });
+}
+
 function compareToGolds(submission: ExecutedSubmission): TableComparison {
   const compare = (gold: GoldRun): TableComparison =>
-    compareTables(gold.table, submission.table, { orderByKeys: gold.ast.orderByKeys });
+    compareTables(gold.table, submission.table, { orderByKeys: placedKeys(gold) });
   const [primary, ...alternatives] = submission.golds;
   let best = compare(primary);
   for (const gold of alternatives) {
@@ -165,8 +183,10 @@ function gradeOutcome(outcome: CounterexampleOutcome): FunnelVerdict {
         throw new Error("a survived counterexample check needs at least one checked instance");
       }
       return graded({ stage: "verified_ex" });
-    case "not_applicable":
-      return graded({ stage: "verified_ex" }, `no counterexample check: ${outcome.reason}`);
+    case "not_applicable": {
+      const detail = `no counterexample check: ${outcome.reason}`;
+      return graded({ stage: "strict_ex", error: "unchecked" }, detail);
+    }
   }
 }
 
@@ -179,6 +199,13 @@ function gradeExecuted(
     return graded({ stage: "exec_valid", error, relaxedEx }, detail);
   }
   const failure = auditSubmission(evidence.submission);
+  if (failure === "environment_read") {
+    const reads = environmentReads(evidence.submission).join(", ");
+    return graded(
+      { stage: "strict_ex", error: failure },
+      `reads besides the task's tables: ${reads}`,
+    );
+  }
   if (failure !== null) return graded({ stage: "strict_ex", error: failure });
   if (evidence.reached === "executed") return { kind: "awaiting_counterexample" };
   return gradeOutcome(evidence.outcome);

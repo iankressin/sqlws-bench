@@ -6,21 +6,17 @@ export type DbId = Brand<string, "DbId">;
 export type TrialToken = Brand<string, "TrialToken">;
 export type RunId = Brand<string, "RunId">;
 
-export function isTaskId(raw: string): raw is TaskId {
-  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(raw);
-}
+export const isTaskId = (raw: string): raw is TaskId =>
+  /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(raw);
 
 // A DbId names one database on the server, so it must be a safe unquoted SQL identifier.
 export const isDbId = (raw: string): raw is DbId => /^[a-z][a-z0-9_]{0,62}$/.test(raw);
 
 // 128 random bits. The sandbox holds this sentinel in place of every real provider key.
-export function isTrialToken(raw: string): raw is TrialToken {
-  return /^trial_[0-9a-f]{32}$/.test(raw);
-}
+export const isTrialToken = (raw: string): raw is TrialToken => /^trial_[0-9a-f]{32}$/.test(raw);
 
-export function isRunId(raw: string): raw is RunId {
-  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw);
-}
+export const isRunId = (raw: string): raw is RunId =>
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw);
 
 export type DialectId = "postgres";
 export type TrackId = "functional" | "dirty_schema" | "warehouse" | "optimize";
@@ -93,10 +89,11 @@ type ParsedFeatureTag =
   "joins>=3" | "window" | "cte" | "subquery" | "set_op" | "case_agg" | "ratio_div";
 export type SqlFeatureTag = ParsedFeatureTag | "null_trap" | "sargability" | "rewrite";
 
-// outputIndex is null when the sort expression is not an output column, so ties cannot be read
-// from the result rows.
+// outputIndex is null when the sort expression is not an output column, so its ties are hidden,
+// or when SELECT * hides the column's position. outputName then names it in the result header.
 export interface OrderByKey {
   readonly outputIndex: number | null;
+  readonly outputName?: string;
   readonly descending: boolean;
   readonly nullsFirst: boolean;
 }
@@ -108,12 +105,15 @@ export interface SqlLiteral {
   readonly column: string | null;
 }
 
+// environmentReads lists what the query reads besides table rows: the session, the catalogs,
+// statistics, storage or its own text. Exploration may. A graded submission may not.
 export interface SqlAstInfo {
   readonly tables: readonly string[];
   readonly orderByKeys: readonly OrderByKey[];
   readonly hasLimit: boolean;
   readonly literals: readonly SqlLiteral[];
   readonly features: readonly SqlFeatureTag[];
+  readonly environmentReads?: readonly string[];
 }
 
 export interface SqlRejection {
@@ -442,14 +442,16 @@ export interface CounterexampleWitness {
   readonly candidate: Result<CanonicalTable, DbError>;
 }
 
-type AuditFailure = "hardcoded_literal" | "no_base_table" | "baseline_unchanged";
+type AuditFailure =
+  "hardcoded_literal" | "no_base_table" | "baseline_unchanged" | "environment_read";
 
 // Each stage is the last funnel step the submission passed, and it admits only its own errors.
+// unchecked is a strict match that the counterexample check could not judge, so it is not verified.
 export type Correctness =
   | { readonly stage: "none"; readonly error: "no_submission" | "parse_rejected" }
   | { readonly stage: "submitted"; readonly error: "exec_error" | "timeout" }
   | { readonly stage: "exec_valid"; readonly error: MismatchCategory; readonly relaxedEx: boolean }
-  | { readonly stage: "strict_ex"; readonly error: AuditFailure }
+  | { readonly stage: "strict_ex"; readonly error: AuditFailure | "unchecked" }
   | {
       readonly stage: "strict_ex";
       readonly error: "coincidental_fp";

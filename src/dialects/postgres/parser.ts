@@ -7,6 +7,7 @@ import type {
   SqlLiteral,
   SqlRejection,
 } from "../../types.ts";
+import { environmentRead, type UseKind } from "./environment.ts";
 
 type AstRecord = Readonly<Record<string, unknown>>;
 type LiteralContext = SqlLiteral["context"];
@@ -39,6 +40,7 @@ const FORBIDDEN_FUNCTION_PREFIXES = [
   "ts_rewrite",
   "set_config",
   "pg_advisory",
+  "pg_try_advisory",
   "pg_cancel_backend",
   "pg_terminate_backend",
   "pg_stat_get_activity",
@@ -73,15 +75,18 @@ const UNTAGGED_FIELD_TAGS = new Map([
   ["SelectStmt.withClause", "WithClause"],
   ["FuncCall.over", "WindowDef"],
 ]);
+// A VALUES row and a FROM item that is not a table make rows from the query's own text, as a
+// target list does, so a literal there is a projection too.
 const CONTEXT_BY_FIELD = new Map<string, LiteralContext>([
   ["targetList", "projection"],
+  ["valuesLists", "projection"],
+  ["fromClause", "projection"],
   ["whereClause", "predicate"],
   ["havingClause", "predicate"],
   ["quals", "predicate"],
   ["agg_filter", "predicate"],
   ["limitCount", "limit"],
   ["limitOffset", "limit"],
-  ["fromClause", "other"],
   ["groupClause", "other"],
   ["sortClause", "other"],
   ["distinctClause", "other"],
@@ -110,8 +115,13 @@ function lastName(names: unknown): string | null {
   return isList(names) ? stringNode(names.at(-1)) : null;
 }
 
+function columnFields(value: unknown): readonly unknown[] {
+  const fields = field(field(value, "ColumnRef"), "fields");
+  return isList(fields) ? fields : [];
+}
+
 function columnRefName(value: unknown): string | null {
-  return lastName(field(field(value, "ColumnRef"), "fields"));
+  return stringNode(columnFields(value).at(-1));
 }
 
 function collect(value: unknown, frame: Frame, out: AstNode[]): void {
@@ -183,6 +193,32 @@ function rejectionFor(node: AstNode): SqlRejection | null {
     return { reason: "forbidden_function", message: `Relation ${relation} is not allowed.` };
   }
   return null;
+}
+
+type NamedUse = readonly [UseKind, unknown];
+const USE_BY_TAG: Readonly<Record<string, (body: AstRecord) => NamedUse>> = {
+  FuncCall: (body) => ["function", lastName(body["funcname"])],
+  SQLValueFunction: (body) => ["keyword", body["op"]],
+  ColumnRef: (body) => ["column", lastName(body["fields"])],
+  // (t).xmin reads a system column through the row.
+  A_Indirection: (body) => ["column", lastName(body["indirection"])],
+  RangeVar: (body) => ["relation", body["schemaname"] === undefined ? body["relname"] : null],
+};
+
+// A cast, a typed literal and a column definition all name their type in typeName.
+function namedUses({ tag, body }: AstNode): NamedUse[] {
+  const type: NamedUse = ["type", lastName(field(body["typeName"], "names"))];
+  const use = USE_BY_TAG[tag]?.(body);
+  return use === undefined ? [type] : [use, type];
+}
+
+// The exploration gate allows these reads. The grader's audit of a submission refuses them.
+function environmentReads(nodes: readonly AstNode[]): string[] {
+  const reads = nodes.flatMap(namedUses).flatMap(([kind, name]) => {
+    const read = typeof name === "string" ? environmentRead(kind, name) : null;
+    return read === null ? [] : [read];
+  });
+  return [...new Set(reads)].sort();
 }
 
 function referencedTables(nodes: readonly AstNode[]): string[] {
@@ -272,32 +308,59 @@ function expressionKey(node: Node | undefined): string {
   );
 }
 
+// PostgreSQL names an unaliased column after the column and a function call after the function.
 function outputName(target: ResTarget): string | null {
-  return target.name ?? columnRefName(target.val) ?? lastName(field(target.val, "FuncCall"));
+  const call = field(field(target.val, "FuncCall"), "funcname");
+  return target.name ?? columnRefName(target.val) ?? lastName(call);
 }
 
 function isStar(target: ResTarget): boolean {
-  const fields = field(field(target.val, "ColumnRef"), "fields");
-  return isList(fields) && field(fields.at(-1), "A_Star") !== undefined;
+  return field(columnFields(target.val).at(-1), "A_Star") !== undefined;
 }
 
 function targetIndex(node: Node | undefined, targets: readonly ResTarget[]): number {
   if (node !== undefined && "A_Const" in node && node.A_Const.ival !== undefined) {
     return (node.A_Const.ival.ival ?? 0) - 1;
   }
-  const fields = field(field(node, "ColumnRef"), "fields");
-  const name = isList(fields) && fields.length === 1 ? stringNode(fields[0]) : null;
-  const byName = name === null ? -1 : targets.findIndex((target) => outputName(target) === name);
+  const fields = columnFields(node);
+  const name = columnRefName(node);
+  const bare = fields.length === 1 && name !== null;
+  const byName = bare ? targets.findIndex((target) => outputName(target) === name) : -1;
   if (byName >= 0) return byName;
   const key = expressionKey(node);
-  return targets.findIndex((target) => expressionKey(target.val) === key);
+  const same = targets.findIndex((target) => expressionKey(target.val) === key);
+  if (same >= 0 || fields.length !== 2 || name === null) return same;
+  // A bare column that a qualified key also names is that column, or it would be ambiguous.
+  return targets.findIndex(
+    ({ val }) => columnFields(val).length === 1 && columnRefName(val) === name,
+  );
 }
 
-function outputIndex(node: Node | undefined, targets: readonly ResTarget[]): number | null {
+// The column a key names when a star target expands to it: t.* covers t.name and name.
+function starColumn(key: Node | undefined, targets: readonly ResTarget[]): string | null {
+  const fields = columnFields(key);
+  const qualifier = JSON.stringify(fields.slice(0, -1));
+  const covered = targets.some(({ val }) => {
+    const star = columnFields(val);
+    if (field(star.at(-1), "A_Star") === undefined) return false;
+    const whole = star.length === 1 || fields.length === 1;
+    return whole || JSON.stringify(star.slice(0, -1)) === qualifier;
+  });
+  return covered ? columnRefName(key) : null;
+}
+
+type Placement = Pick<OrderByKey, "outputIndex" | "outputName">;
+const named = (name: string | null): Placement =>
+  name === null ? { outputIndex: null } : { outputIndex: null, outputName: name };
+
+// A star expands to an unknown number of columns, so a key inside or after it keeps only the name
+// that the result header gives its column. A position counts expanded columns, so it keeps none.
+function placement(node: Node | undefined, targets: readonly ResTarget[]): Placement {
   const index = targetIndex(node, targets);
-  if (index < 0 || index >= targets.length) return null;
-  // A star before the key expands to an unknown number of columns.
-  return targets.slice(0, index).some(isStar) ? null : index;
+  const target = targets[index];
+  if (target === undefined) return named(starColumn(node, targets));
+  if (!targets.slice(0, index).some(isStar)) return { outputIndex: index };
+  return named(node !== undefined && "A_Const" in node ? null : outputName(target));
 }
 
 function orderByKeys(select: SelectStmt): OrderByKey[] {
@@ -313,7 +376,7 @@ function orderByKeys(select: SelectStmt): OrderByKey[] {
     // PostgreSQL sorts NULL as larger than every value, so it comes first only when descending.
     const nullsFirst =
       nulls === "SORTBY_NULLS_FIRST" || (nulls !== "SORTBY_NULLS_LAST" && descending);
-    return [{ outputIndex: outputIndex(item.SortBy.node, targets), descending, nullsFirst }];
+    return [{ ...placement(item.SortBy.node, targets), descending, nullsFirst }];
   });
 }
 
@@ -342,6 +405,7 @@ export async function parseAndValidateSelect(
       hasLimit: hasLimit(statement.value),
       literals: literals(nodes),
       features: FEATURE_RULES.filter(([, matches]) => matches(nodes)).map(([tag]) => tag),
+      environmentReads: environmentReads(nodes),
     },
   };
 }
