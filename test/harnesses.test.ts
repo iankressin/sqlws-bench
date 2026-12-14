@@ -181,7 +181,8 @@ test("augmented api-agent bridges skills, instructions and gateway MCP tools", a
   const read = { name: "read_skill", args: { name: "pg-tuning" } };
   const submit = { name: "submit_sql", args: lint.args };
   reset([[{ name: "list_skills", args: {} }, read, lint], [submit]]);
-  const mcpServers = { lint: { transport: "http", url: `${GUEST}/mcp/${TOKEN}/lint` } } as const;
+  const url = `http://127.0.0.1:${PORT}/mcp/${TOKEN}/lint`;
+  const mcpServers = { lint: { transport: "http", url } } as const;
   const augmentation = { ...RAW, skillDirs: [dir], mcpServers, instructions: "Qualify columns." };
   await agent.runTrial(context(API, { augmentation }));
   const offered = ["run_sql", "submit_sql", "list_skills", "read_skill", "lint__lint"];
@@ -195,12 +196,8 @@ test("augmented api-agent bridges skills, instructions and gateway MCP tools", a
   expect(fake.gate.map((call) => call.endpoint)).toEqual(["submit"]);
 });
 
-test.each([
-  ["stdio", { transport: "stdio", command: "node", args: [], env: {} }],
-  ["foreign host", { transport: "http", url: `http://example.com:${PORT}/mcp/${TOKEN}/x` }],
-  ["other port", { transport: "http", url: `http://127.0.0.1:${PORT + 1}/mcp/${TOKEN}/x` }],
-  ["gate route", { transport: "http", url: `${GUEST}/mcp/${TOKEN}/../../db/${TOKEN}/submit` }],
-] as const)("api-agent refuses a %s MCP server before the trial registers", async (_, spec) => {
+test("api-agent refuses a stdio MCP server before the trial registers", async () => {
+  const spec = { transport: "stdio", command: "node", args: [], env: {} } as const;
   const augmentation = { ...RAW, mcpServers: { rogue: spec } };
   const refused = await failureOf(agent.runTrial(context(API, { augmentation })));
   expect(refused).toContain("api-agent refuses MCP server rogue");

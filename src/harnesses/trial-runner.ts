@@ -113,7 +113,7 @@ async function stage(
   const taskMd = taskMarkdown(task, withDdl ? job.ddl : null);
   if (sandbox === null) {
     // Throws now, before registration, for any MCP server the api-agent would run on the host.
-    bridgeMcpServers(augmentation.mcpServers, gatewayPort, token);
+    bridgeMcpServers(augmentation.mcpServers);
     return { ...trial, augmentation, prompt: taskMd };
   }
   const taskFile: T.StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };

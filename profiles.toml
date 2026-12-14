@@ -5,7 +5,8 @@
 # binaries. The config parser rejects any key in it other than description.
 #
 # Relative paths resolve against this file's directory. A leading ~/ expands to the home
-# directory. ${GATEWAY_PORT} and ${TRIAL_TOKEN} in MCP URLs are filled in per trial.
+# directory. ${GATEWAY_PORT} and ${TRIAL_TOKEN} in an MCP server's command, args and env are
+# filled in per trial. MCP servers must use stdio: the gateway has no /mcp/<trial_token>/ route.
 
 [profiles.raw]
 description = "Baseline with no skills, plugins, MCP servers, instructions, or extra binaries."
@@ -17,10 +18,6 @@ description = "Baseline with no skills, plugins, MCP servers, instructions, or e
 # skills = ["../skills/pg-query-tuning", "~/.pi/agent/skills/sqlws-schema"]
 # instructions_file = "./augmentations/sql-guidelines.md"
 # extra_binaries = ["~/.cargo/bin/sqlws"]
-#
-# [profiles.sqlws-verified.mcp_servers.pg_explain]
-# transport = "http"
-# url = "http://host.docker.internal:${GATEWAY_PORT}/mcp/${TRIAL_TOKEN}/pg_explain"
 #
 # [profiles.sqlws-verified.mcp_servers.local_lint]
 # transport = "stdio"

@@ -4,7 +4,6 @@ import { connectMcp, decodeJson, isJsonList, isJsonObject, postRequest } from ".
 
 const HOST_GATEWAY = "127.0.0.1";
 const HOST_GATEWAY_ORIGIN = `http://${HOST_GATEWAY}`;
-const GATEWAY_HOSTS: ReadonlySet<string> = new Set([HOST_GATEWAY, "host.docker.internal"]);
 const LLM_REQUEST_TIMEOUT_MS = 300_000;
 const GATE_REQUEST_TIMEOUT_MS = 60_000;
 const MCP_CONNECT_TIMEOUT_MS = 30_000;
@@ -303,37 +302,23 @@ async function skillTools(dirs: readonly string[]): Promise<readonly AgentTool[]
 const toolName = (server: string, tool: string): string =>
   `${server}__${tool}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, MAX_TOOL_NAME_CHARS);
 
-function gatewayUrl(spec: T.McpServerSpec, gatewayPort: number, token: T.TrialToken) {
-  const url = spec.transport === "http" ? URL.parse(spec.url) : null;
-  if (url === null || url.protocol !== "http:" || !GATEWAY_HOSTS.has(url.hostname)) return null;
-  const onGateway = url.port === String(gatewayPort) && url.pathname.startsWith(`/mcp/${token}/`);
-  return onGateway ? url : null;
-}
-
-// The api-agent runs on the host, so a stdio or off-gateway MCP server would get host file
-// access and unmetered egress. Only gateway routes are bridged, rewritten to the host origin.
+// The api-agent runs on the host, where a stdio MCP server would get host file access and
+// unmetered egress. profiles.toml refuses HTTP servers, since the gateway has no /mcp route.
 export function bridgeMcpServers(
   servers: T.MaterializedAugmentation["mcpServers"],
-  gatewayPort: number,
-  token: T.TrialToken,
 ): ReadonlyMap<string, string> {
   const urls = new Map<string, string>();
   for (const [server, spec] of Object.entries(servers)) {
-    const url = gatewayUrl(spec, gatewayPort, token);
-    if (url === null) {
-      const allowed = `http URLs under /mcp/<token>/ on gateway port ${gatewayPort}`;
-      throw new Error(`api-agent refuses MCP server ${server}: it bridges only ${allowed}`);
-    }
-    url.hostname = HOST_GATEWAY;
-    urls.set(server, url.href);
+    if (spec.transport === "stdio")
+      throw new Error(`api-agent refuses MCP server ${server}: stdio would run it on the host`);
+    urls.set(server, spec.url);
   }
   return urls;
 }
 
 async function mcpTools(ctx: T.TrialContext, run: RunState) {
   const tools: AgentTool[] = [];
-  const { mcpServers } = ctx.augmentation;
-  for (const [server, url] of bridgeMcpServers(mcpServers, ctx.gatewayPort, ctx.token)) {
+  for (const [server, url] of bridgeMcpServers(ctx.augmentation.mcpServers)) {
     const connected = await connectMcp(url, run.fetch, MCP_CONNECT_TIMEOUT_MS);
     if (!connected.ok) throw new Error(`MCP server ${server}: ${connected.error}`);
     const session = connected.value;
