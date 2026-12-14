@@ -346,7 +346,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
           await Bun.write(path.join(m[1] ?? "", "nation.csv"), "n_nationkey,n_name\n0,ALGERIA\n");
         for (const m of script.matchAll(/ TO '([^']+)'/g)) await Bun.write(m[1] ?? "", "code\nx\n");
       },
-      cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), ""),
+      cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), String(args)),
       generate: (args) => mkdir(path.join(args[4] ?? "", "user_statuses"), { recursive: true }),
       pgarrays: (args) => mkdir(args[3] ?? "", { recursive: true }),
     };
@@ -361,6 +361,8 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const first = await ingestTrack4(context(cacheDir, { run }));
     expect(await ingestTrack4(context(cacheDir, { run }))).toEqual(first);
     expect(calls.join(" ")).toBe("duckdb duckdb cargo generate pgarrays duckdb");
+    const bin = `${cacheDir}/dbolympics/target/release/dbolympics`;
+    expect(await Bun.file(bin).text()).toContain(`${cacheDir}/dbolympics/crate/Cargo.toml`);
     expect(first.databases.map((d) => String(d.dbId)).join(" ")).toBe(
       "parseval_imdb_job parseval_tpcds parseval_tpch dbolympics_sf1",
     );
