@@ -109,9 +109,9 @@ describe("synthetic instances on postgres:17", () => {
   };
   // The loader as it was before tables carried rules.
   const withoutRules: Evaluator = {
-    evalOnSyntheticInstance: (instance, sqls, timeoutMs) => {
+    evalOnSyntheticInstance: (dbId, instance, sqls, timeoutMs) => {
       const bare = instance.map((entry) => ({ ...entry, table: { ...entry.table, ruleSql: [] } }));
-      return live().evalOnSyntheticInstance(bare, sqls, timeoutMs);
+      return live().evalOnSyntheticInstance(dbId, bare, sqls, timeoutMs);
     },
   };
 
@@ -127,7 +127,7 @@ describe("synthetic instances on postgres:17", () => {
     const [gold, candidate] = [await parsed(sqls[0]), await parsed(sqls[1])];
     const verdicts: boolean[] = [];
     for (const instance of generateInstances({ catalog, golds: [gold], candidate })) {
-      const run = await evaluator.evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
+      const run = await evaluator.evalOnSyntheticInstance(DB, instance, sqls, QUERY_TIMEOUT_MS);
       if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
       const [expected, actual] = run.value;
       if (expected?.ok !== true || actual?.ok !== true) throw new Error("a query failed");
@@ -187,7 +187,7 @@ describe("synthetic instances on postgres:17", () => {
   ])("%s takes rows %p and keeps %p", async (name, rows, kept) => {
     const instance = [{ table: table(name), rows: rowsOf(rows) }];
     const sql = `SELECT * FROM ${name} ORDER BY 1, 2`;
-    const result = await live().evalOnSyntheticInstance(instance, [sql], QUERY_TIMEOUT_MS);
+    const result = await live().evalOnSyntheticInstance(DB, instance, [sql], QUERY_TIMEOUT_MS);
     expect(result).toMatchObject({
       ok: true,
       value: [{ ok: true, value: { rows: rowsOf(kept) } }],
@@ -202,7 +202,7 @@ describe("synthetic instances on postgres:17", () => {
       { table: table("pet"), rows: rowsOf("1,1 2,2") },
     ];
     const sqls = ["SELECT * FROM pet", "SELECT current_user"];
-    const result = await live().evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
+    const result = await live().evalOnSyntheticInstance(DB, instance, sqls, QUERY_TIMEOUT_MS);
     const want = [rowsOf("1,1"), rowsOf("bench_ro")].map((rows) => ({ ok: true, value: { rows } }));
     expect(result).toMatchObject({ ok: true, value: want });
     const join = "SELECT pet.id FROM pet JOIN owner ON owner.id = pet.owner_id";
@@ -227,7 +227,7 @@ describe("synthetic instances on postgres:17", () => {
     ];
     const sqls = instance.map(({ table: t }) => `SELECT * FROM ${t.name} ORDER BY ctid`);
     const stored = async (loaded: T.SyntheticInstance): Promise<(readonly T.CanonicalRow[])[]> => {
-      const run = await live().evalOnSyntheticInstance(loaded, sqls, QUERY_TIMEOUT_MS);
+      const run = await live().evalOnSyntheticInstance(DB, loaded, sqls, QUERY_TIMEOUT_MS);
       if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
       return run.value.map((result) => {
         if (!result.ok) throw new Error(`a query failed: ${result.error.message}`);
@@ -250,8 +250,18 @@ describe("synthetic instances on postgres:17", () => {
     const ruled = { ...table("indexed"), ruleSql: [rule] };
     const instance = [{ table: ruled, rows: rowsOf("1,2") }];
     const sqls = ["SELECT id FROM indexed"];
-    const result = await live().evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
+    const result = await live().evalOnSyntheticInstance(DB, instance, sqls, QUERY_TIMEOUT_MS);
     expect(result).toMatchObject({ ok: false, error: { kind } });
+  });
+
+  // The grader may pass a copy of a catalog table, so the caller names the database.
+  test("a copied table loads in a copy of the database its catalog came from", async () => {
+    const found = typed?.tables.find((candidate) => candidate.name === "typed");
+    if (found === undefined) throw new Error("no table typed in the typed catalog");
+    const copied = [{ table: { ...found }, rows: [] }];
+    const sqls = ["SELECT count(*) FROM typed"];
+    const run = await live().evalOnSyntheticInstance(TYPED, copied, sqls, QUERY_TIMEOUT_MS);
+    expect(run).toMatchObject({ ok: true, value: [{ ok: true }] });
   });
 
   // What the queries read from rows loaded into one table of the typed database.
@@ -259,6 +269,7 @@ describe("synthetic instances on postgres:17", () => {
     const found = typed?.tables.find((candidate) => candidate.name === name);
     if (found === undefined) throw new Error(`no table ${name} in the typed catalog`);
     const run = await live().evalOnSyntheticInstance(
+      TYPED,
       [{ table: found, rows }],
       sqls,
       QUERY_TIMEOUT_MS,

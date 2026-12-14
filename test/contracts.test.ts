@@ -105,7 +105,7 @@ const dialect: T.DialectAdapter = {
   executeReadOnly: (_db, _sql, _caps: T.ExecCaps) => Promise.resolve(ok(ROWS)),
   explainOnly: () => Promise.resolve(ok(PLAN)),
   profileEfficiency: (_db, _sql, _runs: T.ProfileOptions) => Promise.resolve(ok(WORK)),
-  evalOnSyntheticInstance: (_instance, sqls) => Promise.resolve(ok(sqls.map(() => ok(IDS)))),
+  evalOnSyntheticInstance: (_dbId, _instance, sqls) => Promise.resolve(ok(sqls.map(() => ok(IDS)))),
   close: () => Promise.resolve(),
 };
 

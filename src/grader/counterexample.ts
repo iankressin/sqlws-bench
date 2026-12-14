@@ -55,6 +55,10 @@ interface Probe {
 
 type Evaluated = Result<CanonicalTable, DbError>;
 type SyntheticEvaluator = Pick<DialectAdapter, "evalOnSyntheticInstance">;
+type Evaluate = (
+  instance: SyntheticInstance,
+  sqls: readonly string[],
+) => ReturnType<SyntheticEvaluator["evalOnSyntheticInstance"]>;
 
 export function generateInstances(request: CounterexampleRequest): SyntheticInstance[] {
   const queries = [...request.golds, request.candidate];
@@ -182,7 +186,7 @@ function readRowOrders(
 
 // A gold that keeps one result in the stored and the reversed order costs no further call.
 async function judgeRowOrders(
-  evaluator: SyntheticEvaluator,
+  evaluate: Evaluate,
   request: CounterexampleRequest,
   instance: SyntheticInstance,
   stored: readonly Evaluated[],
@@ -192,7 +196,7 @@ async function judgeRowOrders(
   const sqls = sqlsOf(request);
   const orders = [stored];
   for (const { name, instance: reordered } of rowOrders(instance)) {
-    const run = await evaluator.evalOnSyntheticInstance(reordered, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+    const run = await evaluate(reordered, sqls);
     if (!run.ok) {
       const why = because(`${name} did not load`, run.error);
       return { ...verdict, notes: [...verdict.notes, { kind: "row_order_unchecked", why }] };
@@ -206,15 +210,15 @@ async function judgeRowOrders(
 }
 
 async function judgeProbe(
-  evaluator: SyntheticEvaluator,
+  evaluate: Evaluate,
   request: CounterexampleRequest,
   attempts: readonly SyntheticInstance[],
 ): Promise<InstanceVerdict> {
   const sqls = sqlsOf(request);
   let failure: DbError | undefined;
   for (const instance of attempts) {
-    const load = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
-    if (load.ok) return judgeRowOrders(evaluator, request, instance, load.value);
+    const load = await evaluate(instance, sqls);
+    if (load.ok) return judgeRowOrders(evaluate, request, instance, load.value);
     failure = load.error;
   }
   return invalid("the synthetic instance did not load", failure);
@@ -268,14 +272,14 @@ function storableWitness(witness: CounterexampleWitness): CounterexampleWitness 
 
 // The loader leaves out a row that breaks a rule and may store a cell in another spelling, so the
 // witness holds the rows read back from the tables. An evaluator that cannot read them leaves it.
-async function asStored(evaluator: SyntheticEvaluator, refuted: Refuted): Promise<Refuted> {
+async function asStored(evaluate: Evaluate, refuted: Refuted): Promise<Refuted> {
   const { instance } = refuted.witness;
   // ISO SQL delimits a name with double quotes and doubles a quote inside it.
   const name = (text: string): string => `"${text.replaceAll('"', '""')}"`;
   const sqls = instance.map(
     ({ table }) => `SELECT * FROM ${name(table.schema)}.${name(table.name)}`,
   );
-  const read = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+  const read = await evaluate(instance, sqls);
   const tables = read.ok ? ran(...read.value) : [];
   const stored = instance.map(({ table }, at) => ({ table, rows: tables[at]?.rows ?? [] }));
   const kept = tables.length === instance.length ? stored : instance;
@@ -286,12 +290,15 @@ export async function findCounterexample(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
 ): Promise<CounterexampleOutcome> {
+  const { dbId } = request.catalog;
+  const evaluate: Evaluate = (instance, sqls) =>
+    evaluator.evalOnSyntheticInstance(dbId, instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
   let instancesChecked = 0;
   let reason = "no query names a catalog table";
   for (const { kind, attempts } of probesFor(request)) {
-    const verdict = await judgeProbe(evaluator, request, attempts);
+    const verdict = await judgeProbe(evaluate, request, attempts);
     if (verdict.kind === "refuted") {
-      const witnessed = await asStored(evaluator, verdict);
+      const witnessed = await asStored(evaluate, verdict);
       return kind === "floor" ? onFloor(witnessed, request) : witnessed;
     }
     if (verdict.kind === "agrees") instancesChecked += 1;

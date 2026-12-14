@@ -398,7 +398,7 @@ const QUERIES: Readonly<Record<string, (db: Db) => T.Result<T.CanonicalTable, T.
   special: (db) => ok(authors(db, ["7"]).rows.length > 0 ? ALICE : wrote1999(db)),
 };
 const evaluator: Parameters<typeof counterexample.findCounterexample>[0] = {
-  evalOnSyntheticInstance: (db, sqls) => {
+  evalOnSyntheticInstance: (_dbId, db, sqls) => {
     const kept = sqls.filter((sql) => sql !== "dropped");
     const results = kept.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
     return Promise.resolve(has(db, "vault") ? fail("runtime") : ok(results));

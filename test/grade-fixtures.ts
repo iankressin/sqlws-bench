@@ -109,7 +109,7 @@ export function fakeAdapter(probe: Probe): T.DialectAdapter {
       const cost = { logicalWork: pages, execMs: pages, diskSpill: false, planWarnings: [] };
       return { ok: true, value: { ...cost, workUnit: "pages_8kb" } };
     },
-    evalOnSyntheticInstance: (_instance, sqls) => {
+    evalOnSyntheticInstance: (_dbId, _instance, sqls) => {
       const results = sqls.map((sql) => {
         const query = known(sql);
         return { ok: true as const, value: tableOf(query?.synthetic ?? query?.rows ?? []) };

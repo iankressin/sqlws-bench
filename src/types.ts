@@ -171,7 +171,9 @@ export interface DialectAdapter {
   executeReadOnly(dbId: DbId, sql: string, caps: ExecCaps): DbResult<QueryResult>;
   explainOnly(dbId: DbId, sql: string, timeoutMs: number): DbResult<ExplainResult>;
   profileEfficiency(dbId: DbId, sql: string, options: ProfileOptions): DbResult<WorkMetrics>;
+  // The instance loads into a copy of dbId, so its tables can use that database's types.
   evalOnSyntheticInstance(
+    dbId: DbId,
     instance: SyntheticInstance,
     sqls: readonly string[],
     timeoutMs: number,

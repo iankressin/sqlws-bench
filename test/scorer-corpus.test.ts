@@ -151,7 +151,12 @@ async function onEmptyTables(
 ): Promise<T.Result<readonly [T.CanonicalTable, T.CanonicalTable], string>> {
   const instance = namedTables(catalog, queries).map((table) => ({ table, rows: [] }));
   const sqls = queries.map((query) => query.sql);
-  const run = await adapter.evalOnSyntheticInstance(instance, sqls, BASE_EVAL_TIMEOUT_MS);
+  const run = await adapter.evalOnSyntheticInstance(
+    catalog.dbId,
+    instance,
+    sqls,
+    BASE_EVAL_TIMEOUT_MS,
+  );
   if (!run.ok) return { ok: false, error: `tables did not load: ${run.error.message}` };
   const [gold, candidate] = run.value;
   if (gold?.ok !== true) return { ok: false, error: `gold: ${gold?.error.message}` };

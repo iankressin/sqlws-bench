@@ -52,7 +52,7 @@ function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.Dialect
     },
     explainOnly: unused,
     profileEfficiency: unused,
-    evalOnSyntheticInstance: (_instance, sqls) =>
+    evalOnSyntheticInstance: (_dbId, _instance, sqls) =>
       Promise.resolve({ ok: true, value: sqls.map(() => ({ ok: true as const, value: ALICE })) }),
     close: () => Promise.resolve(),
   };
