@@ -1,13 +1,23 @@
-import os from "node:os";
 import path from "node:path";
 import * as Config from "./config.ts";
+import {
+  CommandError,
+  at,
+  loadSettings,
+  pick,
+  runTool,
+  withDatabase,
+  type Cli,
+  type CliPorts,
+  type Command,
+} from "./cli/context.ts";
 import { parseHostEnv, requireCredentials } from "./config/host-env.ts";
 import { createDownloader, createProcessRunner } from "./corpus/manifest.ts";
 import { prepareCorpus } from "./corpus/prepare.ts";
 import { loadScorerPairs } from "./corpus/scorer-cases.ts";
 import { EXPLORATORY_EXEC_CAPS } from "./gateway/db-gate.ts";
 import { ensureMitmCa } from "./gateway/mitm-ca.ts";
-import { type GatewayOptions, startGatewayServer, UPSTREAM_BASES } from "./gateway/server.ts";
+import { startGatewayServer, UPSTREAM_BASES } from "./gateway/server.ts";
 import { gradeRun, verifyScorerAgainstCorpus } from "./grader/pipeline.ts";
 import { openRunDir, readDbSettings, readRunFile, RUN_FILES } from "./grader/run-files.ts";
 import { readGradedRun } from "./grader/run-loader.ts";
@@ -21,7 +31,6 @@ import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
 import type * as T from "./types.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
-import type { SandboxRunner } from "./types/sandbox.ts";
 import { isRunId, isTrialToken } from "./types.ts";
 import { isMember } from "./types/json.ts";
 import { GATE_ENDPOINTS } from "./types/members.ts";
@@ -47,84 +56,10 @@ const SCORER_CACHE_DIR = ".cache/scorer";
 const GATEWAY_CACHE_DIR = ".cache/gateway";
 const GATE_BINARY_DIR = ".cache/sandbox";
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
-const MAX_PROCESS_ERROR_CHARS = 2_000;
 const NOT_USED = "not used";
 // The bundle digest depends on the profile alone, so one materialization with this token reads it.
 const DIGEST_TOKEN = `trial_${"0".repeat(32)}`;
 const CLOCK: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
-
-type Database = { readonly adapter: T.DialectAdapter; readonly admin: T.DatabaseAdmin };
-
-// rootDir holds the three TOML files, data/, runs/ and .cache/.
-export interface CliPorts {
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly rootDir: string;
-  readonly fetch: T.FetchFn;
-  readonly exec: typeof Sbx.execHostTool;
-  readonly sandbox: SandboxRunner;
-  readonly upstreamBases: GatewayOptions["upstreamBases"];
-  readonly openDatabase: (db: T.DialectConnectionConfig) => Promise<Database>;
-  readonly interrupt: AbortSignal;
-}
-
-interface Cli extends CliPorts {
-  readonly write: (line: string) => void;
-}
-type Command<K extends Config.CliCommand["kind"]> = Extract<Config.CliCommand, { kind: K }>;
-
-// An expected refusal: runCli prints the message and exits 1 without a stack trace.
-class CommandError extends Error {
-  override readonly name = "CommandError";
-}
-
-const at = (cli: Cli, ...parts: readonly string[]): string => path.resolve(cli.rootDir, ...parts);
-
-async function loadSettings(cli: Cli) {
-  const read = (name: string): Promise<Uint8Array> => Bun.file(at(cli, name)).bytes();
-  const text = async (name: string): Promise<string> => new TextDecoder().decode(await read(name));
-  const pricingBytes = await read("pricing.toml");
-  const roots = { baseDir: at(cli), homeDir: os.homedir() };
-  return {
-    ...Config.parseAgentsToml(await text("agents.toml")),
-    profiles: Config.parseProfilesToml(await text("profiles.toml"), roots),
-    pricing: Config.parsePricingToml(new TextDecoder().decode(pricingBytes)),
-    pricingSha256: new Bun.CryptoHasher("sha256").update(pricingBytes).digest("hex"),
-  };
-}
-
-function pick<V extends { readonly name: string }>(
-  known: readonly V[],
-  names: readonly string[],
-  flag: string,
-): V[] {
-  return names.map((name) => {
-    const hit = known.find((item) => item.name === name);
-    if (hit !== undefined) return hit;
-    const listed = known.map((item) => item.name).join(", ");
-    throw new Config.ConfigError(`argv: --${flag}: expected one of ${listed}, got "${name}"`);
-  });
-}
-
-async function withDatabase<V>(cli: Cli, work: (db: Database) => Promise<V>): Promise<V> {
-  const { db } = parseHostEnv(cli.env);
-  if (db === null) {
-    const names = "BENCH_PG_ADMIN_URL and BENCH_PG_READONLY_URL";
-    throw new Config.ConfigError(`env: ${names}: expected both database URLs, got neither`);
-  }
-  const database = await cli.openDatabase(db);
-  try {
-    return await work(database);
-  } finally {
-    await Promise.all([database.adapter.close(), database.admin.close()]);
-  }
-}
-
-async function runTool(cli: Cli, argv: readonly string[], timeoutMs: number): Promise<string> {
-  const result = await cli.exec({ argv, cwd: at(cli), timeoutMs });
-  if (result.exitCode === 0) return result.stdout.trim();
-  const detail = result.stderr.trim().slice(-MAX_PROCESS_ERROR_CHARS);
-  throw new CommandError(`${argv.join(" ")} exited ${result.exitCode}: ${detail}`);
-}
 
 async function prepare(command: Command<"prepare">, cli: Cli): Promise<number> {
   const options = {

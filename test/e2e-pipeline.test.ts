@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { type CliPorts, hostPorts, runCli } from "../src/cli.ts";
+import { hostPorts, runCli } from "../src/cli.ts";
+import type { CliPorts } from "../src/cli/context.ts";
 import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { createPostgresAdmin } from "../src/dialects/postgres/index.ts";
 import { UPSTREAM_BASES } from "../src/gateway/server.ts";
