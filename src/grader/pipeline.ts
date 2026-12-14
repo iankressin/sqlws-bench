@@ -40,20 +40,24 @@ type Settled = Extract<FunnelVerdict, { readonly kind: "graded" }>;
 // funnelMs covers parsing, execution, comparison, the audit and the counterexample search.
 // profileMs is 0 for a trial that was not profiled and near 0 when its SQL was already measured.
 interface TrialTiming {
-  readonly taskId: T.TaskId;
-  readonly agent: string;
   readonly funnelMs: number;
   readonly profileMs: number;
 }
 
+interface TimedGrade {
+  readonly grade: T.GradeRecord;
+  readonly timing: TrialTiming;
+}
+
+// kept holds the grades an interrupted earlier pass wrote, which carry no timing.
 interface GradeRunReport {
-  readonly grades: readonly T.GradeRecord[];
-  readonly timings: readonly TrialTiming[];
+  readonly kept: readonly T.GradeRecord[];
+  readonly graded: readonly TimedGrade[];
 }
 
 // failures holds one line for each trial that threw while it was graded and so has no grade.
 interface TaskGrades {
-  readonly graded: readonly { readonly grade: T.GradeRecord; readonly timing: TrialTiming }[];
+  readonly graded: readonly TimedGrade[];
   readonly failures: readonly string[];
 }
 
@@ -228,7 +232,7 @@ async function gradeTask(
     const { correctness, detail } = verdict;
     const key = { runId, taskId, agent, augmentation };
     const grade = { ...key, track, difficulty, featureTags, correctness, detail, efficiency };
-    return { grade, timing: { taskId, agent, funnelMs, profileMs } };
+    return { grade, timing: { funnelMs, profileMs } };
   });
   return { graded, failures };
 }
@@ -261,8 +265,7 @@ export async function gradeRun(
   await writeGradeRecords(file, kept);
   const finished = new Set(kept.map((grade) => grade.taskId));
   const ctx: GradeContext = { adapter: config.adapter, clock: config.clock, catalogs: new Map() };
-  const grades = [...kept];
-  const timings: TrialTiming[] = [];
+  const graded: TimedGrade[] = [];
   const failures: string[] = [];
   for (const group of groups.filter(({ task }) => !finished.has(task.id))) {
     const done = await gradeTask(ctx, group, compareWorks.get(group.task.id) ?? []).catch(
@@ -273,11 +276,10 @@ export async function gradeRun(
     );
     const added = done.graded.map(({ grade }) => grade);
     await appendGradeRecords(file, added);
-    grades.push(...added);
-    timings.push(...done.graded.map(({ timing }) => timing));
+    graded.push(...done.graded);
     failures.push(...done.failures);
   }
-  if (failures.length === 0) return { ok: true, value: { grades, timings } };
+  if (failures.length === 0) return { ok: true, value: { kept, graded } };
   const retry = `${failures.length} trials have no grade; grade the run again to retry them`;
   return {
     ok: false,

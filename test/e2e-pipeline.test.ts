@@ -292,8 +292,8 @@ describe("run, grade and report against postgres:17", () => {
     expect(await cli("grade", "--run", runDir)).toBe(0);
     await Bun.write(Bun.stdout, `${output.join("\n")}\n`);
     const timed = output.filter((line) => /: funnel \d+\.\d ms, profile \d+\.\d ms$/.test(line));
-    const timedAgents = timed.map((line) => line.split(" ")[2] ?? "").sort();
-    expect(timedAgents).toEqual(["a:", "b:", "c:", "d:", "e:"]);
+    const timedTrials = timed.map((line) => line.split(" ")[1] ?? "").sort();
+    expect(timedTrials).toEqual(["a@raw", "b@raw", "c@raw", "d@raw", "e@raw"]);
     const grades = (await readGradeRecords(file(RUN_FILES.grades))) ?? [];
     const verdicts = Object.fromEntries(
       grades.map(({ agent, correctness, efficiency }) => {

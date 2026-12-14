@@ -325,12 +325,14 @@ async function grade(command: Command<"grade">, cli: Cli): Promise<number> {
     }),
   );
   if (!result.ok) throw new CommandError(`${result.error.kind}: ${result.error.message}`);
-  const { grades, timings } = result.value;
-  for (const { taskId, agent, funnelMs, profileMs } of timings) {
+  const { kept, graded } = result.value;
+  for (const { grade, timing } of graded) {
+    const { funnelMs, profileMs } = timing;
     const spent = `funnel ${funnelMs.toFixed(1)} ms, profile ${profileMs.toFixed(1)} ms`;
-    cli.write(`graded ${taskId} ${agent}: ${spent}`);
+    cli.write(`graded ${grade.agent}@${grade.augmentation} on ${grade.taskId}: ${spent}`);
   }
-  cli.write(`graded ${grades.length} trials into ${path.join(runDir, RUN_FILES.grades)}`);
+  const count = kept.length + graded.length;
+  cli.write(`graded ${count} trials into ${path.join(runDir, RUN_FILES.grades)}`);
   return EXIT_OK;
 }
 
