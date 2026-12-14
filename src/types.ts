@@ -387,8 +387,6 @@ export type TrialCost =
   | { readonly kind: "priced"; readonly usd: number }
   | { readonly kind: "unpriced"; readonly models: readonly string[] };
 
-export type CostFn = (usageByModel: UsageByModel) => TrialCost;
-
 export interface TrialKey {
   readonly runId: RunId;
   readonly taskId: TaskId;
@@ -454,19 +452,4 @@ export interface GradeRecord extends TrialKey {
   readonly correctness: Correctness;
   readonly detail: string | null;
   readonly efficiency: EfficiencyGrade;
-}
-
-export interface RunConfigSnapshot {
-  readonly runId: RunId;
-  readonly startedAtIso: string;
-  readonly executionProfile: ExecutionProfile;
-  readonly accessMode: AccessMode;
-  readonly augmentation: { readonly profile: string; readonly digestSha256: string };
-  readonly agents: readonly AgentPreset[];
-  readonly manifestSha256: string;
-  readonly pricingSha256: string;
-  readonly sbxVersion: string;
-  readonly templateDigest: string;
-  readonly harnessVersions: StringMap;
-  readonly dbSettings: StringMap;
 }

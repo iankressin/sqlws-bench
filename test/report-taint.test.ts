@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { renderMarkdown } from "../src/report/markdown.ts";
 import { buildReportStats, type GradedTrial, type ReportStats } from "../src/report/stats.ts";
 import type * as T from "../src/types.ts";
+import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isRunId, isTaskId } from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -15,7 +16,7 @@ const EXEC_ERROR: T.Correctness = { stage: "submitted", error: "exec_error" };
 const EGRESS: T.TaintReason = { kind: "blocked_egress", detail: "example.com:443" };
 const FORGED: T.TaintReason = { kind: "unauthorized_model", detail: "request for opus" };
 const LEADERBOARD = "Main leaderboard (wire_verified)";
-const CONFIG: T.RunConfigSnapshot = {
+const CONFIG: RunConfigSnapshot = {
   runId: RUN,
   startedAtIso: "2026-12-11T10:00:00Z",
   executionProfile: "smoke",

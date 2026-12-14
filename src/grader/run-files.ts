@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { RunConfigSnapshot } from "../types/run.ts";
 import { isRunId } from "../types.ts";
 
 export const RUN_FILES = {
@@ -135,7 +136,7 @@ function agentPreset(value: unknown, where: string): T.AgentPreset {
   };
 }
 
-function runConfig(n: Node): T.RunConfigSnapshot {
+function runConfig(n: Node): RunConfigSnapshot {
   const runId = str(n, "runId");
   if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
   const augmentation = child(n, "augmentation");
@@ -168,11 +169,11 @@ export function parseJson(source: string, where: string): Node {
   }
 }
 
-export async function readRunConfig(file: string): Promise<T.RunConfigSnapshot> {
+export async function readRunConfig(file: string): Promise<RunConfigSnapshot> {
   return runConfig(parseJson(await Bun.file(file).text(), file));
 }
 
-export async function writeRunConfig(file: string, config: T.RunConfigSnapshot): Promise<void> {
+export async function writeRunConfig(file: string, config: RunConfigSnapshot): Promise<void> {
   await Bun.write(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 
@@ -200,13 +201,13 @@ interface RunOpening {
   readonly resumeDir: string | null;
   readonly runsDir: string;
   readonly tasksFile: string;
-  readonly fresh: T.RunConfigSnapshot;
+  readonly fresh: RunConfigSnapshot;
   readonly readTrials: (file: string) => Promise<readonly T.TrialKey[]>;
 }
 
 // Trials are only comparable inside one setup, so a resumed run must match in every field but these.
-function sameSetup(a: T.RunConfigSnapshot, b: T.RunConfigSnapshot): boolean {
-  const setup = (config: T.RunConfigSnapshot) => ({ ...config, runId: null, startedAtIso: null });
+function sameSetup(a: RunConfigSnapshot, b: RunConfigSnapshot): boolean {
+  const setup = (config: RunConfigSnapshot) => ({ ...config, runId: null, startedAtIso: null });
   return Bun.deepEquals(setup(a), setup(b));
 }
 

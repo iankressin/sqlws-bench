@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import type { RunConfigSnapshot } from "../types/run.ts";
 import { charged, isTainted, TAINTED } from "./taint.ts";
 
 const RAW_AUGMENTATION = "raw";
@@ -77,7 +78,7 @@ type Breakdown = Grid<Summary | null>;
 export type WorkRatio = { readonly geomean: number; readonly sharedTasks: number };
 
 export interface ReportStats {
-  readonly config: T.RunConfigSnapshot;
+  readonly config: RunConfigSnapshot;
   readonly runIds: readonly T.RunId[];
   readonly leaderboard: readonly Entry[];
   readonly unverified: readonly Entry[];
@@ -408,7 +409,7 @@ function errorCategories({ trial, grade }: GradedTrial): readonly string[] {
 }
 
 export function buildReportStats(
-  config: T.RunConfigSnapshot,
+  config: RunConfigSnapshot,
   trials: readonly T.TrialRecord[],
   grades: readonly T.GradeRecord[],
 ): T.Result<ReportStats, ReportInputError> {

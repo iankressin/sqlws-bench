@@ -1,5 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
+import type { CostFn } from "../types/run.ts";
 import type { ExecOutcome, SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
@@ -25,7 +26,7 @@ export interface TrialPorts {
   readonly gateway: T.TrialGatewayPort;
   readonly harness: T.AgentHarness;
   readonly clock: T.Clock;
-  readonly costOf: T.CostFn;
+  readonly costOf: CostFn;
   readonly append: (record: T.TrialRecord) => Promise<void>;
 }
 

@@ -6,6 +6,7 @@ import { gradeRun, type ScorerCase, verifyScorerAgainstCorpus } from "../src/gra
 import { readGradeRecords } from "../src/grader/grade-records.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import type * as T from "../src/types.ts";
+import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -173,7 +174,7 @@ const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-2a-grade-"));
 const trialsByDir = new Map<string, readonly T.TrialRecord[]>();
 afterAll(() => rm(root, { recursive: true, force: true }));
 
-function snapshot(run: string, manifestSha256: string): T.RunConfigSnapshot {
+function snapshot(run: string, manifestSha256: string): RunConfigSnapshot {
   return {
     runId: brand(isRunId, run),
     startedAtIso: "2026-12-11T10:00:00Z",

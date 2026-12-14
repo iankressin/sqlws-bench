@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, test } from "bun:test";
 import * as config from "../src/config.ts";
 import { createDialect, type DialectFactories } from "../src/dialects/registry.ts";
 import type * as T from "../src/types.ts";
+import type { CostFn, RunConfigSnapshot } from "../src/types/run.ts";
 import type {
   ExecOutcome,
   SandboxCommand,
@@ -171,7 +172,7 @@ const RECORD: T.TrialRecord = {
   ledger: LEDGER,
   cost: priced(1),
 };
-const SNAPSHOT: T.RunConfigSnapshot = {
+const SNAPSHOT: RunConfigSnapshot = {
   runId: RUN,
   startedAtIso: RECORD.startedAtIso,
   executionProfile: SMOKE,
@@ -232,7 +233,7 @@ describe("contracts", () => {
   test("ports keep the signatures the Wave 1 lanes compile against", () => {
     const clock: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
     const viaGlobalFetch: T.FetchFn = fetch;
-    const price: T.CostFn = (usage) => config.computeCostUsd(usage, PRICES);
+    const price: CostFn = (usage) => config.computeCostUsd(usage, PRICES);
     expect(clock.nowNs()).toBeGreaterThan(0n);
     expect(viaGlobalFetch).toBe(fetch);
     expect(price(USAGE)).toEqual(priced(1));
