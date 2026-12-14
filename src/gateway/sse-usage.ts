@@ -1,26 +1,20 @@
 import type { ModelTokenUsage } from "../types.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
+import { type TokenBuckets, tokenCount } from "../types/usage.ts";
 
 const MAX_BUFFERED_CHARS = 8 * 1024 * 1024;
 const EVENT_STREAM = "text/event-stream";
 const DATA_FIELD = "data:";
 const EVENT_END = /\r?\n\r?\n/;
 
-type Buckets = Omit<ModelTokenUsage, "requestCount">;
-
 function child(record: JsonObject | null, key: string): JsonObject | null {
   const value = record?.[key];
   return isJsonObject(value) ? value : null;
 }
 
-function count(record: JsonObject | null, key: string): number {
-  const value = record?.[key];
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-}
-
 interface WireFamily {
   readonly locate: (event: JsonObject) => { readonly model: unknown; readonly usage: unknown };
-  readonly buckets: (usage: JsonObject) => Buckets;
+  readonly buckets: (usage: JsonObject) => TokenBuckets;
 }
 
 const ANTHROPIC: WireFamily = {
@@ -32,14 +26,14 @@ const ANTHROPIC: WireFamily = {
   // input_tokens already excludes cache reads and writes, and thinking is billed inside output.
   // cache_creation_input_tokens totals both cache lifetimes, and cache_creation splits them.
   buckets: (usage) => {
-    const oneHour = count(child(usage, "cache_creation"), "ephemeral_1h_input_tokens");
+    const oneHour = tokenCount(child(usage, "cache_creation"), "ephemeral_1h_input_tokens");
     return {
-      uncachedInputTokens: count(usage, "input_tokens"),
-      cacheReadTokens: count(usage, "cache_read_input_tokens"),
-      cacheWriteTokens: Math.max(0, count(usage, "cache_creation_input_tokens") - oneHour),
+      uncachedInputTokens: tokenCount(usage, "input_tokens"),
+      cacheReadTokens: tokenCount(usage, "cache_read_input_tokens"),
+      cacheWriteTokens: Math.max(0, tokenCount(usage, "cache_creation_input_tokens") - oneHour),
       cacheWrite1hTokens: oneHour,
       reasoningTokens: 0,
-      outputTokens: count(usage, "output_tokens"),
+      outputTokens: tokenCount(usage, "output_tokens"),
     };
   },
 };
@@ -48,15 +42,16 @@ const GEMINI: WireFamily = {
   locate: (event) => ({ model: event["modelVersion"], usage: event["usageMetadata"] }),
   // promptTokenCount includes cached content, and candidatesTokenCount excludes thoughts.
   buckets: (usage) => {
-    const cacheRead = count(usage, "cachedContentTokenCount");
-    const prompt = count(usage, "promptTokenCount") + count(usage, "toolUsePromptTokenCount");
+    const cacheRead = tokenCount(usage, "cachedContentTokenCount");
+    const prompt =
+      tokenCount(usage, "promptTokenCount") + tokenCount(usage, "toolUsePromptTokenCount");
     return {
       uncachedInputTokens: Math.max(0, prompt - cacheRead),
       cacheReadTokens: cacheRead,
       cacheWriteTokens: 0,
       cacheWrite1hTokens: 0,
-      reasoningTokens: count(usage, "thoughtsTokenCount"),
-      outputTokens: count(usage, "candidatesTokenCount"),
+      reasoningTokens: tokenCount(usage, "thoughtsTokenCount"),
+      outputTokens: tokenCount(usage, "candidatesTokenCount"),
     };
   },
 };
@@ -74,17 +69,18 @@ const OPENAI: WireFamily = {
     return { model: root["model"], usage: root["usage"] ?? firstChoiceUsage(root) };
   },
   buckets: (usage) => {
-    const input = count(usage, "prompt_tokens") + count(usage, "input_tokens");
-    const completion = count(usage, "completion_tokens") + count(usage, "output_tokens");
+    const input = tokenCount(usage, "prompt_tokens") + tokenCount(usage, "input_tokens");
+    const completion = tokenCount(usage, "completion_tokens") + tokenCount(usage, "output_tokens");
     const inputDetails =
       child(usage, "prompt_tokens_details") ?? child(usage, "input_tokens_details");
     const outputDetails =
       child(usage, "completion_tokens_details") ?? child(usage, "output_tokens_details");
-    const cacheRead = count(inputDetails, "cached_tokens");
-    const cacheWrite = count(inputDetails, "cache_write_tokens");
-    const reasoning = count(outputDetails, "reasoning_tokens");
+    const cacheRead = tokenCount(inputDetails, "cached_tokens");
+    const cacheWrite = tokenCount(inputDetails, "cache_write_tokens");
+    const reasoning = tokenCount(outputDetails, "reasoning_tokens");
     // OpenAI counts reasoning inside completion_tokens and xAI outside it. total_tokens shows which.
-    const reasoningIsSeparate = count(usage, "total_tokens") === input + completion + reasoning;
+    const reasoningIsSeparate =
+      tokenCount(usage, "total_tokens") === input + completion + reasoning;
     return {
       uncachedInputTokens: Math.max(0, input - cacheRead - cacheWrite),
       cacheReadTokens: cacheRead,

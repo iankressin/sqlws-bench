@@ -1,19 +1,13 @@
 import path from "node:path";
 import type * as T from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
+import { isTainted, trialKeyText } from "../types/trial.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
 import { efficiencyGrader } from "./efficiency.ts";
 import { appendGradeRecords, readRunFile, RUN_FILES, writeGradeRecords } from "./run-files.ts";
-import {
-  isTainted,
-  keyOf,
-  loadRun,
-  type GradeConfig,
-  type GradeRunError,
-  type TaskGroup,
-} from "./run-loader.ts";
+import { loadRun, type GradeConfig, type GradeRunError, type TaskGroup } from "./run-loader.ts";
 
 const NS_PER_MS = 1_000_000;
 const SUBMISSION_EXEC_TIMEOUT_MS = 30_000;
@@ -243,9 +237,9 @@ function resumableGrades(
   groups: readonly TaskGroup[],
   existing: readonly T.GradeRecord[],
 ): T.GradeRecord[] {
-  const byKey = new Map(existing.map((grade) => [keyOf(grade), grade]));
+  const byKey = new Map(existing.map((grade) => [trialKeyText(grade), grade]));
   const finished = groups.flatMap(({ trials }) => {
-    const grades = trials.map((trial) => byKey.get(keyOf(trial)));
+    const grades = trials.map((trial) => byKey.get(trialKeyText(trial)));
     return grades.every((grade): grade is T.GradeRecord => grade !== undefined) ? [grades] : [];
   });
   return finished.length === groups.length ? [] : finished.flat();

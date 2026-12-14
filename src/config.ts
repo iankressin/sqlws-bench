@@ -9,6 +9,7 @@ import type {
   McpServerSpec,
 } from "./types/harness.ts";
 import { isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
+import { SNAPSHOT_SUFFIX } from "./types/usage.ts";
 import {
   ACCESS_MODES,
   API_STYLES,
@@ -30,8 +31,6 @@ const MAX_AGENT_TURNS = 200;
 const MAX_USD_PER_MTOK = 10_000;
 const TOKENS_PER_MTOK = 1_000_000;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
-const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
 const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
 const STRING_FLAGS =

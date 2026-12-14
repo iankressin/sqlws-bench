@@ -1,6 +1,7 @@
 import path from "node:path";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
+import { isTainted, trialKeyText } from "../types/trial.ts";
 import { readRunFile, RUN_FILES, type RunFileError } from "./run-files.ts";
 
 export interface GradeConfig {
@@ -30,9 +31,6 @@ interface LoadedRun {
   readonly compareWorks: ReadonlyMap<T.TaskId, readonly T.WorkMetrics[]>;
 }
 
-export const keyOf = (key: T.TrialKey): string =>
-  JSON.stringify([key.runId, key.taskId, key.agent, key.augmentation]);
-export const isTainted = (trial: T.TrialRecord): boolean => trial.ledger.taintReasons.length > 0;
 const refuse = (kind: GradeRunError["kind"], message: string): T.Result<never, GradeRunError> => ({
   ok: false,
   error: { kind, message },
@@ -69,9 +67,9 @@ async function readCompareWorks(
     if (other.value.config.manifestSha256 !== manifestSha256) {
       return refuse("manifest_mismatch", `${dir} ran a different task manifest than this run`);
     }
-    const tainted = new Set(other.value.trials.filter(isTainted).map(keyOf));
+    const tainted = new Set(other.value.trials.filter(isTainted).map(trialKeyText));
     for (const grade of other.value.grades) {
-      if (grade.efficiency.kind !== "profiled" || tainted.has(keyOf(grade))) continue;
+      if (grade.efficiency.kind !== "profiled" || tainted.has(trialKeyText(grade))) continue;
       works.set(grade.taskId, [...(works.get(grade.taskId) ?? []), grade.efficiency.work]);
     }
   }
@@ -101,8 +99,9 @@ export async function loadRun(
     const task = taskById.get(trial.taskId);
     const label = `trial ${trial.agent}@${trial.augmentation} on ${trial.taskId}`;
     if (task === undefined) return refuse("unknown_task", `${label} is not in ${tasksFile}`);
-    if (seen.has(keyOf(trial))) return refuse("duplicate_trial", `${label} is recorded twice`);
-    seen.add(keyOf(trial));
+    const key = trialKeyText(trial);
+    if (seen.has(key)) return refuse("duplicate_trial", `${label} is recorded twice`);
+    seen.add(key);
     const group = groups.get(task.id) ?? { task, trials: [] };
     group.trials.push(trial);
     groups.set(task.id, group);

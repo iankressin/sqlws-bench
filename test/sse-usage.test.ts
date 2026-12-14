@@ -19,6 +19,7 @@ const RESPONSES_SSE = `event: response.created\ndata: {"type":"response.created"
 const GEMINI_SSE = `data: {"candidates":[{"content":{"parts":[{"text":"SELECT"}]}}],"usageMetadata":{"promptTokenCount":100,"totalTokenCount":100},"modelVersion":"gemini-4-neon"}\n\ndata: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":40,"candidatesTokenCount":20,"thoughtsTokenCount":30,"totalTokenCount":150},"modelVersion":"gemini-4-neon"}\n\n`;
 const GEMINI_ARRAY = `[{"candidates":[],"usageMetadata":{"promptTokenCount":100},"modelVersion":"gemini-4-neon"},\n{"candidates":[],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":40,"candidatesTokenCount":20,"thoughtsTokenCount":30},"modelVersion":"gemini-4-neon"}]`;
 
+const BAD_COUNTS = `{"type":"message","model":"${HAIKU}","content":[],"usage":{"input_tokens":-5,"cache_read_input_tokens":"7","output_tokens":3}}`;
 const A_CRLF = (A_START + A_END).replaceAll("\n", "\r\n");
 const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 
@@ -51,6 +52,7 @@ const rows: readonly (readonly [string, string, readonly unknown[]])[] = [
   ["Gemini JSON array stream", GEMINI_ARRAY, [["gemini-4-neon", 60, 40, 0, 30, 20, 1]]],
   ["A body past the buffer cap", A_JSON.replace('"ok"', `"${"x".repeat(8 * 1024 * 1024)}"`), []],
   ["A refusal without a model", '{"error":{"type":"overloaded_error"}}', []],
+  ["A negative or text count as zero", BAD_COUNTS, [[HAIKU, 0, 0, 0, 0, 3, 1]]],
 ];
 test.each(rows)("%s reads the same whole and split at every byte", (_, body, expected) => {
   expect([readUsage(body, Infinity), readUsage(body, 1)]).toEqual([expected, expected]);

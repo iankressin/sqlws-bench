@@ -1,7 +1,8 @@
 import type * as T from "../types.ts";
 import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
-import { charged, isTainted, TAINTED } from "./taint.ts";
+import { isTainted, trialKeyText } from "../types/trial.ts";
+import { charged, TAINTED } from "./taint.ts";
 
 const RAW_AUGMENTATION = "raw";
 const MIN_LOGICAL_WORK = 1;
@@ -154,10 +155,6 @@ export function entryLabel(key: T.TrialKey): string {
   return `${key.agent}@${key.augmentation}`;
 }
 
-function keyOf(key: T.TrialKey): string {
-  return JSON.stringify([key.runId, key.taskId, key.agent, key.augmentation]);
-}
-
 function inputError(
   kind: ReportInputError["kind"],
   key: T.TrialKey,
@@ -172,17 +169,17 @@ function joinTrials(
 ): T.Result<readonly GradedTrial[], ReportInputError> {
   const gradeByKey = new Map<string, T.GradeRecord>();
   for (const grade of grades) {
-    if (gradeByKey.has(keyOf(grade))) return inputError("duplicate_grade", grade);
-    gradeByKey.set(keyOf(grade), grade);
+    if (gradeByKey.has(trialKeyText(grade))) return inputError("duplicate_grade", grade);
+    gradeByKey.set(trialKeyText(grade), grade);
   }
   const joined = new Map<string, GradedTrial>();
   for (const trial of trials) {
-    const grade = gradeByKey.get(keyOf(trial));
-    if (joined.has(keyOf(trial))) return inputError("duplicate_trial", trial);
+    const grade = gradeByKey.get(trialKeyText(trial));
+    if (joined.has(trialKeyText(trial))) return inputError("duplicate_trial", trial);
     if (grade === undefined) return inputError("ungraded_trial", trial);
-    joined.set(keyOf(trial), { trial, grade });
+    joined.set(trialKeyText(trial), { trial, grade });
   }
-  const orphan = grades.find((grade) => !joined.has(keyOf(grade)));
+  const orphan = grades.find((grade) => !joined.has(trialKeyText(grade)));
   if (orphan !== undefined) return inputError("orphan_grade", orphan);
   const sortedKeys = [...joined.keys()].sort(compareText);
   return { ok: true, value: sortedKeys.flatMap((key) => joined.get(key) ?? []) };

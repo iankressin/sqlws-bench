@@ -204,7 +204,8 @@ test("api-agent refuses a stdio MCP server", async () => {
 });
 
 const CLAUDE_TURN = `{"type":"assistant","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":5},"output_tokens":3}}}`;
-const HAIKU_TURN = `{"type":"assistant","message":{"id":"m2","model":"h","usage":{"input_tokens":1}}}`;
+// A negative count reads as zero.
+const HAIKU_TURN = `{"type":"assistant","message":{"id":"m2","model":"h","usage":{"input_tokens":1,"output_tokens":-4}}}`;
 const CODEX_TURN = `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":30,"reasoning_output_tokens":10}}`;
 const GEMINI_RESULT = `{"type":"result","stats":{"input_tokens":50,"cached":20,"output_tokens":7}}`;
 const GROK_USAGE = `{"type":"usage","messageId":"r1","usage":{"input_tokens":8,"output_tokens":4,"cache_read_input_tokens":3,"reasoning_tokens":9}}`;
