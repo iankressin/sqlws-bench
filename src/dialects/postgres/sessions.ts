@@ -1,6 +1,8 @@
 import type { SQL } from "bun";
 import { openPool } from "./driver.ts";
 
+// PostgreSQL frees a closed session's connection slot a moment after the close, so the server
+// needs room above this cap for the backends that are still leaving.
 const MAX_OPEN_SESSIONS = 16;
 const MAX_IDLE_SESSIONS = 4;
 
