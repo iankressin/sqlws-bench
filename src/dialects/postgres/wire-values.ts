@@ -1,4 +1,4 @@
-import type { CanonicalValue } from "../../types.ts";
+import type { CanonicalValue } from "../../types/canonical.ts";
 import { canonicalInterval } from "./interval.ts";
 import { isJsonList, isJsonObject } from "../../types/json.ts";
 

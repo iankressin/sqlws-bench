@@ -1,12 +1,12 @@
+import type { CanonicalValue } from "../types/canonical.ts";
+import type { Result } from "../types/result.ts";
 import type {
-  CanonicalValue,
   Clock,
   DbError,
   DialectAdapter,
   DialectId,
   ExecCaps,
   ExplainResult,
-  Result,
   SqlRejection,
 } from "../types.ts";
 import type {

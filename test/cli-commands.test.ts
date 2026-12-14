@@ -6,9 +6,9 @@ import { hostPorts, runCli } from "../src/cli.ts";
 import type { CliPorts } from "../src/cli/context.ts";
 import { createDownloader, writeTaskManifest } from "../src/corpus/manifest.ts";
 import { RUN_FILES, writeRunConfig } from "../src/grader/run-files.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 
 const REPO = path.resolve(import.meta.dir, "..");
 const TOKEN = `trial_${"1f".repeat(16)}`;

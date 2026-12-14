@@ -1,12 +1,5 @@
-import type {
-  CanonicalTable,
-  CanonicalValue,
-  DbError,
-  SchemaCatalog,
-  SqlAstInfo,
-  SqlLiteral,
-  TaskSpec,
-} from "../types.ts";
+import type { CanonicalTable, CanonicalValue } from "../types/canonical.ts";
+import type { DbError, SchemaCatalog, SqlAstInfo, SqlLiteral, TaskSpec } from "../types.ts";
 import { compareTables, type TableComparison } from "./compare.ts";
 import { type CounterexampleOutcome, witnessDetail } from "./counterexample.ts";
 import type { Correctness } from "../types/grade.ts";

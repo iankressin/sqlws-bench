@@ -11,12 +11,14 @@ import * as P from "../src/corpus/prepare.ts";
 import { referenceMismatch } from "../src/corpus/reference.ts";
 import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
+import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
+import type { Result } from "../src/types/result.ts";
 import type * as T from "../src/types.ts";
 import { decodeTaskManifest } from "../src/types/artifacts/tasks.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const scratch: string[] = [];
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const refuse = (): Promise<never> => Promise.reject(new Error("unexpected external call"));
 const ids = (items: readonly { readonly id: string }[]): string[] => items.map((i) => i.id);
 const failure = (work: Promise<unknown>): Promise<string> => work.then(String, String);
@@ -165,7 +167,7 @@ CAST(EXTRACT(EPOCH FROM (o.b - o.a)) AS NUMERIC(18,6)) / 60,
 
 test("reference results compare the way dbolympics' own checker does", () => {
   const micros = String(Date.UTC(2023, 0, 3, 9) * 1000 + 411_140);
-  const row: T.CanonicalRow = [
+  const row: CanonicalRow = [
     { kind: "int", value: "9007199254740993" },
     { kind: "decimal", value: "9.4334698808703912819" },
     { kind: "float", value: 0.1 },
@@ -174,7 +176,7 @@ test("reference results compare the way dbolympics' own checker does", () => {
     { kind: "null" },
     { kind: "json", value: '{"b":1,"a":[1,2]}' },
   ];
-  const table: T.CanonicalTable = { columns: [], rows: [row] };
+  const table: CanonicalTable = { columns: [], rows: [row] };
   const reference = '9.43347|0.1000|2023-01-03 09:00:00.41114|t||{"a": [1, 2], "b": 1}'.split("|");
   const mismatch = (...rows: string[][]) => referenceMismatch(table, rows);
   expect(mismatch(["9007199254740993", ...reference])).toBeNull();
@@ -190,7 +192,7 @@ test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name
   expect(ids(written.tasks)).toEqual(["d:a", "d:b"]);
   const read = async () => decodeTaskManifest(await Bun.file(file).text(), file);
   expect(await read()).toEqual(ok(written));
-  const bad = (at: string): T.Result<never, string> => ({ ok: false, error: `${file}:${at}` });
+  const bad = (at: string): Result<never, string> => ({ ok: false, error: `${file}:${at}` });
   const good = JSON.stringify(spec("d:a"));
   await Bun.write(file, `${good}\n${good.replace('"simple"', '"extreme"')}\n`);
   expect(await read()).toEqual(bad("2.difficulty: expected one of simple|moderate|hard"));
@@ -346,7 +348,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       },
       close: async () => {},
     };
-    const rows = (dbId: string): T.CanonicalRow[] =>
+    const rows = (dbId: string): CanonicalRow[] =>
       dbId === "defog_broker" ? [] : [[{ kind: "int", value: "1" }]];
     const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
     const adapter: T.DialectAdapter = {

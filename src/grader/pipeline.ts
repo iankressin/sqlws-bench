@@ -1,4 +1,7 @@
 import path from "node:path";
+import type { CanonicalTable } from "../types/canonical.ts";
+import type { DbId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
 import type * as T from "../types.ts";
 import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
@@ -30,7 +33,7 @@ const OVER_CAPS: T.DbError = {
   message: `the result exceeds ${MAX_RESULT_ROWS} rows or ${MAX_RESULT_BYTES} bytes`,
 };
 
-type Profile = T.Result<T.WorkMetrics, T.DbError>;
+type Profile = Result<T.WorkMetrics, T.DbError>;
 type Settled = Extract<FunnelVerdict, { readonly kind: "graded" }>;
 
 // funnelMs covers parsing, execution, comparison, the audit and the counterexample search.
@@ -60,7 +63,7 @@ interface TaskGrades {
 interface GoldRun {
   readonly sql: string;
   readonly ast: T.SqlAstInfo;
-  readonly table: T.CanonicalTable;
+  readonly table: CanonicalTable;
 }
 
 interface Reference {
@@ -82,7 +85,7 @@ interface Measured extends Judged {
 interface GradeContext {
   readonly adapter: T.DialectAdapter;
   readonly clock: T.Clock;
-  readonly catalogs: Map<T.DbId, T.SchemaCatalog>;
+  readonly catalogs: Map<DbId, T.SchemaCatalog>;
 }
 
 function elapsedMs(clock: T.Clock, startNs: bigint): number {
@@ -252,7 +255,7 @@ function resumableGrades(
 export async function gradeRun(
   runDir: string,
   config: GradeConfig,
-): Promise<T.Result<GradeRunReport, GradeRunError>> {
+): Promise<Result<GradeRunReport, GradeRunError>> {
   const loaded = await loadRun(runDir, config);
   if (!loaded.ok) return loaded;
   const { groups, compareWorks } = loaded.value;
@@ -291,7 +294,7 @@ type CaseVerdict = "different" | "same" | "skipped";
 // A query in another dialect may fail to run here, which says nothing about the scorer.
 async function compareOnSeed(
   adapter: T.DialectAdapter,
-  seedDb: T.DbId,
+  seedDb: DbId,
   scored: ScorerCase,
   orderByKeys: readonly T.OrderByKey[],
 ): Promise<CaseVerdict> {

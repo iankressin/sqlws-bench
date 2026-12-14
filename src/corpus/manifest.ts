@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
+import { type DbId, isDbId, isTaskId, type TaskId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
 import type * as T from "../types.ts";
-import { isDbId, isTaskId } from "../types.ts";
 import { encodeTaskManifest } from "../types/artifacts/tasks.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
@@ -22,7 +23,7 @@ export interface ProcessSpec {
   readonly timeoutMs: number;
 }
 
-export type ProcessRunner = (spec: ProcessSpec) => Promise<T.Result<void, string>>;
+export type ProcessRunner = (spec: ProcessSpec) => Promise<Result<void, string>>;
 
 const MAX_PROCESS_ERROR_CHARS = 2_000;
 type HostExec = (
@@ -49,9 +50,9 @@ type Efficiency = "never" | "large_tables" | "always";
 
 // difficulty is null when the source has no label; prepare derives it from the AST tags.
 export interface TaskDraft {
-  readonly id: T.TaskId;
+  readonly id: TaskId;
   readonly track: T.TrackId;
-  readonly dbId: T.DbId;
+  readonly dbId: DbId;
   readonly question: string;
   readonly evidence: string | null;
   readonly goldSql: readonly [string, ...string[]];
@@ -66,7 +67,7 @@ export interface TaskDraft {
 const GATED = Symbol("gated script");
 // Only openScript and copyScript can build this, so a raw corpus path cannot reach host psql.
 export type GatedScript = { readonly [GATED]: true; readonly file: string };
-export type DatabasePlan = { readonly dbId: T.DbId; readonly scripts: readonly GatedScript[] };
+export type DatabasePlan = { readonly dbId: DbId; readonly scripts: readonly GatedScript[] };
 export type Quarantine = { readonly id: string; readonly reason: string };
 
 export interface TrackIngest {
@@ -76,12 +77,12 @@ export interface TrackIngest {
   readonly notes: readonly string[];
 }
 
-export function brandTaskId(raw: string): T.TaskId {
+export function brandTaskId(raw: string): TaskId {
   if (!isTaskId(raw)) throw new Error(`invalid task id ${JSON.stringify(raw)}`);
   return raw;
 }
 
-export function brandDbId(raw: string): T.DbId {
+export function brandDbId(raw: string): DbId {
   if (!isDbId(raw)) throw new Error(`invalid database id ${JSON.stringify(raw)}`);
   return raw;
 }

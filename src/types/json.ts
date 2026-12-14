@@ -1,4 +1,4 @@
-import type { Result } from "../types.ts";
+import type { Result } from "./result.ts";
 
 export type JsonObject = Readonly<Record<string, unknown>>;
 export type Choices<K extends string> = Readonly<Record<K, true>>;

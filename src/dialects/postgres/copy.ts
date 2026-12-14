@@ -1,5 +1,7 @@
 import { type ReservedSQL, SQL } from "bun";
-import type { DbError, DbId, Result } from "../../types.ts";
+import type { DbId } from "../../types/ids.ts";
+import type { Result } from "../../types/result.ts";
+import type { DbError } from "../../types.ts";
 import { type DbResult, openPool, quoteIdent, toDbError, withDatabase } from "./driver.ts";
 import { openSessions } from "./sessions.ts";
 

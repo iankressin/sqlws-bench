@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import { instancesOf } from "../src/grader/synthetic-instances.ts";
-import * as T from "../src/types.ts";
+import { isRunId, isTaskId } from "../src/types/ids.ts";
+import type * as T from "../src/types.ts";
 import type { GradeRecord } from "../src/types/grade.ts";
 
 const NAMES = ["Aaron Appindangoye", "Abdelaziz Barrada", "Abdou Diallo", "Abel Hernandez"];
@@ -83,7 +84,7 @@ afterAll(() => rm(root, { recursive: true, force: true }));
 test("a stored witness keeps the samples its instance was drawn from", async () => {
   const [instance = []] = instancesOf([PLAYER], [query()]);
   const [runId, taskId] = ["samples", "bird:1044"];
-  if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
+  if (!isRunId(runId) || !isTaskId(taskId)) throw new Error("invalid ids");
   const failed = { ok: false, error: { kind: "timeout", message: "late" } } as const;
   const witness = { instance, gold: { columns: [], rows: [] }, candidate: failed };
   const grade: GradeRecord = {

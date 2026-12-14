@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { DbId } from "../types/ids.ts";
 import type * as T from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { brandDbId, type GatedScript, quoteLiteral, writeScript } from "./manifest.ts";
@@ -59,7 +60,7 @@ function sqleqStatements(pairs: readonly SqleqPair[]): string[] {
 
 async function buildSchemaDb(
   deps: ScorerDeps,
-  dbId: T.DbId,
+  dbId: DbId,
   scripts: readonly GatedScript[],
 ): Promise<T.SchemaCatalog> {
   const files = scripts.map((script) => script.file);

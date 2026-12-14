@@ -1,5 +1,6 @@
+import { isDbId, isTaskId, type TaskId } from "../ids.ts";
+import type { Result } from "../result.ts";
 import type * as T from "../../types.ts";
-import { isDbId, isTaskId } from "../../types.ts";
 import {
   bool,
   child,
@@ -82,11 +83,8 @@ function taskSpec(n: Node): T.TaskSpec {
   };
 }
 
-export function decodeTaskManifest(
-  source: string,
-  where: string,
-): T.Result<T.TaskManifest, string> {
-  const seen = new Set<T.TaskId>();
+export function decodeTaskManifest(source: string, where: string): Result<T.TaskManifest, string> {
+  const seen = new Set<TaskId>();
   const unique = (n: Node): T.TaskSpec => {
     const task = taskSpec(n);
     if (seen.has(task.id)) return fail(`${n.where}.id`, `duplicate task ${task.id}`);

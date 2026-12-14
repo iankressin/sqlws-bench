@@ -1,6 +1,7 @@
+import { isRunId, isTaskId } from "../ids.ts";
+import type { Result } from "../result.ts";
 import type * as T from "../../types.ts";
 import type { ExecOutcome } from "../sandbox.ts";
-import { isRunId, isTaskId } from "../../types.ts";
 import {
   child,
   type Choices,
@@ -122,4 +123,4 @@ function trialRecord(n: Node): TrialRecord {
 export const decodeTrials = (
   source: string,
   where: string,
-): T.Result<readonly TrialRecord[], string> => jsonLines(source, where, trialRecord);
+): Result<readonly TrialRecord[], string> => jsonLines(source, where, trialRecord);

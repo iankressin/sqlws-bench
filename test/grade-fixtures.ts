@@ -1,6 +1,7 @@
+import type { CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 import type { TaintReason } from "../src/types/ledger.ts";
 import type { TrialRecord } from "../src/types/trial.ts";
 
@@ -57,8 +58,8 @@ export const CATALOG: T.SchemaCatalog = {
 };
 
 // "NaN" stands for a float cell that JSON cannot hold.
-export function tableOf(names: readonly string[]): T.CanonicalTable {
-  const cell = (value: string): T.CanonicalValue =>
+export function tableOf(names: readonly string[]): CanonicalTable {
+  const cell = (value: string): CanonicalValue =>
     value === "NaN" ? { kind: "float", value: Number.NaN } : { kind: "text", value };
   return { columns: [{ name: "name", kind: "text" }], rows: names.map((name) => [cell(name)]) };
 }

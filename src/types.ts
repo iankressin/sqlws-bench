@@ -1,21 +1,6 @@
-type Brand<T, B extends string> = T & { readonly __brand: B };
-
-export type TaskId = Brand<string, "TaskId">;
-export type DbId = Brand<string, "DbId">;
-export type TrialToken = Brand<string, "TrialToken">;
-export type RunId = Brand<string, "RunId">;
-
-export const isTaskId = (raw: string): raw is TaskId =>
-  /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(raw);
-
-// A DbId names one database on the server, so it must be a safe unquoted SQL identifier.
-export const isDbId = (raw: string): raw is DbId => /^[a-z][a-z0-9_]{0,62}$/.test(raw);
-
-// 128 random bits. The sandbox holds this sentinel in place of every real provider key.
-export const isTrialToken = (raw: string): raw is TrialToken => /^trial_[0-9a-f]{32}$/.test(raw);
-
-export const isRunId = (raw: string): raw is RunId =>
-  /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw);
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "./types/canonical.ts";
+import type { DbId, TaskId } from "./types/ids.ts";
+import type { Result } from "./types/result.ts";
 
 export type DialectId = "postgres";
 export type TrackId = "functional" | "dirty_schema" | "warehouse" | "optimize";
@@ -24,24 +9,6 @@ export type AccessMode = "live-db" | "schema-only";
 export type StatsProvenance = "wire_verified" | "cli_stream_unverified";
 export type ProviderId = "anthropic" | "openai" | "xai" | "gemini" | "moonshot" | "openrouter";
 export type Difficulty = "simple" | "moderate" | "hard";
-
-export type Result<T, E> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E };
-
-// int and decimal are exact decimal strings, timestamp_utc is epoch microseconds, bytes is hex.
-type StringKind = "int" | "decimal" | "text" | "bytes" | "date" | "timestamp_utc" | "json";
-export type CanonicalValue =
-  | { readonly kind: "null" }
-  | { readonly kind: "bool"; readonly value: boolean }
-  | { readonly kind: "float"; readonly value: number }
-  | { readonly kind: StringKind; readonly value: string };
-
-export type CanonicalRow = readonly CanonicalValue[];
-
-export interface CanonicalTable {
-  readonly columns: readonly { readonly name: string; readonly kind: CanonicalValue["kind"] }[];
-  readonly rows: readonly CanonicalRow[];
-}
 
 export interface ColumnSchema {
   readonly name: string;

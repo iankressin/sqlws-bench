@@ -1,6 +1,18 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 import * as config from "../src/config.ts";
 import { createDialect, type DialectFactories } from "../src/dialects/registry.ts";
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
+import {
+  type DbId,
+  isDbId,
+  isRunId,
+  isTaskId,
+  isTrialToken,
+  type RunId,
+  type TaskId,
+  type TrialToken,
+} from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
 import type * as T from "../src/types.ts";
 import type {
   GateQueryData,
@@ -30,7 +42,6 @@ import type {
   SandboxSpec,
   StagedFile,
 } from "../src/types/sandbox.ts";
-import { isDbId, isRunId, isTaskId, isTrialToken } from "../src/types.ts";
 import type {
   Correctness,
   CounterexampleWitness,
@@ -49,18 +60,18 @@ import type {
 import type { HarnessExitInfo, TrialCost, TrialKey, TrialRecord } from "../src/types/trial.ts";
 import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
-const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
+const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
   return raw;
 }
 
-const DB: T.DbId = brand(isDbId, "defog_academic");
-const TASK: T.TaskId = brand(isTaskId, "defog:academic:12");
-const RUN: T.RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
-const TOKEN: T.TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
+const DB: DbId = brand(isDbId, "defog_academic");
+const TASK: TaskId = brand(isTaskId, "defog:academic:12");
+const RUN: RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
+const TOKEN: TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
 const KEY: TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
 const DIALECT: T.DialectId = "postgres";
 const TRACK: T.TrackId = "functional";
@@ -72,9 +83,9 @@ const WIRE: T.StatsProvenance = "wire_verified";
 const PROVIDER: T.ProviderId = "anthropic";
 const SQL: GateSqlRequest = { sql: "SELECT aid FROM author" };
 
-const NULL: T.CanonicalValue = { kind: "null" };
-const BIG: T.CanonicalRow = [{ kind: "int", value: "9007199254740993" }];
-const IDS: T.CanonicalTable = { columns: [{ name: "aid", kind: "int" }], rows: [BIG, [NULL]] };
+const NULL: CanonicalValue = { kind: "null" };
+const BIG: CanonicalRow = [{ kind: "int", value: "9007199254740993" }];
+const IDS: CanonicalTable = { columns: [{ name: "aid", kind: "int" }], rows: [BIG, [NULL]] };
 const NO_COLUMNS: readonly T.ColumnSchema[] = [];
 const NO_KEYS: readonly T.ForeignKey[] = [];
 const AUTHOR: T.TableSchema = {
@@ -278,14 +289,14 @@ describe("contracts", () => {
     type Box = SandboxRunner;
     type Materialized = Promise<MaterializedAugmentation>;
     expectTypeOf<Parameters<Gate["registerTrial"]>[0]>().toEqualTypeOf<TrialRegistration>();
-    expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[T.TrialToken, TrialExit]>();
+    expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[TrialToken, TrialExit]>();
     expectTypeOf<Parameters<Box["create"]>>().toEqualTypeOf<[SandboxSpec]>();
     expectTypeOf<Parameters<Box["copyIn"]>[1]>().toEqualTypeOf<readonly StagedFile[]>();
     expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[SandboxHandle, SandboxCommand]>();
     expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<ExecOutcome>>();
     expectTypeOf<Parameters<AgentHarness["runTrial"]>>().toEqualTypeOf<[TrialContext]>();
     expectTypeOf<Parameters<T.DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
-      [T.DbId, readonly string[], number]
+      [DbId, readonly string[], number]
     >();
     expectTypeOf<AugmentationMaterializer>().parameters.toEqualTypeOf<[AugmentationRequest]>();
     expectTypeOf<AugmentationMaterializer>().returns.toEqualTypeOf<Materialized>();

@@ -1,15 +1,18 @@
 import { expect, test } from "bun:test";
 import * as funnel from "../src/grader/anti-cheat.ts";
 import * as counterexample from "../src/grader/counterexample.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { type DbId, isDbId } from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
+import type * as T from "../src/types.ts";
 
 type Db = T.SyntheticInstance;
-type Evaluated = T.Result<T.CanonicalTable, T.DbError>;
+type Evaluated = Result<CanonicalTable, T.DbError>;
 type Outcome = counterexample.CounterexampleOutcome;
 type Request = counterexample.CounterexampleRequest;
 type Refuted = Extract<Outcome, { readonly kind: "refuted" }>;
 
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
 const int = (name: string, notNull: boolean): T.ColumnSchema => {
@@ -40,7 +43,7 @@ const TO_T: T.ForeignKey = {
 const NOTE_TABLE = tableSchema("note", [int("id", true), int("tid", true)], [TO_T]);
 const TABLES = [tableSchema("t", [int("id", true), int("g", true), int("v", false)]), NOTE_TABLE];
 const DB_ID = "ties";
-if (!T.isDbId(DB_ID)) throw new Error(`invalid db id: ${DB_ID}`);
+if (!isDbId(DB_ID)) throw new Error(`invalid db id: ${DB_ID}`);
 const CATALOG: T.SchemaCatalog = { dbId: DB_ID, ddl: "", tables: TABLES };
 
 function cells(db: Db, table: string, column: string): (number | null)[] {
@@ -63,7 +66,7 @@ function stored(db: Db): Row[] {
   return cells(db, "t", "id").map((id, at) => ({ id: id ?? 0, g: gs[at] ?? 0, v: vs[at] ?? null }));
 }
 
-function table(names: readonly string[], values: readonly (readonly number[])[]): T.CanonicalTable {
+function table(names: readonly string[], values: readonly (readonly number[])[]): CanonicalTable {
   const columns = names.map((name) => ({ name, kind: "int" as const }));
   return {
     columns,
@@ -166,7 +169,7 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
 function fakeAdapter(refuses: (db: Db) => boolean = () => false) {
   const adapter = {
     calls: 0,
-    evalOnSyntheticInstance: (_dbId: T.DbId, db: Db, sqls: readonly string[]) => {
+    evalOnSyntheticInstance: (_dbId: DbId, db: Db, sqls: readonly string[]) => {
       adapter.calls += 1;
       const results = sqls.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
       return Promise.resolve(refuses(db) ? fail("runtime") : ok(results));

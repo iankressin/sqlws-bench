@@ -6,11 +6,12 @@ import path from "node:path";
 import type * as M from "../src/corpus/manifest.ts";
 import * as P from "../src/corpus/prepare.ts";
 import { copyPatchedCrate, ingestTrack4 } from "../src/corpus/track4.ts";
+import type { Result } from "../src/types/result.ts";
 import type * as T from "../src/types.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const scratch: string[] = [];
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const refuse = (): Promise<never> => Promise.reject(new Error("unexpected external call"));
 const failure = (work: Promise<unknown>): Promise<string> => work.then(String, String);
 
@@ -63,7 +64,7 @@ const NO_FEATURES = {
   environmentReads: [],
   hasLimit: false,
 };
-const TIMEOUT: T.Result<never, T.DbError> = {
+const TIMEOUT: Result<never, T.DbError> = {
   ok: false,
   error: { kind: "timeout", message: "canceling statement" },
 };

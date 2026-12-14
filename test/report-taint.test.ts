@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { renderMarkdown } from "../src/report/markdown.ts";
 import { buildReportStats, type GradedTrial, type ReportStats } from "../src/report/stats.ts";
+import { isRunId, isTaskId } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
-import { isRunId, isTaskId } from "../src/types.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { TrialRecord } from "../src/types/trial.ts";

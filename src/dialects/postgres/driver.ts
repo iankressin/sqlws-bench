@@ -1,15 +1,8 @@
 import { type ReservedSQL, SQL } from "bun";
-import type {
-  CanonicalRow,
-  CanonicalValue,
-  DbError,
-  DbId,
-  ExecCaps,
-  QueryResult,
-  Result,
-  SchemaCatalog,
-  SqlAstInfo,
-} from "../../types.ts";
+import type { CanonicalRow, CanonicalValue } from "../../types/canonical.ts";
+import type { DbId } from "../../types/ids.ts";
+import type { Result } from "../../types/result.ts";
+import type { DbError, ExecCaps, QueryResult, SchemaCatalog, SqlAstInfo } from "../../types.ts";
 import {
   type ByteGuard,
   fetchCapBytes,

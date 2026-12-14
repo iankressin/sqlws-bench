@@ -29,9 +29,9 @@ import { buildReportStats } from "./report/stats.ts";
 import { createAugmentationMaterializer, fsBundleReader } from "./sandbox/augmentation.ts";
 import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
+import { type DbId, isRunId, isTrialToken } from "./types/ids.ts";
 import type * as T from "./types.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
-import { isRunId, isTrialToken } from "./types.ts";
 import { isMember } from "./types/json.ts";
 import { GATE_ENDPOINTS } from "./types/members.ts";
 import type { UsageByModel } from "./types/usage.ts";
@@ -212,7 +212,7 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
       });
       if (!opened.ok) throw new Config.ConfigError(`argv: --resume: ${opened.error}`);
       const plan = opened.value;
-      const ddl = new Map<T.DbId, string>();
+      const ddl = new Map<DbId, string>();
       for (const dbId of new Set(tasks.map((task) => task.dbId))) {
         ddl.set(dbId, (await adapter.introspectSchema(dbId)).ddl);
       }

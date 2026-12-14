@@ -5,6 +5,7 @@ import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import { decodeTrials } from "../src/types/artifacts/trials.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type {
   AgentPreset,
@@ -14,7 +15,6 @@ import type {
   TrialContext,
 } from "../src/types/harness.ts";
 import type { SandboxRunner, StagedFile } from "../src/types/sandbox.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 import type { TrialLedger } from "../src/types/ledger.ts";
 import type { HarnessExitInfo } from "../src/types/trial.ts";
 import type { ModelTokenUsage } from "../src/types/usage.ts";

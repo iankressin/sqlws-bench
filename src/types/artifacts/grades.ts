@@ -1,5 +1,7 @@
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../canonical.ts";
+import { isRunId, isTaskId } from "../ids.ts";
+import type { Result } from "../result.ts";
 import type * as T from "../../types.ts";
-import { isRunId, isTaskId } from "../../types.ts";
 import {
   bool,
   child,
@@ -23,7 +25,7 @@ import type { Correctness, CounterexampleWitness, EfficiencyGrade, GradeRecord }
 type FailedStage = Exclude<Correctness["stage"], "verified_ex">;
 type ErrorAt<S extends FailedStage> = Extract<Correctness, { readonly stage: S }>["error"];
 
-const VALUE_KINDS: Choices<T.CanonicalValue["kind"]> = {
+const VALUE_KINDS: Choices<CanonicalValue["kind"]> = {
   null: true,
   bool: true,
   float: true,
@@ -83,7 +85,7 @@ const PLAN_WARNINGS: Choices<T.PlanWarning> = {
   cartesian_nested_loop: true,
 };
 
-function canonicalValue(value: unknown, where: string): T.CanonicalValue {
+function canonicalValue(value: unknown, where: string): CanonicalValue {
   const n = node(value, where);
   const kind = oneOf(n, "kind", VALUE_KINDS);
   switch (kind) {
@@ -105,11 +107,11 @@ function canonicalValue(value: unknown, where: string): T.CanonicalValue {
   }
 }
 
-const canonicalRow = (value: unknown, where: string): T.CanonicalRow =>
+const canonicalRow = (value: unknown, where: string): CanonicalRow =>
   items(value, where, canonicalValue);
 
-function canonicalTable(n: Node): T.CanonicalTable {
-  const column = (value: unknown, where: string): T.CanonicalTable["columns"][number] => {
+function canonicalTable(n: Node): CanonicalTable {
+  const column = (value: unknown, where: string): CanonicalTable["columns"][number] => {
     const c = node(value, where);
     return { name: str(c, "name"), kind: oneOf(c, "kind", VALUE_KINDS) };
   };
@@ -245,4 +247,4 @@ function gradeRecord(n: Node): GradeRecord {
 export const decodeGrades = (
   source: string,
   where: string,
-): T.Result<readonly GradeRecord[], string> => jsonLines(source, where, gradeRecord);
+): Result<readonly GradeRecord[], string> => jsonLines(source, where, gradeRecord);

@@ -1,3 +1,6 @@
+import type { CanonicalTable } from "../types/canonical.ts";
+import type { DbId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
 import type * as T from "../types.ts";
 import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import { ingestBird } from "./bird.ts";
@@ -151,12 +154,9 @@ export interface PrepareReport {
   readonly notes: readonly string[];
 }
 
-type Gold = { readonly ast: T.SqlAstInfo; readonly table: T.CanonicalTable };
+type Gold = { readonly ast: T.SqlAstInfo; readonly table: CanonicalTable };
 
-async function runGold(
-  adapter: T.DialectAdapter,
-  draft: TaskDraft,
-): Promise<T.Result<Gold, string>> {
+async function runGold(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Result<Gold, string>> {
   const results: Gold[] = [];
   for (const [i, sql] of draft.goldSql.entries()) {
     const parsed = await adapter.parseAndValidateSelect(sql);
@@ -178,7 +178,7 @@ function bareName(table: string): string {
   return (table.split(".").at(-1) ?? table).replaceAll('"', "").toLowerCase();
 }
 
-async function tableRows(adapter: T.DialectAdapter, dbId: T.DbId): Promise<Map<string, number>> {
+async function tableRows(adapter: T.DialectAdapter, dbId: DbId): Promise<Map<string, number>> {
   const rows = new Map<string, number>();
   for (const table of (await adapter.introspectSchema(dbId)).tables) {
     const sql = `SELECT COUNT(*) FROM ${quoteIdent(table.schema)}.${quoteIdent(table.name)}`;
@@ -199,7 +199,7 @@ async function profileBaseline(
   adapter: T.DialectAdapter,
   draft: TaskDraft,
   options: T.ProfileOptions,
-): Promise<T.Result<T.WorkMetrics, string>> {
+): Promise<Result<T.WorkMetrics, string>> {
   const sql = draft.baselineSql ?? draft.goldSql[0];
   const work = await adapter.profileEfficiency(draft.dbId, sql, options);
   return work.ok ? work : { ok: false, error: `baseline profile failed: ${work.error.message}` };
@@ -210,7 +210,7 @@ async function profileBaseline(
 async function passesHeadroom(
   adapter: T.DialectAdapter,
   draft: TaskDraft,
-): Promise<T.Result<void, string>> {
+): Promise<Result<void, string>> {
   const once = await profileBaseline(adapter, draft, ONE_WARM_RUN_PROFILE);
   if (!once.ok) return once;
   if (once.value.logicalWork >= HEADROOM_MIN_PAGES) return { ok: true, value: undefined };
@@ -223,7 +223,7 @@ async function passesHeadroom(
 }
 
 type Checked = { readonly gold: Gold; readonly features: readonly T.SqlFeatureTag[] };
-type Verdict = T.Result<Checked, string>;
+type Verdict = Result<Checked, string>;
 
 async function gate(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Verdict> {
   const gold = await runGold(adapter, draft);
@@ -311,7 +311,7 @@ type TrackOutcome = {
 async function prepareTrack(
   ingest: TrackIngest,
   deps: PrepareDeps,
-  rowsOf: (dbId: T.DbId) => Promise<ReadonlyMap<string, number>>,
+  rowsOf: (dbId: DbId) => Promise<ReadonlyMap<string, number>>,
 ): Promise<TrackOutcome> {
   for (const db of ingest.databases) {
     const files = db.scripts.map((script) => script.file);
@@ -342,8 +342,8 @@ export async function prepareCorpus(
   deps: PrepareDeps,
 ): Promise<PrepareReport> {
   const context: IngestContext = { ...options, download: deps.download, run: deps.run };
-  const sizes = new Map<T.DbId, Promise<ReadonlyMap<string, number>>>();
-  const rowsOf = (dbId: T.DbId): Promise<ReadonlyMap<string, number>> => {
+  const sizes = new Map<DbId, Promise<ReadonlyMap<string, number>>>();
+  const rowsOf = (dbId: DbId): Promise<ReadonlyMap<string, number>> => {
     const known = sizes.get(dbId) ?? tableRows(deps.adapter, dbId);
     sizes.set(dbId, known);
     return known;

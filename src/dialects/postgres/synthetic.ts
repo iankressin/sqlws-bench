@@ -1,13 +1,7 @@
 import { SQL } from "bun";
-import type {
-  CanonicalRow,
-  CanonicalTable,
-  DbError,
-  Result,
-  SyntheticInstance,
-  SyntheticTable,
-  TableSchema,
-} from "../../types.ts";
+import type { CanonicalRow, CanonicalTable } from "../../types/canonical.ts";
+import type { Result } from "../../types/result.ts";
+import type { DbError, SyntheticInstance, SyntheticTable, TableSchema } from "../../types.ts";
 import { cellText } from "./cells.ts";
 import { type ResolvedTypes, resolveColumnTypes } from "./column-types.ts";
 import type { CopySession } from "./copy.ts";

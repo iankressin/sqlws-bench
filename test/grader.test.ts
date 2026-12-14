@@ -2,17 +2,20 @@ import { expect, test } from "bun:test";
 import * as funnel from "../src/grader/anti-cheat.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import * as counterexample from "../src/grader/counterexample.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
+import { isDbId } from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
+import type * as T from "../src/types.ts";
 import type { Correctness, CounterexampleWitness, MismatchCategory } from "../src/types/grade.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
   return raw;
 }
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
-const PREFIXED: Readonly<Record<string, (text: string) => T.CanonicalValue>> = {
+const PREFIXED: Readonly<Record<string, (text: string) => CanonicalValue>> = {
   d: (value) => ({ kind: "decimal", value }),
   f: (text) => ({ kind: "float", value: Number(text) }),
   t: (value) => ({ kind: "text", value }),
@@ -20,7 +23,7 @@ const PREFIXED: Readonly<Record<string, (text: string) => T.CanonicalValue>> = {
   ts: (value) => ({ kind: "timestamp_utc", value }),
 };
 
-function cell(token: string): T.CanonicalValue {
+function cell(token: string): CanonicalValue {
   if (token === "null") return { kind: "null" };
   if (/^-?\d+$/.test(token)) return { kind: "int", value: token };
   if (/^-?\d+\.\d+$/.test(token)) return { kind: "float", value: Number(token) };
@@ -30,7 +33,7 @@ function cell(token: string): T.CanonicalValue {
 }
 
 // "a b => 1 x; 2 y" is two rows under columns a and b. "empty:2" is zero rows, two columns.
-function rows(spec: string): T.CanonicalTable {
+function rows(spec: string): CanonicalTable {
   const [body = "", header] = spec.split(" => ").toReversed();
   const empty = /^empty:(\d+)$/.exec(body);
   const cells = empty === null ? body.split("; ").map((row) => row.split(" ").map(cell)) : [];
@@ -201,7 +204,7 @@ const TABLES = [
   schema("profile", "owner!", ["owner"], "owner>author.aid"),
   schema("vault", "vid!", ["vid"]),
 ];
-const CATALOG: T.SchemaCatalog = { dbId: brand(T.isDbId, "academic"), ddl: "", tables: TABLES };
+const CATALOG: T.SchemaCatalog = { dbId: brand(isDbId, "academic"), ddl: "", tables: TABLES };
 
 // "aid=3" compares a column, "=month" is a predicate constant tied to no column, ">Alice" is a
 // projection constant and "#3" is a LIMIT.
@@ -326,9 +329,9 @@ type Db = T.SyntheticInstance;
 function project(db: Db, table: string, columns: readonly string[]): string[] {
   const entry = db.find((candidate) => candidate.table.name === table);
   const names = entry?.table.columns.map((column) => column.name) ?? [];
-  const text = (value?: T.CanonicalValue): string =>
+  const text = (value?: CanonicalValue): string =>
     value === undefined || value.kind === "null" ? "null" : String(value.value);
-  const pick = (row: T.CanonicalRow) => columns.map((column) => text(row[names.indexOf(column)]));
+  const pick = (row: CanonicalRow) => columns.map((column) => text(row[names.indexOf(column)]));
   return (entry?.rows ?? []).map((row) => pick(row).join(" "));
 }
 
@@ -377,17 +380,17 @@ test.each(COVERAGE)("generateInstances yields %s", (_name, holds) => expect(hold
 // The fake adapter keys each query by its SQL text, and SQL it does not know fails on a missing
 // table. It cannot create the table vault.
 const has = (db: Db, name: string): boolean => db.some(({ table }) => table.name === name);
-function authors(db: Db, aids: readonly string[]): T.CanonicalTable {
+function authors(db: Db, aids: readonly string[]): CanonicalTable {
   const known = project(db, "author", ["aid", "name"]).map((row) => row.split(" "));
   const names = aids.flatMap((aid) => known.find(([id]) => id === aid)?.[1] ?? []);
   return rows(names.length === 0 ? "empty:1" : names.join("; "));
 }
-const wrote1999 = (db: Db): T.CanonicalTable => {
+const wrote1999 = (db: Db): CanonicalTable => {
   const written = project(db, "writes", ["aid", "year"]);
   const aids = written.flatMap((row) => /^(\d+) 1999$/.exec(row)?.[1] ?? []);
   return authors(db, aids);
 };
-const QUERIES: Readonly<Record<string, (db: Db) => T.Result<T.CanonicalTable, T.DbError>>> = {
+const QUERIES: Readonly<Record<string, (db: Db) => Result<CanonicalTable, T.DbError>>> = {
   gold: (db) => ok(wrote1999(db)),
   alice: () => ok(ALICE),
   keys: (db) => ok(authors(db, ["3", "7"])),

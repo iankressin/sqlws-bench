@@ -1,4 +1,5 @@
 import { appendFile } from "node:fs/promises";
+import { isTrialToken, type RunId, type TrialToken } from "../types/ids.ts";
 import type * as T from "../types.ts";
 import type { TrialGatewayPort } from "../types/gateway.ts";
 import type {
@@ -10,7 +11,6 @@ import type {
 } from "../types/harness.ts";
 import type { CostFn } from "../types/run.ts";
 import type { SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
-import { isTrialToken } from "../types.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
 import type { HarnessExitInfo, TrialKey, TrialRecord } from "../types/trial.ts";
@@ -39,7 +39,7 @@ export interface TrialPorts {
 }
 
 export interface TrialSettings {
-  readonly runId: T.RunId;
+  readonly runId: RunId;
   readonly accessMode: T.AccessMode;
   readonly gatewayPort: number;
   readonly sandboxTemplate: string;
@@ -57,7 +57,7 @@ export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): Ag
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
 }
 
-function newTrialToken(): T.TrialToken {
+function newTrialToken(): TrialToken {
   const bytes = crypto.getRandomValues(new Uint8Array(TRIAL_TOKEN_BYTES));
   const token = `trial_${Buffer.from(bytes).toString("hex")}`;
   if (!isTrialToken(token)) throw new Error(`generated a malformed trial token ${token}`);
@@ -97,7 +97,7 @@ function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
 
 // A null sandbox means the api-agent, which runs in-process on the host.
 interface Trial {
-  readonly token: T.TrialToken;
+  readonly token: TrialToken;
   readonly sandbox: SandboxHandle | null;
 }
 

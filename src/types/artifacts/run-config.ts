@@ -1,6 +1,7 @@
 import type { AgentPreset, HarnessSpec } from "../harness.ts";
 import type { RunConfigSnapshot } from "../run.ts";
-import { isRunId, type Result } from "../../types.ts";
+import { isRunId } from "../ids.ts";
+import type { Result } from "../result.ts";
 import {
   child,
   type Choices,

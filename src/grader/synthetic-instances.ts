@@ -1,6 +1,5 @@
+import type { CanonicalRow, CanonicalValue } from "../types/canonical.ts";
 import type {
-  CanonicalRow,
-  CanonicalValue,
   ColumnSchema,
   ForeignKey,
   SchemaCatalog,

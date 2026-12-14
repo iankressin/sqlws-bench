@@ -1,8 +1,8 @@
+import type { CanonicalTable } from "./canonical.ts";
+import type { Result } from "./result.ts";
 import type {
-  CanonicalTable,
   DbError,
   Difficulty,
-  Result,
   SqlFeatureTag,
   SyntheticInstance,
   TrackId,

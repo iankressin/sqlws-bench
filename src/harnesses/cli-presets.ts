@@ -1,3 +1,4 @@
+import type { Result } from "../types/result.ts";
 import type * as T from "../types.ts";
 import { llmPath } from "../types/gateway-paths.ts";
 import type {
@@ -249,7 +250,7 @@ export async function checkHarnessVersion(
   runner: SandboxRunner,
   sandbox: SandboxHandle,
   id: CliHarnessId,
-): Promise<T.Result<string, string>> {
+): Promise<Result<string, string>> {
   const preset = CLI_PRESETS[id];
   const decoder = new TextDecoder();
   let banner = "";
@@ -276,7 +277,7 @@ export async function probeHarnessVersions(
   runner: SandboxRunner,
   presets: readonly AgentPreset[],
   spec: SandboxSpec,
-): Promise<T.Result<Readonly<Record<string, string>>, string>> {
+): Promise<Result<Readonly<Record<string, string>>, string>> {
   const ids = presets.flatMap(({ harness }) => (harness.kind === "cli" ? [harness.id] : []));
   if (ids.length === 0) return { ok: true, value: {} };
   const sandbox = await runner.create(spec);

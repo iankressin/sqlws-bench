@@ -8,9 +8,9 @@ import {
   UPSTREAM_BASES,
 } from "../src/gateway/server.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
+import { isDbId, isTrialToken } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type { ProviderKeys } from "../src/types/gateway.ts";
-import { isDbId, isTrialToken } from "../src/types.ts";
 
 const SONNET = "claude-sonnet-5-5";
 const JSON_TYPE = "application/json";

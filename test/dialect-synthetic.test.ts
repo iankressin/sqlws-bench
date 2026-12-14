@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import { findCounterexample, generateInstances } from "../src/grader/counterexample.ts";
+import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
 import type * as T from "../src/types.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
@@ -81,15 +82,15 @@ setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 const [DB, TYPED] = [dbId("bench_rules"), dbId("bench_typed")];
 
 // "1,5 2,~ 3,Ab" is three rows. Digits make an integer cell, ~ is NULL, and the rest is text.
-function rowsOf(spec: string): T.CanonicalRow[] {
-  const cell = (item: string): T.CanonicalValue => {
+function rowsOf(spec: string): CanonicalRow[] {
+  const cell = (item: string): CanonicalValue => {
     if (item === "~") return { kind: "null" };
     return /^-?\d+$/.test(item) ? { kind: "int", value: item } : { kind: "text", value: item };
   };
   return spec === "" ? [] : spec.split(" ").map((row) => row.split(",").map(cell));
 }
 
-const text = (value: T.CanonicalValue | undefined): unknown =>
+const text = (value: CanonicalValue | undefined): unknown =>
   value === undefined || value.kind === "null" ? null : value.value;
 
 describe("synthetic instances on postgres:17", () => {
@@ -226,7 +227,7 @@ describe("synthetic instances on postgres:17", () => {
       },
     ];
     const sqls = instance.map(({ table: t }) => `SELECT * FROM ${t.name} ORDER BY ctid`);
-    const stored = async (loaded: T.SyntheticInstance): Promise<(readonly T.CanonicalRow[])[]> => {
+    const stored = async (loaded: T.SyntheticInstance): Promise<(readonly CanonicalRow[])[]> => {
       const run = await live().evalOnSyntheticInstance(DB, loaded, sqls, QUERY_TIMEOUT_MS);
       if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
       return run.value.map((result) => {
@@ -265,7 +266,7 @@ describe("synthetic instances on postgres:17", () => {
   });
 
   // What the queries read from rows loaded into one table of the typed database.
-  async function loaded(name: string, rows: readonly T.CanonicalRow[], sqls: readonly string[]) {
+  async function loaded(name: string, rows: readonly CanonicalRow[], sqls: readonly string[]) {
     const found = typed?.tables.find((candidate) => candidate.name === name);
     if (found === undefined) throw new Error(`no table ${name} in the typed catalog`);
     const run = await live().evalOnSyntheticInstance(
@@ -327,7 +328,7 @@ describe("synthetic instances on postgres:17", () => {
 
   test("a float that is no finite number loads and reads back as itself", async () => {
     const values = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0.1];
-    const rows = values.map((value): T.CanonicalRow => [{ kind: "float", value }]);
+    const rows = values.map((value): CanonicalRow => [{ kind: "float", value }]);
     expect(await loaded("measured", rows, ["SELECT x FROM measured"])).toEqual([
       values.map((value) => [value]),
     ]);

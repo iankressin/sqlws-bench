@@ -1,8 +1,9 @@
 import { buildReportStats, type GradedTrial, type ReportStats } from "../src/report/stats.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { isRunId, isTaskId } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
-import { isRunId, isTaskId } from "../src/types.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { HarnessExitInfo, TrialCost, TrialRecord } from "../src/types/trial.ts";
@@ -13,7 +14,7 @@ export function brand<B extends string>(guard: (raw: string) => raw is B, raw: s
 }
 
 const RUN = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
-const EMPTY: T.CanonicalTable = { columns: [], rows: [] };
+const EMPTY: CanonicalTable = { columns: [], rows: [] };
 export const VERIFIED: Correctness = { stage: "verified_ex" };
 export const COINCIDENTAL: Correctness = {
   stage: "strict_ex",

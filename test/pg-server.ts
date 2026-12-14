@@ -2,7 +2,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createPostgresAdmin } from "../src/dialects/postgres/index.ts";
-import * as T from "../src/types.ts";
+import { type DbId, isDbId } from "../src/types/ids.ts";
+import type * as T from "../src/types.ts";
 
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
 const ADMIN_PASSWORD = "admin_test_password";
@@ -13,7 +14,7 @@ const BUILD_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONNECTIONS = 20;
 
 export interface TestServer extends T.DialectConnectionConfig {
-  readonly build: (db: T.DbId, sql: string) => Promise<void>;
+  readonly build: (db: DbId, sql: string) => Promise<void>;
   readonly stop: () => Promise<void>;
 }
 
@@ -23,8 +24,8 @@ function sh(argv: readonly string[]): string {
   return stdout.toString().trim();
 }
 
-export function dbId(raw: string): T.DbId {
-  if (!T.isDbId(raw)) throw new Error(`invalid db id ${raw}`);
+export function dbId(raw: string): DbId {
+  if (!isDbId(raw)) throw new Error(`invalid db id ${raw}`);
   return raw;
 }
 

@@ -1,5 +1,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import type { DbId, RunId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { decodeGrades } from "../types/artifacts/grades.ts";
@@ -26,7 +28,7 @@ export const RUN_FILES = {
 } as const satisfies Record<RunFile, string>;
 
 const DECODERS: {
-  readonly [K in RunFile]: (source: string, where: string) => T.Result<RunArtifacts[K], string>;
+  readonly [K in RunFile]: (source: string, where: string) => Result<RunArtifacts[K], string>;
 } = {
   config: decodeRunConfig,
   tasks: decodeTaskManifest,
@@ -43,7 +45,7 @@ export interface RunFileError {
 export async function readRunFile<K extends RunFile>(
   dir: string,
   kind: K,
-): Promise<T.Result<RunArtifacts[K], RunFileError>> {
+): Promise<Result<RunArtifacts[K], RunFileError>> {
   const file = path.join(dir, RUN_FILES[kind]);
   const source = Bun.file(file);
   if (!(await source.exists())) {
@@ -86,7 +88,7 @@ const SETTINGS_SQL: Readonly<Record<T.DialectId, string>> = {
 
 export async function readDbSettings(
   adapter: T.DialectAdapter,
-  dbId: T.DbId,
+  dbId: DbId,
 ): Promise<Readonly<Record<string, string>>> {
   const read = await adapter.executeReadOnly(dbId, SETTINGS_SQL[adapter.dialect], SETTINGS_CAPS);
   if (!read.ok) throw new Error(`reading database settings failed: ${read.error.message}`);
@@ -113,7 +115,7 @@ function sameSetup(a: RunConfigSnapshot, b: RunConfigSnapshot): boolean {
 // run keeps its first snapshot, and completed lists the trials it already holds.
 export async function openRunDir(
   opening: RunOpening,
-): Promise<T.Result<{ dir: string; runId: T.RunId; completed: readonly TrialKey[] }, string>> {
+): Promise<Result<{ dir: string; runId: RunId; completed: readonly TrialKey[] }, string>> {
   const { resumeDir, fresh } = opening;
   if (resumeDir === null) {
     const dir = path.join(opening.runsDir, fresh.runId);

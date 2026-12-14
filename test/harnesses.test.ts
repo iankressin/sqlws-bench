@@ -5,6 +5,7 @@ import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
+import { isTrialToken } from "../src/types/ids.ts";
 import type * as T from "../src/types.ts";
 import type {
   AgentPreset,
@@ -15,7 +16,6 @@ import type {
 } from "../src/types/harness.ts";
 import type { SandboxCommand, SandboxRunner, SandboxSpec } from "../src/types/sandbox.ts";
 import { isJsonObject } from "../src/types/json.ts";
-import { isTrialToken } from "../src/types.ts";
 import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {

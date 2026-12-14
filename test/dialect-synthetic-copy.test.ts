@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { SQL } from "bun";
 import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { findCounterexample } from "../src/grader/counterexample.ts";
+import type { CanonicalValue } from "../src/types/canonical.ts";
 import type * as T from "../src/types.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
@@ -86,7 +87,7 @@ const SKEWED_SETTINGS: readonly (readonly [string, string])[] = [
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
-const int = (value: number): T.CanonicalValue => ({ kind: "int", value: String(value) });
+const int = (value: number): CanonicalValue => ({ kind: "int", value: String(value) });
 
 describe("the synthetic copy of a task database on postgres:17", () => {
   let server: TestServer | null = null;

@@ -9,7 +9,10 @@ import * as V from "../src/corpus/verify-datasets.ts";
 import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import { findCounterexample } from "../src/grader/counterexample.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
+import { type DbId, isDbId } from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
+import type * as T from "../src/types.ts";
 import type { CounterexampleWitness } from "../src/types/grade.ts";
 import { BIRD_SCHEMA, birdDdl } from "./bird-ddl.ts";
 
@@ -56,7 +59,7 @@ const SHARED_TAG_PREFIX = "$sqleq_";
 const SETUP_TAG = `${SHARED_TAG_PREFIX}setup$`;
 const STATEMENT_TAG = `${SHARED_TAG_PREFIX}statement$`;
 
-type Catalog = T.Result<T.SchemaCatalog, string>;
+type Catalog = Result<T.SchemaCatalog, string>;
 type CatalogMap = ReadonlyMap<string, Catalog>;
 type Work<I, O> = (item: I) => Promise<O>;
 type Parsed = { readonly sql: string; readonly ast: T.SqlAstInfo };
@@ -94,8 +97,8 @@ function sh(argv: readonly string[]): string {
   return stdout.toString().trim();
 }
 
-function dbId(raw: string): T.DbId {
-  if (!T.isDbId(raw)) throw new Error(`invalid db id ${raw}`);
+function dbId(raw: string): DbId {
+  if (!isDbId(raw)) throw new Error(`invalid db id ${raw}`);
   return raw;
 }
 
@@ -136,7 +139,7 @@ function hitsFloorRule(
     );
 }
 
-async function parse(adapter: T.DialectAdapter, sql: string): Promise<T.Result<Parsed, string>> {
+async function parse(adapter: T.DialectAdapter, sql: string): Promise<Result<Parsed, string>> {
   const parsed = await adapter.parseAndValidateSelect(sql);
   return parsed.ok
     ? { ok: true, value: { sql, ast: parsed.value } }
@@ -149,7 +152,7 @@ async function onEmptyTables(
   adapter: T.DialectAdapter,
   catalog: T.SchemaCatalog,
   queries: readonly [Parsed, Parsed],
-): Promise<T.Result<readonly [T.CanonicalTable, T.CanonicalTable], string>> {
+): Promise<Result<readonly [CanonicalTable, CanonicalTable], string>> {
   const instance = namedTables(catalog, queries).map((table) => ({ table, rows: [] }));
   const sqls = queries.map((query) => query.sql);
   const run = await adapter.evalOnSyntheticInstance(
@@ -194,7 +197,7 @@ async function judgeAll<L>(lab: Lab, audits: readonly AuditCase<L>[]): Promise<J
   }));
 }
 
-const values = (rows: readonly T.CanonicalRow[]): unknown[] =>
+const values = (rows: readonly CanonicalRow[]): unknown[] =>
   rows.map((row) => row.map((cell) => (cell.kind === "null" ? null : cell.value)));
 
 const finding = ({ audit, verdict }: Judged<unknown>): object => {

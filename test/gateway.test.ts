@@ -4,8 +4,10 @@ import path from "node:path";
 import { EXPLORATORY_EXEC_CAPS } from "../src/gateway/db-gate.ts";
 import { ensureMitmCa } from "../src/gateway/mitm-ca.ts";
 import { type GatewayServer, startGatewayServer, UPSTREAM_BASES } from "../src/gateway/server.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { isDbId, isTrialToken } from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
 import type * as T from "../src/types.ts";
-import { isDbId, isTrialToken } from "../src/types.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { UsageByModel } from "../src/types/usage.ts";
 
@@ -44,8 +46,8 @@ type Call = readonly [string, Init, number, TaintReason | null, answered?: strin
 
 const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 const TEXT: unknown = expect.any(String);
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
-const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
+const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 const denied = (status: number, code: string) => ({ status, body: err({ code, message: TEXT }) });
 const blocked = (detail: string): TaintReason => ({ kind: "blocked_egress", detail });
 const forged = (detail: string): TaintReason => ({ kind: "unauthorized_model", detail });
@@ -105,7 +107,7 @@ async function until(done: () => boolean): Promise<void> {
 const DB = brand(isDbId, "defog_academic");
 const NO_LISTS = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
 const STAMP = cell("timestamp_utc", "1700000000123456");
-const TABLE: T.CanonicalTable = {
+const TABLE: CanonicalTable = {
   columns: ["id", "id", "raw"].map((name) => ({ name, kind: "text" })),
   rows: [
     [cell("int", "9007199254740993"), STAMP, cell("bytes", "ff")],

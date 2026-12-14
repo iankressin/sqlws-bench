@@ -1,4 +1,5 @@
-import type { DbError, Result, WorkMetrics } from "../types.ts";
+import type { Result } from "../types/result.ts";
+import type { DbError, WorkMetrics } from "../types.ts";
 import type { EfficiencyGrade } from "../types/grade.ts";
 
 const MIN_LOGICAL_WORK_UNITS = 1;

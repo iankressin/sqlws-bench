@@ -1,7 +1,7 @@
 import { parse, type Node, type ParseResult, type ResTarget, type SelectStmt } from "libpg-query";
+import type { Result } from "../../types/result.ts";
 import type {
   OrderByKey,
-  Result,
   SqlAstInfo,
   SqlFeatureTag,
   SqlLiteral,

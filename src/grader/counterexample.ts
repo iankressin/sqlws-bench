@@ -1,10 +1,8 @@
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../types/canonical.ts";
+import type { Result } from "../types/result.ts";
 import type {
-  CanonicalRow,
-  CanonicalTable,
-  CanonicalValue,
   DbError,
   DialectAdapter,
-  Result,
   SchemaCatalog,
   SyntheticInstance,
   SyntheticTable,

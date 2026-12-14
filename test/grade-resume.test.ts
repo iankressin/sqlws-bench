@@ -5,7 +5,9 @@ import path from "node:path";
 import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { gradeRun } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type * as T from "../src/types.ts";
 import type { GradeRecord } from "../src/types/grade.ts";
 import type { TrialRecord } from "../src/types/trial.ts";
 
@@ -14,8 +16,8 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
   return raw;
 }
 
-const DB = brand(T.isDbId, "shop");
-const RUN = brand(T.isRunId, "resume");
+const DB = brand(isDbId, "shop");
+const RUN = brand(isRunId, "resume");
 const COLUMN = { name: "name", sqlType: "text", kind: "text", notNull: true } as const;
 const TABLE: T.TableSchema = {
   schema: "public",
@@ -26,7 +28,7 @@ const TABLE: T.TableSchema = {
   foreignKeys: [],
   ruleSql: [],
 };
-const ALICE: T.CanonicalTable = {
+const ALICE: CanonicalTable = {
   columns: [{ name: "name", kind: "text" }],
   rows: [[{ kind: "text", value: "Alice" }]],
 };
@@ -62,7 +64,7 @@ function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.Dialect
 
 function task(id: string, gold: string): T.TaskSpec {
   return {
-    id: brand(T.isTaskId, id),
+    id: brand(isTaskId, id),
     track: "functional",
     dbId: DB,
     dialect: "postgres",
@@ -81,7 +83,7 @@ function task(id: string, gold: string): T.TaskSpec {
 function trial(agent: string, taskId: string, sql: string): TrialRecord {
   return {
     runId: RUN,
-    taskId: brand(T.isTaskId, taskId),
+    taskId: brand(isTaskId, taskId),
     agent,
     augmentation: "raw",
     statsProvenance: "wire_verified",

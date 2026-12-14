@@ -1,3 +1,5 @@
+import type { RunId, TaskId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
 import type * as T from "../types.ts";
 import type { HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
@@ -89,7 +91,7 @@ export type WorkRatio = { readonly geomean: number; readonly sharedTasks: number
 
 export interface ReportStats {
   readonly configs: NonEmpty<RunConfigSnapshot>;
-  readonly runIds: readonly T.RunId[];
+  readonly runIds: readonly RunId[];
   readonly leaderboard: readonly Entry[];
   readonly unverified: readonly Entry[];
   readonly augmentationDeltas: readonly DeltaRow[];
@@ -126,7 +128,7 @@ export function entryLabel(key: TrialKey): string {
 function inputError(
   kind: ReportInputError["kind"],
   key: TrialKey,
-): T.Result<never, ReportInputError> {
+): Result<never, ReportInputError> {
   const { runId, taskId, agent, augmentation } = key;
   return { ok: false, error: { kind, key: { runId, taskId, agent, augmentation } } };
 }
@@ -134,7 +136,7 @@ function inputError(
 function joinTrials(
   trials: readonly TrialRecord[],
   grades: readonly GradeRecord[],
-): T.Result<readonly GradedTrial[], ReportInputError> {
+): Result<readonly GradedTrial[], ReportInputError> {
   const gradeByKey = new Map<string, GradeRecord>();
   for (const grade of grades) {
     if (gradeByKey.has(trialKeyText(grade))) return inputError("duplicate_grade", grade);
@@ -250,7 +252,7 @@ function summarize(cohort: NonEmpty<GradedTrial>): Summary {
 }
 
 function deltaRow(group: string, baseline: Entry, compared: Entry): DeltaRow | null {
-  const tasksOf = (entry: Entry): Set<T.TaskId> => new Set(entry.cohort.map((g) => g.trial.taskId));
+  const tasksOf = (entry: Entry): Set<TaskId> => new Set(entry.cohort.map((g) => g.trial.taskId));
   const baselineTasks = tasksOf(baseline);
   const comparedTasks = tasksOf(compared);
   const baselineShared = nonEmpty(baseline.cohort.filter((g) => comparedTasks.has(g.trial.taskId)));
@@ -332,8 +334,8 @@ function breakdown(
   return { columns, rows };
 }
 
-function bestWorkByTask(entry: Entry): ReadonlyMap<T.TaskId, number> {
-  const best = new Map<T.TaskId, number>();
+function bestWorkByTask(entry: Entry): ReadonlyMap<TaskId, number> {
+  const best = new Map<TaskId, number>();
   for (const { trial, grade } of entry.cohort) {
     if (grade.efficiency.kind !== "profiled") continue;
     const work = floorWork(grade.efficiency.work.logicalWork);
@@ -343,8 +345,8 @@ function bestWorkByTask(entry: Entry): ReadonlyMap<T.TaskId, number> {
 }
 
 function workRatio(
-  row: ReadonlyMap<T.TaskId, number>,
-  column: ReadonlyMap<T.TaskId, number>,
+  row: ReadonlyMap<TaskId, number>,
+  column: ReadonlyMap<TaskId, number>,
 ): WorkRatio | null {
   const ratios = [...row].flatMap(([taskId, work]) => {
     const other = column.get(taskId);
@@ -379,7 +381,7 @@ export function buildReportStats(
   configs: NonEmpty<RunConfigSnapshot>,
   trials: readonly TrialRecord[],
   grades: readonly GradeRecord[],
-): T.Result<ReportStats, ReportInputError> {
+): Result<ReportStats, ReportInputError> {
   const joined = joinTrials(trials, grades);
   if (!joined.ok) return joined;
   const groups = groupBy(joined.value.map(charged), ({ trial }) => [entryLabel(trial)]);
