@@ -1,5 +1,5 @@
-import { buildReportTables, type ReportTable } from "./markdown.ts";
 import type { Entry, ReportStats } from "./stats.ts";
+import { buildReportTables, PERCENT_PER_RATE, SECONDS_PER_MS, type ReportTable } from "./tables.ts";
 
 const CHART_WIDTH_PX = 560;
 const CHART_HEIGHT_PX = 320;
@@ -7,8 +7,6 @@ const CHART_MARGIN_PX = 56;
 const POINT_RADIUS_PX = 5;
 const LABEL_OFFSET_PX = 8;
 const X_AXIS_HEADROOM_RATIO = 1.25;
-const PERCENT_PER_RATE = 100;
-const SECONDS_PER_MS = 0.001;
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = {
   "&": "&amp;",
