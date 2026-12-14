@@ -1,5 +1,5 @@
 import type { Result } from "../types/result.ts";
-import type * as T from "../types.ts";
+import type { ProviderId } from "../types/gateway.ts";
 import { llmPath } from "../types/gateway-paths.ts";
 import type {
   AgentHarness,
@@ -30,7 +30,7 @@ interface ProviderRoute {
   readonly keyEnv: readonly string[];
 }
 
-const PROVIDER_ROUTES: Readonly<Record<T.ProviderId, ProviderRoute>> = {
+const PROVIDER_ROUTES: Readonly<Record<ProviderId, ProviderRoute>> = {
   anthropic: {
     basePath: "",
     baseUrlEnv: ["ANTHROPIC_BASE_URL"],
@@ -59,7 +59,7 @@ const PROVIDER_ROUTES: Readonly<Record<T.ProviderId, ProviderRoute>> = {
   },
 };
 
-const PI_PROVIDER_NAMES: Readonly<Record<T.ProviderId, string>> = {
+const PI_PROVIDER_NAMES: Readonly<Record<ProviderId, string>> = {
   anthropic: "anthropic",
   openai: "openai",
   xai: "xai",
@@ -71,7 +71,7 @@ const PI_PROVIDER_NAMES: Readonly<Record<T.ProviderId, string>> = {
 interface PresetCall {
   readonly prompt: string;
   readonly model: string;
-  readonly provider: T.ProviderId;
+  readonly provider: ProviderId;
   readonly llmBaseUrl: string;
 }
 

@@ -31,7 +31,7 @@ import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
 import { type DbId, isRunId, isTrialToken } from "./types/ids.ts";
 import type { DialectAdapter } from "./types/dialect.ts";
-import type * as T from "./types.ts";
+import type { Clock } from "./types/ports.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
 import { isMember } from "./types/json.ts";
 import { GATE_ENDPOINTS } from "./types/members.ts";
@@ -60,7 +60,7 @@ const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 const NOT_USED = "not used";
 // The bundle digest depends on the profile alone, so one materialization with this token reads it.
 const DIGEST_TOKEN = `trial_${"0".repeat(32)}`;
-const CLOCK: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
+const CLOCK: Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
 
 async function prepare(command: Command<"prepare">, cli: Cli): Promise<number> {
   const options = {

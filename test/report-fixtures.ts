@@ -4,12 +4,16 @@ import { isRunId, isTaskId } from "../src/types/ids.ts";
 import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
 import type { WorkMetrics } from "../src/types/dialect.ts";
 import type { TrackId } from "../src/types/task.ts";
-import type * as T from "../src/types.ts";
 import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
-import type { HarnessExitInfo, TrialCost, TrialRecord } from "../src/types/trial.ts";
+import type {
+  HarnessExitInfo,
+  StatsProvenance,
+  TrialCost,
+  TrialRecord,
+} from "../src/types/trial.ts";
 
 export function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -51,7 +55,7 @@ interface Spec {
   readonly cost: TrialCost;
   readonly ttfqMs: number;
   readonly ttfsMs: number | null;
-  readonly provenance: T.StatsProvenance;
+  readonly provenance: StatsProvenance;
   readonly sql: string;
   readonly detail: string | null;
   readonly taint: readonly TaintReason[];

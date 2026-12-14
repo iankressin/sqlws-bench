@@ -7,7 +7,7 @@ import * as Trials from "../src/harnesses/trial-runner.ts";
 import { decodeTrials } from "../src/types/artifacts/trials.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type { TaskSpec } from "../src/types/task.ts";
-import type * as T from "../src/types.ts";
+import type { ProviderId } from "../src/types/gateway.ts";
 import type {
   AgentPreset,
   CliHarnessId,
@@ -48,7 +48,7 @@ const RAW: MaterializedAugmentation = { ...NONE, files: [], profile: "raw", dige
 const NO_EXTRAS = { skills: [], mcpServers: {}, plugins: {}, extraBinaries: [] };
 const PROFILE = { ...NO_EXTRAS, name: "raw", description: "", instructionsFile: null };
 
-function preset(name: string, provider: T.ProviderId, harness: HarnessSpec): AgentPreset {
+function preset(name: string, provider: ProviderId, harness: HarnessSpec): AgentPreset {
   return { name, provider, model: "m-1", allowedModels: ["m-1"], harness };
 }
 

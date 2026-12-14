@@ -9,7 +9,7 @@ import { RUN_FILES, writeRunConfig } from "../src/grader/run-files.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
 import type { TaskSpec } from "../src/types/task.ts";
-import type * as T from "../src/types.ts";
+import type { FetchFn } from "../src/types/ports.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
 
 const REPO = path.resolve(import.meta.dir, "..");
@@ -148,7 +148,7 @@ describe("refusals", () => {
 describe("gate verbs", () => {
   test("query reads the gate URL and token from the environment", async () => {
     const sent: string[] = [];
-    const fetch: T.FetchFn = async (request) => {
+    const fetch: FetchFn = async (request) => {
       sent.push(`${request.method} ${request.url} ${await request.text()}`);
       const value = {
         columns: ["n"],
@@ -260,7 +260,7 @@ describe("prepare", () => {
 
   test("the downloader gives up at its timeout and writes only a complete answer", async () => {
     const dest = path.join(root, "download.bin");
-    const hanging: T.FetchFn = (request) =>
+    const hanging: FetchFn = (request) =>
       new Promise((_resolve, reject) => {
         request.signal.addEventListener("abort", () => reject(request.signal.reason));
       });

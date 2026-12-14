@@ -1,5 +1,5 @@
 import type { TrialToken } from "./ids.ts";
-import type { AccessMode, ProviderId } from "../types.ts";
+import type { AccessMode, ProviderId } from "./gateway.ts";
 import type { SandboxHandle, StagedFile } from "./sandbox.ts";
 import type { HarnessExitInfo } from "./trial.ts";
 

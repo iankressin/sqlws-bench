@@ -1,8 +1,10 @@
 import type { DbId, TrialToken } from "./ids.ts";
 import type { Result } from "./result.ts";
 import type { DialectId } from "./dialect.ts";
-import type { AccessMode, ProviderId } from "../types.ts";
 import type { GateError, TrialLedger } from "./ledger.ts";
+
+export type AccessMode = "live-db" | "schema-only";
+export type ProviderId = "anthropic" | "openai" | "xai" | "gemini" | "moonshot" | "openrouter";
 
 export type AnthropicCredential =
   | { readonly kind: "api_key"; readonly key: string }

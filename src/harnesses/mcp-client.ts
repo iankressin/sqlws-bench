@@ -1,5 +1,5 @@
 import type { Result } from "../types/result.ts";
-import type { FetchFn } from "../types.ts";
+import type { FetchFn } from "../types/ports.ts";
 import { decodeJson, isJsonList, isJsonObject, type JsonObject } from "../types/json.ts";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";

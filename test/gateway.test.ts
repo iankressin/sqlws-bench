@@ -8,7 +8,8 @@ import type { CanonicalTable } from "../src/types/canonical.ts";
 import { isDbId, isTrialToken } from "../src/types/ids.ts";
 import type { Result } from "../src/types/result.ts";
 import type { DialectAdapter } from "../src/types/dialect.ts";
-import type * as T from "../src/types.ts";
+import type { AccessMode } from "../src/types/gateway.ts";
+import type { FetchFn } from "../src/types/ports.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { UsageByModel } from "../src/types/usage.ts";
 
@@ -152,7 +153,7 @@ const running: GatewayServer[] = [];
 const base = { providerKeys: KEYS, execCaps: EXPLORATORY_EXEC_CAPS, upstreamBases: UPSTREAM_BASES };
 let serial = 0;
 
-async function rig(budget = 25, mode: T.AccessMode = "live-db", caDir: string | null = null) {
+async function rig(budget = 25, mode: AccessMode = "live-db", caDir: string | null = null) {
   serial += 1;
   const token = brand(isTrialToken, `trial_${serial.toString(16).padStart(32, "0")}`);
   const clock = { ms: 0, nowNs: (): bigint => BigInt(clock.ms) * 1_000_000n };
@@ -160,7 +161,7 @@ async function rig(budget = 25, mode: T.AccessMode = "live-db", caDir: string | 
   const seen: Request[] = [];
   const upstream = { reply: (): Response | Promise<Response> => anthropicJson(HAIKU) };
   const sealed = { count: 0, ...Promise.withResolvers<void>() };
-  const fetchFake: T.FetchFn = async (request) => {
+  const fetchFake: FetchFn = async (request) => {
     seen.push(request);
     return upstream.reply();
   };
@@ -356,7 +357,7 @@ test("the DB gate renders rows, logs every call, and holds the query budget unde
 });
 
 const PLAN = { status: 200, body: ok({ planSummary: "Seq Scan on author", execMs: 1 }) };
-const gateCalls: readonly (readonly [T.AccessMode, string, object, unknown[]])[] = [
+const gateCalls: readonly (readonly [AccessMode, string, object, unknown[]])[] = [
   ["live-db", "query", { q: "SELECT 1" }, [denied(400, "bad_request"), []]],
   ["live-db", "drop", { sql: "SELECT 1" }, [denied(400, "bad_request"), []]],
   ["live-db", "query", { sql: "x".repeat(64 * 1024 + 1) }, [denied(400, "bad_request"), []]],

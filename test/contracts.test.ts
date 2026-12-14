@@ -50,12 +50,14 @@ import type {
   TaskSpec,
   TrackId,
 } from "../src/types/task.ts";
-import type * as T from "../src/types.ts";
+import type { Clock, FetchFn } from "../src/types/ports.ts";
 import type {
+  AccessMode,
   GateQueryData,
   GateResponse,
   GateSqlRequest,
   GateSubmitData,
+  ProviderId,
   TrialExit,
   TrialGatewayPort,
   TrialRegistration,
@@ -94,7 +96,13 @@ import type {
   TaintReason,
   TrialLedger,
 } from "../src/types/ledger.ts";
-import type { HarnessExitInfo, TrialCost, TrialKey, TrialRecord } from "../src/types/trial.ts";
+import type {
+  HarnessExitInfo,
+  StatsProvenance,
+  TrialCost,
+  TrialKey,
+  TrialRecord,
+} from "../src/types/trial.ts";
 import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
 const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
@@ -112,12 +120,12 @@ const TOKEN: TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
 const KEY: TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
 const DIALECT: DialectId = "postgres";
 const TRACK: TrackId = "functional";
-const MODE: T.AccessMode = "live-db";
+const MODE: AccessMode = "live-db";
 const HARD: Difficulty = "hard";
 const TAG: SqlFeatureTag = "joins>=3";
 const SMOKE: ExecutionProfile = "smoke";
-const WIRE: T.StatsProvenance = "wire_verified";
-const PROVIDER: T.ProviderId = "anthropic";
+const WIRE: StatsProvenance = "wire_verified";
+const PROVIDER: ProviderId = "anthropic";
 const SQL: GateSqlRequest = { sql: "SELECT aid FROM author" };
 
 const NULL: CanonicalValue = { kind: "null" };
@@ -316,8 +324,8 @@ describe("contracts", () => {
   });
 
   test("ports keep the signatures the Wave 1 lanes compile against", () => {
-    const clock: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
-    const viaGlobalFetch: T.FetchFn = fetch;
+    const clock: Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
+    const viaGlobalFetch: FetchFn = fetch;
     const price: CostFn = (usage) => config.computeCostUsd(usage, PRICES);
     expect(clock.nowNs()).toBeGreaterThan(0n);
     expect(viaGlobalFetch).toBe(fetch);

@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { Result } from "../types/result.ts";
-import type { ProviderId } from "../types.ts";
+import type { ProviderId } from "../types/gateway.ts";
 import type {
   ExecOutcome,
   SandboxCommand,

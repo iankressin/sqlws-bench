@@ -11,7 +11,7 @@ import { readRunFile, RUN_FILES } from "../src/grader/run-files.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
 import { isDbId, isTaskId } from "../src/types/ids.ts";
 import type { TaskSpec } from "../src/types/task.ts";
-import type * as T from "../src/types.ts";
+import type { StatsProvenance } from "../src/types/trial.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
 
 const CONTAINER = `sqlbench-test-2a-${process.pid}`;
@@ -267,7 +267,7 @@ describe("run, grade and report against postgres:17", () => {
     const trials = await stored(runDir, "trials");
     const byAgent = new Map(trials.map((trial) => [trial.agent, trial]));
     expect(trials.map((trial) => trial.statsProvenance)).toEqual(
-      new Array<T.StatsProvenance>(5).fill("wire_verified"),
+      new Array<StatsProvenance>(5).fill("wire_verified"),
     );
     const a = byAgent.get("a");
     const metered = { uncachedInputTokens: 200, outputTokens: 40, requestCount: 2 };

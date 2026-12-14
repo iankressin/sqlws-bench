@@ -3,7 +3,7 @@ import type { TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
 import type { DialectAdapter, WorkMetrics } from "../types/dialect.ts";
 import type { TaskSpec } from "../types/task.ts";
-import type * as T from "../types.ts";
+import type { Clock } from "../types/ports.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { readRunFile, RUN_FILES, type RunFileError } from "./run-files.ts";
@@ -11,7 +11,7 @@ import type { GradeRecord } from "../types/grade.ts";
 
 export interface GradeConfig {
   readonly adapter: DialectAdapter;
-  readonly clock: T.Clock;
+  readonly clock: Clock;
   readonly compareRunDirs: readonly string[];
 }
 

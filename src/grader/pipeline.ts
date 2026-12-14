@@ -12,7 +12,7 @@ import {
   type WorkMetrics,
 } from "../types/dialect.ts";
 import type { TaskSpec } from "../types/task.ts";
-import type * as T from "../types.ts";
+import type { Clock } from "../types/ports.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
@@ -93,11 +93,11 @@ interface Measured extends Judged {
 
 interface GradeContext {
   readonly adapter: DialectAdapter;
-  readonly clock: T.Clock;
+  readonly clock: Clock;
   readonly catalogs: Map<DbId, SchemaCatalog>;
 }
 
-function elapsedMs(clock: T.Clock, startNs: bigint): number {
+function elapsedMs(clock: Clock, startNs: bigint): number {
   return Number(clock.nowNs() - startNs) / NS_PER_MS;
 }
 

@@ -8,7 +8,7 @@ import type {
   ExecCaps,
   ExplainResult,
 } from "../types/dialect.ts";
-import type { Clock } from "../types.ts";
+import type { Clock } from "../types/ports.ts";
 import type {
   GateQueryData,
   GateResponse,

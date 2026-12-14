@@ -1,7 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { ExecutionProfile, TrackId } from "./types/task.ts";
-import type * as T from "./types.ts";
+import type { AccessMode } from "./types/gateway.ts";
 import type {
   AgentPreset,
   AugmentationProfile,
@@ -57,7 +57,7 @@ export type CliCommand =
       readonly agents: readonly string[];
       readonly profile: ExecutionProfile;
       readonly augmentation: string;
-      readonly accessMode: T.AccessMode;
+      readonly accessMode: AccessMode;
       readonly concurrency: number;
       readonly resumeDir: string | null;
       readonly allowUnproxiedOauth: boolean;

@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { computeCostUsd, parsePricingToml } from "../src/config.ts";
 import { createWireMeter, proxyLlmRequest, readWireMeter } from "../src/gateway/llm-proxy.ts";
 import { UPSTREAM_BASES } from "../src/gateway/server.ts";
-import type * as T from "../src/types.ts";
+import type { ProviderId } from "../src/types/gateway.ts";
+import type { FetchFn } from "../src/types/ports.ts";
 import { isJsonObject } from "../src/types/json.ts";
 
 const MODEL = "gpt-6.2-sol";
@@ -65,7 +66,7 @@ async function answer(request: Request, step: number): Promise<Response> {
   return new Response(inPieces(sse(...chunks), step), { headers });
 }
 
-type Row = readonly [label: string, T.ProviderId, sent: object, forwarded: object, shown: string];
+type Row = readonly [label: string, ProviderId, sent: object, forwarded: object, shown: string];
 
 // The client sees the stream it asked for, with no usage chunk it did not request.
 const rows: readonly Row[] = [
@@ -95,7 +96,7 @@ for (const [label, provider, sent, forwarded, shown] of rows) {
   for (const step of [Infinity, 1]) {
     test(`${label}, upstream bytes in pieces of ${step}`, async () => {
       const seen: string[] = [];
-      const fetch: T.FetchFn = async (request) => {
+      const fetch: FetchFn = async (request) => {
         seen.push(await request.clone().text());
         return answer(request, step);
       };
@@ -137,7 +138,7 @@ test("one-hour cache writes are metered apart from 5-minute ones and priced at t
   const writes = { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: half };
   const usage = { input_tokens: 0, cache_creation_input_tokens: half, cache_creation: writes };
   const start = { type: "message_start", message: { id: "msg_1", model, usage } };
-  const fetch: T.FetchFn = () =>
+  const fetch: FetchFn = () =>
     Promise.resolve(new Response(sse(start), { headers: { "content-type": "text/event-stream" } }));
   const anthropic = { kind: "api_key", key: "real" } as const;
   const deps = { clock: { nowNs: () => 0n }, fetch, providerKeys: { anthropic } };

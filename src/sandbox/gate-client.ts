@@ -1,5 +1,5 @@
 import type { Result } from "../types/result.ts";
-import type { FetchFn } from "../types.ts";
+import type { FetchFn } from "../types/ports.ts";
 import type { GateQueryData, GateSqlRequest } from "../types/gateway.ts";
 import { gatePath } from "../types/gateway-paths.ts";
 import { decodeJson, isJsonObject, isMember } from "../types/json.ts";

@@ -5,7 +5,7 @@ import { parseHostEnv } from "../config/host-env.ts";
 import type { GatewayOptions } from "../gateway/server.ts";
 import type * as Sbx from "../sandbox/sbx.ts";
 import type { DatabaseAdmin, DialectAdapter, DialectConnectionConfig } from "../types/dialect.ts";
-import type * as T from "../types.ts";
+import type { FetchFn } from "../types/ports.ts";
 import type { SandboxRunner } from "../types/sandbox.ts";
 
 const MAX_PROCESS_ERROR_CHARS = 2_000;
@@ -16,7 +16,7 @@ type Database = { readonly adapter: DialectAdapter; readonly admin: DatabaseAdmi
 export interface CliPorts {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly rootDir: string;
-  readonly fetch: T.FetchFn;
+  readonly fetch: FetchFn;
   readonly exec: typeof Sbx.execHostTool;
   readonly sandbox: SandboxRunner;
   readonly upstreamBases: GatewayOptions["upstreamBases"];

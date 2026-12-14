@@ -1,5 +1,6 @@
 import path from "node:path";
-import type * as T from "../types.ts";
+import type { AccessMode } from "../types/gateway.ts";
+import type { FetchFn } from "../types/ports.ts";
 import { gatePath, llmPath } from "../types/gateway-paths.ts";
 import type {
   AgentHarness,
@@ -73,7 +74,7 @@ interface Codec {
 }
 
 interface RunState {
-  readonly fetch: T.FetchFn;
+  readonly fetch: FetchFn;
   readonly deadline: AbortSignal;
 }
 
@@ -215,7 +216,7 @@ const CODECS: Readonly<Record<ApiStyle, Codec>> = {
 export const AUDIT_RULE =
   "A final query that reads session state, system catalogs or settings, or returns literal values in place of table data, cannot earn full credit.";
 
-const SYSTEM_PROMPTS: Readonly<Record<T.AccessMode | "oneshot", string>> = {
+const SYSTEM_PROMPTS: Readonly<Record<AccessMode | "oneshot", string>> = {
   "live-db":
     "You are a SQL agent for a read-only PostgreSQL database. Explore it with run_sql, then call submit_sql exactly once with your final SELECT statement.",
   "schema-only":
@@ -344,7 +345,7 @@ async function mcpTools(ctx: TrialContext, run: RunState) {
   return tools;
 }
 
-const EXPLORE: Readonly<Record<T.AccessMode, { endpoint: GateEndpoint; description: string }>> = {
+const EXPLORE: Readonly<Record<AccessMode, { endpoint: GateEndpoint; description: string }>> = {
   "live-db": { endpoint: "query", description: "Run a read-only exploratory query." },
   "schema-only": { endpoint: "explain", description: "Return the EXPLAIN plan of a query." },
 };
@@ -404,7 +405,7 @@ async function converse(ctx: TrialContext, spec: ApiAgentSpec, run: RunState) {
   return EXITED_OK;
 }
 
-export function createApiAgent(fetch: T.FetchFn): AgentHarness {
+export function createApiAgent(fetch: FetchFn): AgentHarness {
   return {
     async runTrial(ctx) {
       const spec = ctx.preset.harness;

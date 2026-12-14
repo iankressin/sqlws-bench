@@ -5,13 +5,13 @@ import { type DbId, isDbId, isTaskId, type TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
 import type { SqlFeatureTag } from "../types/sql-ast.ts";
 import type { Difficulty, TaskManifest, TaskSource, TaskSpec, TrackId } from "../types/task.ts";
-import type * as T from "../types.ts";
+import type { FetchFn } from "../types/ports.ts";
 import { encodeTaskManifest } from "../types/artifacts/tasks.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
 
 // The timeout covers the headers and the whole body, so a stalled mirror cannot hang prepare.
-export function createDownloader(fetch: T.FetchFn, timeoutMs: number): Downloader {
+export function createDownloader(fetch: FetchFn, timeoutMs: number): Downloader {
   return async (url, destPath) => {
     const response = await fetch(new Request(url, { signal: AbortSignal.timeout(timeoutMs) }));
     if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);

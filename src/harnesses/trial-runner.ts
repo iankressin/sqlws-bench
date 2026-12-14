@@ -2,8 +2,8 @@ import { appendFile } from "node:fs/promises";
 import { isTrialToken, type RunId, type TrialToken } from "../types/ids.ts";
 import type { DialectId } from "../types/dialect.ts";
 import type { TaskSpec } from "../types/task.ts";
-import type * as T from "../types.ts";
-import type { TrialGatewayPort } from "../types/gateway.ts";
+import type { Clock, FetchFn } from "../types/ports.ts";
+import type { AccessMode, TrialGatewayPort } from "../types/gateway.ts";
 import type {
   AgentHarness,
   AgentPreset,
@@ -15,7 +15,7 @@ import type { CostFn } from "../types/run.ts";
 import type { SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
-import type { HarnessExitInfo, TrialKey, TrialRecord } from "../types/trial.ts";
+import type { HarnessExitInfo, StatsProvenance, TrialKey, TrialRecord } from "../types/trial.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
@@ -35,25 +35,25 @@ export interface TrialPorts {
   readonly materialize: AugmentationMaterializer;
   readonly gateway: TrialGatewayPort;
   readonly harness: AgentHarness;
-  readonly clock: T.Clock;
+  readonly clock: Clock;
   readonly costOf: CostFn;
   readonly append: (record: TrialRecord) => Promise<void>;
 }
 
 export interface TrialSettings {
   readonly runId: RunId;
-  readonly accessMode: T.AccessMode;
+  readonly accessMode: AccessMode;
   readonly gatewayPort: number;
   readonly sandboxTemplate: string;
   readonly trialTimeoutMs: number;
   readonly queryBudget: number;
   readonly maxConcurrency: number;
-  readonly statsProvenance: T.StatsProvenance;
+  readonly statsProvenance: StatsProvenance;
   readonly completed: readonly TrialKey[];
   readonly signal: AbortSignal;
 }
 
-export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): AgentHarness {
+export function createAgentHarness(sandbox: SandboxRunner, fetch: FetchFn): AgentHarness {
   const cli = createCliHarness(sandbox);
   const api = createApiAgent(fetch);
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
