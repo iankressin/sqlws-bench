@@ -2,6 +2,14 @@ import { describe, expect, expectTypeOf, test } from "bun:test";
 import * as config from "../src/config.ts";
 import { createDialect, type DialectFactories } from "../src/dialects/registry.ts";
 import type * as T from "../src/types.ts";
+import type {
+  ExecOutcome,
+  SandboxCommand,
+  SandboxHandle,
+  SandboxRunner,
+  SandboxSpec,
+  StagedFile,
+} from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId, isTrialToken } from "../src/types.ts";
 
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
@@ -138,7 +146,7 @@ const SPEC: T.TaskSpec = {
   source: SOURCE,
 };
 const MANIFEST: T.TaskManifest = { digestSha256: "ab".repeat(32), tasks: [SPEC] };
-const DONE: T.ExecOutcome = { kind: "exited", exitCode: 0 };
+const DONE: ExecOutcome = { kind: "exited", exitCode: 0 };
 const EXIT: T.HarnessExitInfo = { outcome: DONE, cliReportedUsage: USAGE };
 const WITNESS: T.CounterexampleWitness = { instance: INSTANCE, gold: IDS, candidate: err(TIMEOUT) };
 const MISMATCH: T.MismatchCategory = "duplicate_rows";
@@ -229,14 +237,14 @@ describe("contracts", () => {
     expect(viaGlobalFetch).toBe(fetch);
     expect(price(USAGE)).toEqual(priced(1));
     type Gate = T.TrialGatewayPort;
-    type Box = T.SandboxRunner;
+    type Box = SandboxRunner;
     type Materialized = Promise<T.MaterializedAugmentation>;
     expectTypeOf<Parameters<Gate["registerTrial"]>[0]>().toEqualTypeOf<T.TrialRegistration>();
     expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[T.TrialToken, T.TrialExit]>();
-    expectTypeOf<Parameters<Box["create"]>>().toEqualTypeOf<[T.SandboxSpec]>();
-    expectTypeOf<Parameters<Box["copyIn"]>[1]>().toEqualTypeOf<readonly T.StagedFile[]>();
-    expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[T.SandboxHandle, T.SandboxCommand]>();
-    expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<T.ExecOutcome>>();
+    expectTypeOf<Parameters<Box["create"]>>().toEqualTypeOf<[SandboxSpec]>();
+    expectTypeOf<Parameters<Box["copyIn"]>[1]>().toEqualTypeOf<readonly StagedFile[]>();
+    expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[SandboxHandle, SandboxCommand]>();
+    expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<ExecOutcome>>();
     expectTypeOf<Parameters<T.AgentHarness["runTrial"]>>().toEqualTypeOf<[T.TrialContext]>();
     expectTypeOf<Parameters<T.DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
       [T.DbId, readonly string[], number]

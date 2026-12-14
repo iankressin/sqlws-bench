@@ -1,5 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
+import type { ExecOutcome, SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
@@ -19,7 +20,7 @@ export interface TrialJob {
 }
 
 export interface TrialPorts {
-  readonly sandbox: T.SandboxRunner;
+  readonly sandbox: SandboxRunner;
   readonly materialize: T.AugmentationMaterializer;
   readonly gateway: T.TrialGatewayPort;
   readonly harness: T.AgentHarness;
@@ -41,7 +42,7 @@ export interface TrialSettings {
   readonly signal: AbortSignal;
 }
 
-export function createAgentHarness(sandbox: T.SandboxRunner, fetch: T.FetchFn): T.AgentHarness {
+export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): T.AgentHarness {
   const cli = createCliHarness(sandbox);
   const api = createApiAgent(fetch);
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
@@ -88,7 +89,7 @@ function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
 // A null sandbox means the api-agent, which runs in-process on the host.
 interface Trial {
   readonly token: T.TrialToken;
-  readonly sandbox: T.SandboxHandle | null;
+  readonly sandbox: SandboxHandle | null;
 }
 
 interface StagedTrial extends Trial {
@@ -97,7 +98,7 @@ interface StagedTrial extends Trial {
 }
 
 // TrialContext requires a sandbox handle, which the in-process api-agent never reads.
-const IN_PROCESS: T.SandboxHandle = { name: "in-process" };
+const IN_PROCESS: SandboxHandle = { name: "in-process" };
 const ABORTED: T.HarnessExitInfo = { outcome: { kind: "aborted" }, cliReportedUsage: null };
 
 async function stage(
@@ -117,7 +118,7 @@ async function stage(
     bridgeMcpServers(augmentation.mcpServers);
     return { ...trial, augmentation, prompt: taskMd };
   }
-  const taskFile: T.StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
+  const taskFile: StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
   await ports.sandbox.copyIn(sandbox, [taskFile, ...augmentation.files]);
   return { ...trial, augmentation, prompt: cliPrompt(task, settings) };
 }
@@ -270,7 +271,7 @@ const OUTCOME_KINDS = {
   exited: true,
   timed_out: true,
   aborted: true,
-} as const satisfies Choices<T.ExecOutcome["kind"]>;
+} as const satisfies Choices<ExecOutcome["kind"]>;
 const ENDPOINTS = {
   query: true,
   explain: true,

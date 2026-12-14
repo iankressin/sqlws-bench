@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { ExecOutcome } from "../types/sandbox.ts";
 import { connectMcp, decodeJson, isJsonList, isJsonObject, postRequest } from "./mcp-client.ts";
 
 const HOST_GATEWAY = "127.0.0.1";
@@ -371,8 +372,8 @@ async function callLlm(ctx: T.TrialContext, codec: Codec, turn: TurnRequest, run
   return response.ok && body !== null ? codec.reply(body) : null;
 }
 
-const EXITED_OK: T.ExecOutcome = { kind: "exited", exitCode: 0 };
-const EXITED_FAILED: T.ExecOutcome = { kind: "exited", exitCode: 1 };
+const EXITED_OK: ExecOutcome = { kind: "exited", exitCode: 0 };
+const EXITED_FAILED: ExecOutcome = { kind: "exited", exitCode: 1 };
 
 async function converse(ctx: T.TrialContext, spec: ApiAgentSpec, run: RunState) {
   const codec = CODECS[spec.apiStyle];

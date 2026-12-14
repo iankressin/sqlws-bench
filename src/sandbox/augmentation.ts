@@ -9,8 +9,8 @@ import type {
   HarnessSpec,
   MaterializedAugmentation,
   McpServerSpec,
-  StagedFile,
 } from "../types.ts";
+import type { StagedFile } from "../types/sandbox.ts";
 
 type StringMap = Readonly<Record<string, string>>;
 

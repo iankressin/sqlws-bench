@@ -5,6 +5,7 @@ import path from "node:path";
 import * as aug from "../src/sandbox/augmentation.ts";
 import * as sbx from "../src/sandbox/sbx.ts";
 import type * as T from "../src/types.ts";
+import type { SandboxCommand, SandboxHandle, SandboxSpec } from "../src/types/sandbox.ts";
 import { isTrialToken } from "../src/types.ts";
 
 type Files = Readonly<Record<string, string>>;
@@ -243,8 +244,8 @@ function fakeSpawn(script: (argv: readonly string[]) => Script = () => ({})) {
   return { calls, kills, runner: sbx.createSbxSandboxRunner({ spawn }) };
 }
 
-const SPEC: T.SandboxSpec = { name: "sqlbench-t1", template: "tpl:v1", gatewayPort: 4100 };
-const BOX: T.SandboxHandle = { name: "sqlbench-t1" };
+const SPEC: SandboxSpec = { name: "sqlbench-t1", template: "tpl:v1", gatewayPort: 4100 };
+const BOX: SandboxHandle = { name: "sqlbench-t1" };
 
 const ALLOWED: Script = { stdout: "Allowed\n" };
 const DENIED: Script = { exitCode: 1, stdout: "Denied (default deny)\n" };
@@ -304,7 +305,7 @@ test("copyIn writes each file through the sandbox user and keeps host permission
   });
 });
 
-const COMMAND: T.SandboxCommand = {
+const COMMAND: SandboxCommand = {
   argv: ["claude", "-p", "hi"],
   env: { SQLBENCH_TRIAL_TOKEN: TOKEN, HOME: C },
   cwd: "/workspace",

@@ -5,6 +5,7 @@ import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import type * as T from "../src/types.ts";
+import type { SandboxRunner, StagedFile } from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -59,13 +60,13 @@ const COST = { kind: "unpriced", models: ["m-1"] } as const;
 function lifecycle(onRun: (ctx: T.TrialContext) => Promise<void> = () => Bun.sleep(2)) {
   const log: string[] = [];
   const contexts: T.TrialContext[] = [];
-  const staged: (readonly T.StagedFile[])[] = [];
+  const staged: (readonly StagedFile[])[] = [];
   const live = { now: 0, peak: 0, seal: (): void => undefined, tokens: new Set<string>() };
   const note = <V>(entry: string, value: V): Promise<V> => {
     log.push(entry);
     return Promise.resolve(value);
   };
-  const sandbox: T.SandboxRunner = {
+  const sandbox: SandboxRunner = {
     create: (spec) => {
       live.now += 1;
       live.peak = Math.max(live.peak, live.now);

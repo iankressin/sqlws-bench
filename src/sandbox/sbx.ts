@@ -1,15 +1,14 @@
 import { stat } from "node:fs/promises";
 import path from "node:path";
+import type { ProviderId, Result } from "../types.ts";
 import type {
   ExecOutcome,
-  ProviderId,
-  Result,
   SandboxCommand,
   SandboxHandle,
   SandboxRunner,
   SandboxSpec,
   StagedFile,
-} from "../types.ts";
+} from "../types/sandbox.ts";
 
 const SBX = "sbx";
 const SANDBOX_AGENT = "shell";

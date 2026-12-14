@@ -7,6 +7,7 @@ import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
 import * as Mcp from "../src/harnesses/mcp-client.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import type * as T from "../src/types.ts";
+import type { SandboxCommand, SandboxRunner, SandboxSpec } from "../src/types/sandbox.ts";
 import { isTrialToken } from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -117,15 +118,15 @@ function context(agent: T.AgentPreset, extra: Partial<T.TrialContext> = {}): T.T
   return { ...trial, ...where, preset: agent, signal: new AbortController().signal, ...extra };
 }
 
-function cliRunner(stdout = ""): T.SandboxRunner & { readonly commands: T.SandboxCommand[] } {
-  const commands: T.SandboxCommand[] = [];
+function cliRunner(stdout = ""): SandboxRunner & { readonly commands: SandboxCommand[] } {
+  const commands: SandboxCommand[] = [];
   const bytes = new TextEncoder().encode(stdout);
-  const exec: T.SandboxRunner["exec"] = (_sandbox, command) => {
+  const exec: SandboxRunner["exec"] = (_sandbox, command) => {
     commands.push(command);
     for (let i = 0; i < bytes.length; i += 7) command.stdout(bytes.subarray(i, i + 7));
     return Promise.resolve({ kind: "exited", exitCode: 0 });
   };
-  const create = (spec: T.SandboxSpec) => Promise.resolve({ name: spec.name });
+  const create = (spec: SandboxSpec) => Promise.resolve({ name: spec.name });
   const idle = () => Promise.resolve();
   const none = () => Promise.resolve(null);
   return { commands, create, exec, copyIn: idle, destroy: idle, extractFile: none };

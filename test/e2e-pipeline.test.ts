@@ -11,6 +11,7 @@ import { readRunConfig, RUN_FILES } from "../src/grader/run-files.ts";
 import { readTrialRecords } from "../src/harnesses/trial-runner.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
 import * as T from "../src/types.ts";
+import type { SandboxRunner } from "../src/types/sandbox.ts";
 
 const CONTAINER = `sqlbench-test-2a-${process.pid}`;
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
@@ -165,7 +166,7 @@ async function guestAgent(env: Readonly<Record<string, string>>): Promise<number
   });
 }
 
-const sandbox: T.SandboxRunner = {
+const sandbox: SandboxRunner = {
   create: (spec) => Promise.resolve({ name: spec.name }),
   copyIn: (_handle, files) => {
     guest.staged += files.length;

@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import type { SandboxHandle, SandboxRunner, SandboxSpec } from "../types/sandbox.ts";
 import {
   claudeFrames,
   codexFrames,
@@ -215,7 +216,7 @@ function buildInvocation(input: T.TrialContext) {
   };
 }
 
-export function createCliHarness(runner: T.SandboxRunner): T.AgentHarness {
+export function createCliHarness(runner: SandboxRunner): T.AgentHarness {
   return {
     async runTrial(ctx) {
       const { argv, env } = buildInvocation(ctx);
@@ -237,8 +238,8 @@ export function createCliHarness(runner: T.SandboxRunner): T.AgentHarness {
 }
 
 export async function checkHarnessVersion(
-  runner: T.SandboxRunner,
-  sandbox: T.SandboxHandle,
+  runner: SandboxRunner,
+  sandbox: SandboxHandle,
   id: T.CliHarnessId,
 ): Promise<T.Result<string, string>> {
   const preset = CLI_PRESETS[id];
@@ -264,9 +265,9 @@ export async function checkHarnessVersion(
 
 // One sandbox answers for every CLI harness the presets use. None is created when they use none.
 export async function probeHarnessVersions(
-  runner: T.SandboxRunner,
+  runner: SandboxRunner,
   presets: readonly T.AgentPreset[],
-  spec: T.SandboxSpec,
+  spec: SandboxSpec,
 ): Promise<T.Result<Readonly<Record<string, string>>, string>> {
   const ids = presets.flatMap(({ harness }) => (harness.kind === "cli" ? [harness.id] : []));
   if (ids.length === 0) return { ok: true, value: {} };
