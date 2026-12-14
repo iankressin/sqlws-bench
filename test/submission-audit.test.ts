@@ -7,7 +7,8 @@ import * as funnel from "../src/grader/anti-cheat.ts";
 import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import type { CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
-import type * as T from "../src/types.ts";
+import type { ColumnSchema, SchemaCatalog, TableSchema } from "../src/types/schema.ts";
+import type { SqlAstInfo } from "../src/types/sql-ast.ts";
 import type { Correctness, GradeRecord } from "../src/types/grade.ts";
 
 type Submission = funnel.ExecutedSubmission;
@@ -32,17 +33,17 @@ function table(header: string, ...rows: readonly (readonly Cell[])[]): Canonical
   return { columns, rows: cells };
 }
 
-async function parsed(sql: string): Promise<T.SqlAstInfo> {
+async function parsed(sql: string): Promise<SqlAstInfo> {
   const result = await parseAndValidateSelect(sql);
   if (!result.ok) throw new Error(`${sql} was rejected: ${result.error.message}`);
   return result.value;
 }
 
-function column(name: string, kind: CanonicalValue["kind"] = "int"): T.ColumnSchema {
+function column(name: string, kind: CanonicalValue["kind"] = "int"): ColumnSchema {
   return { name, sqlType: kind, kind, notNull: true, comment: null, enumValues: null };
 }
 
-function schema(name: string, columns: readonly T.ColumnSchema[]): T.TableSchema {
+function schema(name: string, columns: readonly ColumnSchema[]): TableSchema {
   const [key] = columns;
   const primaryKey = key === undefined ? [] : [key.name];
   return {
@@ -58,7 +59,7 @@ function schema(name: string, columns: readonly T.ColumnSchema[]): T.TableSchema
 
 const SHOP = "shop";
 if (!isDbId(SHOP)) throw new Error("invalid db id");
-const CATALOG: T.SchemaCatalog = {
+const CATALOG: SchemaCatalog = {
   dbId: SHOP,
   ddl: "",
   tables: [

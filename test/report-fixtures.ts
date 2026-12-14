@@ -1,6 +1,7 @@
 import { buildReportStats, type GradedTrial, type ReportStats } from "../src/report/stats.ts";
 import type { CanonicalTable } from "../src/types/canonical.ts";
 import { isRunId, isTaskId } from "../src/types/ids.ts";
+import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
@@ -42,7 +43,7 @@ interface Spec {
   readonly aug: string;
   readonly task: string;
   readonly track: T.TrackId;
-  readonly tags: readonly T.SqlFeatureTag[];
+  readonly tags: readonly SqlFeatureTag[];
   readonly correctness: Correctness;
   readonly efficiency: EfficiencyGrade;
   readonly cost: TrialCost;

@@ -1,11 +1,5 @@
-import type {
-  AccessMode,
-  Difficulty,
-  ExecutionProfile,
-  ProviderId,
-  SqlFeatureTag,
-  TrackId,
-} from "../types.ts";
+import type { SqlFeatureTag } from "./sql-ast.ts";
+import type { AccessMode, Difficulty, ExecutionProfile, ProviderId, TrackId } from "../types.ts";
 import type { AnthropicCredential } from "./gateway.ts";
 import type { ApiStyle, CliHarnessId } from "./harness.ts";
 import type { Choices } from "./json.ts";

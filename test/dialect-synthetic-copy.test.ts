@@ -3,6 +3,8 @@ import { SQL } from "bun";
 import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { findCounterexample } from "../src/grader/counterexample.ts";
 import type { CanonicalValue } from "../src/types/canonical.ts";
+import type { SchemaCatalog, SyntheticTable, TableSchema } from "../src/types/schema.ts";
+import type { SqlAstInfo } from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
@@ -92,7 +94,7 @@ const int = (value: number): CanonicalValue => ({ kind: "int", value: String(val
 describe("the synthetic copy of a task database on postgres:17", () => {
   let server: TestServer | null = null;
   let adapter: T.DialectAdapter | null = null;
-  let catalog: T.SchemaCatalog | null = null;
+  let catalog: SchemaCatalog | null = null;
 
   const lab = (): TestServer => {
     if (server === null) throw new Error("integration setup did not finish");
@@ -102,11 +104,11 @@ describe("the synthetic copy of a task database on postgres:17", () => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };
-  const shop = (): T.SchemaCatalog => {
+  const shop = (): SchemaCatalog => {
     if (catalog === null) throw new Error("integration setup did not finish");
     return catalog;
   };
-  const table = (tables: readonly T.TableSchema[], name: string): T.TableSchema => {
+  const table = (tables: readonly TableSchema[], name: string): TableSchema => {
     const found = tables.find((candidate) => candidate.name === name);
     if (found === undefined) throw new Error(`no table ${name} in the catalog`);
     return found;
@@ -118,7 +120,7 @@ describe("the synthetic copy of a task database on postgres:17", () => {
   };
 
   async function check(gold: string, candidate: string) {
-    const parsed = async (sql: string): Promise<{ sql: string; ast: T.SqlAstInfo }> => {
+    const parsed = async (sql: string): Promise<{ sql: string; ast: SqlAstInfo }> => {
       const ast = await live().parseAndValidateSelect(sql);
       if (!ast.ok) throw new Error(`${sql} was rejected: ${ast.error.message}`);
       return { sql, ast: ast.value };
@@ -215,11 +217,11 @@ describe("the synthetic copy of a task database on postgres:17", () => {
   test("two processes that build the same tables in opposite order take turns", async () => {
     const second = await createPostgresDialect(lab());
     try {
-      const slow = (name: string): T.SyntheticTable => {
+      const slow = (name: string): SyntheticTable => {
         const rules = { ruleSql: [`SELECT pg_sleep(${HOLD_S})`] };
         return { table: { ...table(shop().tables, name), ...rules }, rows: [] };
       };
-      const quick = (name: string): T.SyntheticTable => {
+      const quick = (name: string): SyntheticTable => {
         return { table: { ...table(shop().tables, name) }, rows: [] };
       };
       const sqls = ["SELECT count(*) FROM notes, tags"];

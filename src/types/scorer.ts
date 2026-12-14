@@ -1,5 +1,5 @@
 import type { DbId } from "./ids.ts";
-import type { SchemaCatalog } from "../types.ts";
+import type { SchemaCatalog } from "./schema.ts";
 
 // seedDb names a loaded database on which both queries can also run, as FLEX pairs need.
 // proven marks a label that proves equivalence, so refuting such a pair fails verify-scorer.

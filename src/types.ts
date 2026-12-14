@@ -1,6 +1,8 @@
-import type { CanonicalRow, CanonicalTable, CanonicalValue } from "./types/canonical.ts";
+import type { CanonicalTable } from "./types/canonical.ts";
 import type { DbId, TaskId } from "./types/ids.ts";
 import type { Result } from "./types/result.ts";
+import type { SchemaCatalog, SyntheticInstance } from "./types/schema.ts";
+import type { SqlAstInfo, SqlFeatureTag, SqlRejection } from "./types/sql-ast.ts";
 
 export type DialectId = "postgres";
 export type TrackId = "functional" | "dirty_schema" | "warehouse" | "optimize";
@@ -9,85 +11,6 @@ export type AccessMode = "live-db" | "schema-only";
 export type StatsProvenance = "wire_verified" | "cli_stream_unverified";
 export type ProviderId = "anthropic" | "openai" | "xai" | "gemini" | "moonshot" | "openrouter";
 export type Difficulty = "simple" | "moderate" | "hard";
-
-export interface ColumnSchema {
-  readonly name: string;
-  readonly sqlType: string;
-  readonly kind: CanonicalValue["kind"];
-  readonly notNull: boolean;
-  readonly comment: string | null;
-  readonly enumValues: readonly string[] | null;
-  // A few real values of a text column too varied for enumValues, in the table's own order.
-  readonly samples?: readonly string[];
-}
-
-export interface ForeignKey {
-  readonly columns: readonly string[];
-  readonly refSchema: string;
-  readonly refTable: string;
-  readonly refColumns: readonly string[];
-}
-
-export interface TableSchema {
-  readonly schema: string;
-  readonly name: string;
-  readonly comment: string | null;
-  readonly columns: readonly ColumnSchema[];
-  readonly primaryKey: readonly string[];
-  readonly foreignKeys: readonly ForeignKey[];
-  // Each CHECK or unique rule as one statement in the dialect's own SQL, with %s for the table.
-  // The grader never parses it. Only the dialect that rendered it runs it, on a synthetic copy.
-  readonly ruleSql: readonly string[];
-}
-
-export interface SchemaCatalog {
-  readonly dbId: DbId;
-  readonly ddl: string;
-  readonly tables: readonly TableSchema[];
-}
-
-export interface SyntheticTable {
-  readonly table: TableSchema;
-  readonly rows: readonly CanonicalRow[];
-}
-
-export type SyntheticInstance = readonly SyntheticTable[];
-
-type ParsedFeatureTag =
-  "joins>=3" | "window" | "cte" | "subquery" | "set_op" | "case_agg" | "ratio_div";
-export type SqlFeatureTag = ParsedFeatureTag | "null_trap" | "sargability" | "rewrite";
-
-// outputIndex is null when the sort expression is not an output column, so its ties are hidden,
-// or when SELECT * hides the column's position. outputName then names it in the result header.
-export interface OrderByKey {
-  readonly outputIndex: number | null;
-  readonly outputName?: string;
-  readonly descending: boolean;
-  readonly nullsFirst: boolean;
-}
-
-export interface SqlLiteral {
-  readonly kind: "string" | "integer" | "decimal" | "boolean" | "null";
-  readonly text: string;
-  readonly context: "projection" | "predicate" | "limit" | "other";
-  readonly column: string | null;
-}
-
-// environmentReads lists what the query reads besides table rows: the session, the catalogs,
-// statistics, storage or its own text. Exploration may. A graded submission may not.
-export interface SqlAstInfo {
-  readonly tables: readonly string[];
-  readonly orderByKeys: readonly OrderByKey[];
-  readonly hasLimit: boolean;
-  readonly literals: readonly SqlLiteral[];
-  readonly features: readonly SqlFeatureTag[];
-  readonly environmentReads: readonly string[];
-}
-
-export interface SqlRejection {
-  readonly reason: "syntax" | "not_single_select" | "writes_or_locks" | "forbidden_function";
-  readonly message: string;
-}
 
 export interface DbError {
   readonly kind: "syntax" | "catalog" | "timeout" | "runtime" | "rejected";

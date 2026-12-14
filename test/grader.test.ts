@@ -5,6 +5,13 @@ import * as counterexample from "../src/grader/counterexample.ts";
 import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
 import { isDbId } from "../src/types/ids.ts";
 import type { Result } from "../src/types/result.ts";
+import type {
+  ColumnSchema,
+  SchemaCatalog,
+  SyntheticInstance,
+  TableSchema,
+} from "../src/types/schema.ts";
+import type { OrderByKey, SqlAstInfo, SqlLiteral } from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import type { Correctness, CounterexampleWitness, MismatchCategory } from "../src/types/grade.ts";
 
@@ -65,8 +72,8 @@ const FORTY = tall(`1${" 0".repeat(39)}; 0${" 1".repeat(39)}`);
 const SCORES = "10 A; 10 B; 5 C";
 const NAMED_SCORES = `score name => ${SCORES}`;
 const TWO_SCORES = `score score => ${SCORES}`;
-const BY_SCORE: T.OrderByKey[] = [{ ...key(null), outputName: "score" }];
-const BY_NAME: T.OrderByKey[] = [{ ...key(1), outputName: "score" }];
+const BY_SCORE: OrderByKey[] = [{ ...key(null), outputName: "score" }];
+const BY_NAME: OrderByKey[] = [{ ...key(1), outputName: "score" }];
 // The first two columns hold the same bag of ids, so finding the rotation takes three judgments.
 const ROTATED = Array.from({ length: 90_000 }, (_, i) => [i, (i * 7 + 3) % 90_000, 2 * i]);
 const ROTATED_GOLD = ROTATED.map(([a, b, c]) => `${a} ${b} ${c}`).join("; ");
@@ -74,7 +81,7 @@ const ROTATED_PRED = ROTATED.map(([a, b, c]) => `${c} ${a} ${b}`).join("; ");
 // A search the budget fails to cut runs for minutes, so the limit only has to tell a hang from
 // a busy host. The cut-off rows assert the budget itself through the detail text.
 const HANG_GUARD_MS = 10_000;
-const COMPARE_CASES: readonly (readonly [string, string, string, Expected, T.OrderByKey[]?])[] = [
+const COMPARE_CASES: readonly (readonly [string, string, string, Expected, OrderByKey[]?])[] = [
   ["join fan-out duplicates a row", "1", "1; 1", "duplicate_rows"],
   ["a dropped duplicate", "1; 1", "1", "duplicate_rows"],
   ["same count, shifted multiplicity", "1; 1; 2", "1; 2; 2", "duplicate_rows"],
@@ -183,8 +190,8 @@ test(
 
 // "aid! name$! oid": ! marks NOT NULL and $ marks text. Every other column is an int.
 // "oid>organization.oid" makes oid a foreign key.
-function schema(name: string, spec: string, primaryKey: string[], parent?: string): T.TableSchema {
-  const columns = spec.split(" ").map((item): T.ColumnSchema => {
+function schema(name: string, spec: string, primaryKey: string[], parent?: string): TableSchema {
+  const columns = spec.split(" ").map((item): ColumnSchema => {
     const kind = item.includes("$") ? "text" : "int";
     const column = item.replace(/[!$]/g, "");
     const enumValues = column === "continent" ? ["Europe", "Asia"] : null;
@@ -204,12 +211,12 @@ const TABLES = [
   schema("profile", "owner!", ["owner"], "owner>author.aid"),
   schema("vault", "vid!", ["vid"]),
 ];
-const CATALOG: T.SchemaCatalog = { dbId: brand(isDbId, "academic"), ddl: "", tables: TABLES };
+const CATALOG: SchemaCatalog = { dbId: brand(isDbId, "academic"), ddl: "", tables: TABLES };
 
 // "aid=3" compares a column, "=month" is a predicate constant tied to no column, ">Alice" is a
 // projection constant and "#3" is a LIMIT.
-function ast(tables: string, literals = "", orderByKeys: T.OrderByKey[] = []): T.SqlAstInfo {
-  const parsed = (literals.match(/\S+/g) ?? []).flatMap((item): T.SqlLiteral[] => {
+function ast(tables: string, literals = "", orderByKeys: OrderByKey[] = []): SqlAstInfo {
+  const parsed = (literals.match(/\S+/g) ?? []).flatMap((item): SqlLiteral[] => {
     const [, column = "", mark = "", text = ""] = /^([\w.]*)([=>#])(.*)$/.exec(item) ?? [];
     const kind = /^\d+$/.test(text) ? "integer" : "string";
     const context = (["predicate", "projection", "limit"] as const)["=>#".indexOf(mark)];
@@ -324,7 +331,7 @@ test.each(FUNNEL_CASES)("gradeCorrectness: %s", (_name, evidence, correctness, .
   expect(graded).toEqual([correctness, detail ?? null]);
 });
 
-type Db = T.SyntheticInstance;
+type Db = SyntheticInstance;
 // One string per row: the named cells joined by spaces, with NULL spelled "null".
 function project(db: Db, table: string, columns: readonly string[]): string[] {
   const entry = db.find((candidate) => candidate.table.name === table);

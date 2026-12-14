@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { DbId } from "../types/ids.ts";
+import type { SchemaCatalog } from "../types/schema.ts";
 import type * as T from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { brandDbId, type GatedScript, quoteLiteral, writeScript } from "./manifest.ts";
@@ -62,7 +63,7 @@ async function buildSchemaDb(
   deps: ScorerDeps,
   dbId: DbId,
   scripts: readonly GatedScript[],
-): Promise<T.SchemaCatalog> {
+): Promise<SchemaCatalog> {
   const files = scripts.map((script) => script.file);
   const built = await deps.admin.buildDatabase(dbId, files, BUILD_SCHEMA_TIMEOUT_MS);
   if (!built.ok) throw new Error(`build ${dbId} failed: ${built.error.message}`);
@@ -94,7 +95,7 @@ async function sqleqPairs(options: ScorerOptions, deps: ScorerDeps): Promise<Sco
 
 async function parsevalPairs(options: ScorerOptions, deps: ScorerDeps): Promise<Loaded> {
   const rows = await readParsevalPairs(options.corpusDir);
-  const catalogs = new Map<string, T.SchemaCatalog>();
+  const catalogs = new Map<string, SchemaCatalog>();
   const notes: string[] = [];
   for (const database of new Set(rows.map((row) => row.database))) {
     const files = PARSEVAL_SCHEMAS[database];
@@ -134,7 +135,7 @@ async function flexPairs(options: ScorerOptions, deps: ScorerDeps): Promise<Load
   const loaded = new Set(
     listed.value.table.rows.flatMap(([cell]) => (cell?.kind === "text" ? [cell.value] : [])),
   );
-  const catalogs = new Map<string, T.SchemaCatalog>();
+  const catalogs = new Map<string, SchemaCatalog>();
   const notes: string[] = [];
   for (const birdDb of new Set(rows.map((row) => row.birdDb))) {
     const dbId = brandDbId(`bird_${birdDb}`);

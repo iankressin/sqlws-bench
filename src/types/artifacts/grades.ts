@@ -1,6 +1,7 @@
 import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../canonical.ts";
 import { isRunId, isTaskId } from "../ids.ts";
 import type { Result } from "../result.ts";
+import type { ColumnSchema, ForeignKey, SyntheticTable, TableSchema } from "../schema.ts";
 import type * as T from "../../types.ts";
 import {
   bool,
@@ -122,7 +123,7 @@ function dbError(n: Node): T.DbError {
   return { kind: oneOf(n, "kind", DB_ERROR_KINDS), message: str(n, "message") };
 }
 
-function columnSchema(value: unknown, where: string): T.ColumnSchema {
+function columnSchema(value: unknown, where: string): ColumnSchema {
   const n = node(value, where);
   return {
     name: str(n, "name"),
@@ -135,7 +136,7 @@ function columnSchema(value: unknown, where: string): T.ColumnSchema {
   };
 }
 
-function foreignKey(value: unknown, where: string): T.ForeignKey {
+function foreignKey(value: unknown, where: string): ForeignKey {
   const n = node(value, where);
   return {
     columns: list(n, "columns", text),
@@ -145,7 +146,7 @@ function foreignKey(value: unknown, where: string): T.ForeignKey {
   };
 }
 
-function tableSchema(n: Node): T.TableSchema {
+function tableSchema(n: Node): TableSchema {
   return {
     schema: str(n, "schema"),
     name: str(n, "name"),
@@ -157,7 +158,7 @@ function tableSchema(n: Node): T.TableSchema {
   };
 }
 
-function syntheticTable(value: unknown, where: string): T.SyntheticTable {
+function syntheticTable(value: unknown, where: string): SyntheticTable {
   const n = node(value, where);
   return { table: tableSchema(child(n, "table")), rows: list(n, "rows", canonicalRow) };
 }

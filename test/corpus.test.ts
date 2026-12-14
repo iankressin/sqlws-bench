@@ -13,6 +13,7 @@ import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
 import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
 import type { Result } from "../src/types/result.ts";
+import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import { decodeTaskManifest } from "../src/types/artifacts/tasks.ts";
 
@@ -204,7 +205,7 @@ test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name
 
 test("profile selection fills quotas by difficulty, keeps smoke in core, ignores input order", () => {
   const tracks: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
-  const tags: readonly T.SqlFeatureTag[][] = [[], ["window"], ["joins>=3", "cte"], ["subquery"]];
+  const tags: readonly SqlFeatureTag[][] = [[], ["window"], ["joins>=3", "cte"], ["subquery"]];
   const levels: readonly T.Difficulty[] = ["simple", "moderate", "hard"];
   const candidates = tracks.flatMap((track) =>
     Array.from({ length: 120 }, (_, n): P.Candidate => {

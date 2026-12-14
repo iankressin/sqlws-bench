@@ -1,4 +1,4 @@
-import type { ColumnSchema, ForeignKey, TableSchema } from "../../types.ts";
+import type { ColumnSchema, ForeignKey, TableSchema } from "../../types/schema.ts";
 import { isJsonList } from "../../types/json.ts";
 import { field } from "./parser.ts";
 import { TABLE_RULES_SQL } from "./rules.ts";

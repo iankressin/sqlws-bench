@@ -1,5 +1,6 @@
 import type { CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { ColumnSchema, SchemaCatalog, TableSchema } from "../src/types/schema.ts";
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import type { TaintReason } from "../src/types/ledger.ts";
@@ -34,7 +35,7 @@ const QUERIES: Readonly<Record<string, FakeQuery>> = {
   endless: { rows: [], error: TIMEOUT },
   unprofilable: { rows: ["Alice"] },
 };
-const COLUMN: T.ColumnSchema = {
+const COLUMN: ColumnSchema = {
   name: "name",
   sqlType: "text",
   kind: "text",
@@ -42,7 +43,7 @@ const COLUMN: T.ColumnSchema = {
   comment: null,
   enumValues: null,
 };
-const TABLE: T.TableSchema = {
+const TABLE: TableSchema = {
   schema: "public",
   name: "t",
   comment: null,
@@ -51,7 +52,7 @@ const TABLE: T.TableSchema = {
   foreignKeys: [],
   ruleSql: ["ALTER TABLE %s ADD CHECK ((name <> ''::text))"],
 };
-export const CATALOG: T.SchemaCatalog = {
+export const CATALOG: SchemaCatalog = {
   dbId: DB,
   ddl: "CREATE TABLE t (name text);",
   tables: [TABLE],

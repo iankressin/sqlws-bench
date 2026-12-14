@@ -3,6 +3,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { type DbId, isDbId, isTaskId, type TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
+import type { SqlFeatureTag } from "../types/sql-ast.ts";
 import type * as T from "../types.ts";
 import { encodeTaskManifest } from "../types/artifacts/tasks.ts";
 
@@ -59,7 +60,7 @@ export interface TaskDraft {
   readonly baselineSql: string | null;
   readonly difficulty: T.Difficulty | null;
   readonly efficiency: Efficiency;
-  readonly requiredTag: T.SqlFeatureTag | null;
+  readonly requiredTag: SqlFeatureTag | null;
   readonly referenceRows: readonly (readonly string[])[] | null;
   readonly source: T.TaskSource;
 }

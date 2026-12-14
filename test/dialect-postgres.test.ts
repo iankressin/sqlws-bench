@@ -8,6 +8,7 @@ import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/post
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
 import { type DbId, isDbId } from "../src/types/ids.ts";
+import type { SyntheticInstance } from "../src/types/schema.ts";
 import type * as T from "../src/types.ts";
 
 const CONTAINER = `sqlbench-test-1a-postgres-${process.pid}`;
@@ -346,7 +347,7 @@ describe("postgres:17 integration", () => {
       ts,
     ];
     const poetry: CanonicalValue = { kind: "text", value: "poetry" };
-    const instance: T.SyntheticInstance = [
+    const instance: SyntheticInstance = [
       { table: author, rows: [row("1", poetry), row("2", poetry), row("3", { kind: "null" })] },
     ];
     const sqls = [

@@ -13,6 +13,21 @@ import {
   type TrialToken,
 } from "../src/types/ids.ts";
 import type { Result } from "../src/types/result.ts";
+import type {
+  ColumnSchema,
+  ForeignKey,
+  SchemaCatalog,
+  SyntheticInstance,
+  SyntheticTable,
+  TableSchema,
+} from "../src/types/schema.ts";
+import type {
+  OrderByKey,
+  SqlAstInfo,
+  SqlFeatureTag,
+  SqlLiteral,
+  SqlRejection,
+} from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import type {
   GateQueryData,
@@ -77,7 +92,7 @@ const DIALECT: T.DialectId = "postgres";
 const TRACK: T.TrackId = "functional";
 const MODE: T.AccessMode = "live-db";
 const HARD: T.Difficulty = "hard";
-const TAG: T.SqlFeatureTag = "joins>=3";
+const TAG: SqlFeatureTag = "joins>=3";
 const SMOKE: T.ExecutionProfile = "smoke";
 const WIRE: T.StatsProvenance = "wire_verified";
 const PROVIDER: T.ProviderId = "anthropic";
@@ -86,9 +101,9 @@ const SQL: GateSqlRequest = { sql: "SELECT aid FROM author" };
 const NULL: CanonicalValue = { kind: "null" };
 const BIG: CanonicalRow = [{ kind: "int", value: "9007199254740993" }];
 const IDS: CanonicalTable = { columns: [{ name: "aid", kind: "int" }], rows: [BIG, [NULL]] };
-const NO_COLUMNS: readonly T.ColumnSchema[] = [];
-const NO_KEYS: readonly T.ForeignKey[] = [];
-const AUTHOR: T.TableSchema = {
+const NO_COLUMNS: readonly ColumnSchema[] = [];
+const NO_KEYS: readonly ForeignKey[] = [];
+const AUTHOR: TableSchema = {
   schema: "public",
   name: "author",
   comment: "One row per author.",
@@ -97,12 +112,12 @@ const AUTHOR: T.TableSchema = {
   foreignKeys: NO_KEYS,
   ruleSql: [],
 };
-const CATALOG: T.SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE author ();", tables: [AUTHOR] };
-const SEED: T.SyntheticTable = { table: AUTHOR, rows: [BIG] };
-const INSTANCE: T.SyntheticInstance = [SEED];
-const ORDER: T.OrderByKey = { outputIndex: 0, descending: true, nullsFirst: false };
-const LITERAL: T.SqlLiteral = { kind: "integer", text: "3", context: "predicate", column: "aid" };
-const AST: T.SqlAstInfo = {
+const CATALOG: SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE author ();", tables: [AUTHOR] };
+const SEED: SyntheticTable = { table: AUTHOR, rows: [BIG] };
+const INSTANCE: SyntheticInstance = [SEED];
+const ORDER: OrderByKey = { outputIndex: 0, descending: true, nullsFirst: false };
+const LITERAL: SqlLiteral = { kind: "integer", text: "3", context: "predicate", column: "aid" };
+const AST: SqlAstInfo = {
   tables: ["author"],
   orderByKeys: [ORDER],
   hasLimit: false,
@@ -110,7 +125,7 @@ const AST: T.SqlAstInfo = {
   features: [TAG],
   environmentReads: [],
 };
-const REJECTED: T.SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
+const REJECTED: SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
 const TIMEOUT: T.DbError = { kind: "timeout", message: "canceled after 30000 ms" };
 const ROWS: T.QueryResult = { table: IDS, truncated: false, execMs: 2 };
 const PLAN: T.ExplainResult = { planSummary: "Seq Scan on author", execMs: 1 };

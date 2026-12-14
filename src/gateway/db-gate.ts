@@ -1,5 +1,6 @@
 import type { CanonicalValue } from "../types/canonical.ts";
 import type { Result } from "../types/result.ts";
+import type { SqlRejection } from "../types/sql-ast.ts";
 import type {
   Clock,
   DbError,
@@ -7,7 +8,6 @@ import type {
   DialectId,
   ExecCaps,
   ExplainResult,
-  SqlRejection,
 } from "../types.ts";
 import type {
   GateQueryData,

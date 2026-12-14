@@ -7,6 +7,7 @@ import { gradeRun } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import type { CanonicalTable } from "../src/types/canonical.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { TableSchema } from "../src/types/schema.ts";
 import type * as T from "../src/types.ts";
 import type { GradeRecord } from "../src/types/grade.ts";
 import type { TrialRecord } from "../src/types/trial.ts";
@@ -19,7 +20,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 const DB = brand(isDbId, "shop");
 const RUN = brand(isRunId, "resume");
 const COLUMN = { name: "name", sqlType: "text", kind: "text", notNull: true } as const;
-const TABLE: T.TableSchema = {
+const TABLE: TableSchema = {
   schema: "public",
   name: "t",
   comment: null,

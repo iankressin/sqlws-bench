@@ -6,7 +6,7 @@ import type {
   SqlFeatureTag,
   SqlLiteral,
   SqlRejection,
-} from "../../types.ts";
+} from "../../types/sql-ast.ts";
 import { isJsonList, isJsonObject } from "../../types/json.ts";
 import { environmentRead, type UseKind } from "./environment.ts";
 

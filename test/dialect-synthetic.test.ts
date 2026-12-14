@@ -3,6 +3,8 @@ import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import { findCounterexample, generateInstances } from "../src/grader/counterexample.ts";
 import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
+import type { SchemaCatalog, SyntheticInstance, TableSchema } from "../src/types/schema.ts";
+import type { SqlAstInfo } from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
@@ -96,14 +98,14 @@ const text = (value: CanonicalValue | undefined): unknown =>
 describe("synthetic instances on postgres:17", () => {
   let server: TestServer | null = null;
   let adapter: T.DialectAdapter | null = null;
-  let catalog: T.SchemaCatalog | null = null;
-  let typed: T.SchemaCatalog | null = null;
+  let catalog: SchemaCatalog | null = null;
+  let typed: SchemaCatalog | null = null;
 
   const live = (): T.DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };
-  const table = (name: string): T.TableSchema => {
+  const table = (name: string): TableSchema => {
     const found = catalog?.tables.find((candidate) => candidate.name === name);
     if (found === undefined) throw new Error(`no table ${name} in the catalog`);
     return found;
@@ -116,7 +118,7 @@ describe("synthetic instances on postgres:17", () => {
     },
   };
 
-  async function parsed(sql: string): Promise<{ sql: string; ast: T.SqlAstInfo }> {
+  async function parsed(sql: string): Promise<{ sql: string; ast: SqlAstInfo }> {
     const ast = await live().parseAndValidateSelect(sql);
     if (!ast.ok) throw new Error(`${sql} was rejected: ${ast.error.message}`);
     return { sql, ast: ast.value };
@@ -227,7 +229,7 @@ describe("synthetic instances on postgres:17", () => {
       },
     ];
     const sqls = instance.map(({ table: t }) => `SELECT * FROM ${t.name} ORDER BY ctid`);
-    const stored = async (loaded: T.SyntheticInstance): Promise<(readonly CanonicalRow[])[]> => {
+    const stored = async (loaded: SyntheticInstance): Promise<(readonly CanonicalRow[])[]> => {
       const run = await live().evalOnSyntheticInstance(DB, loaded, sqls, QUERY_TIMEOUT_MS);
       if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
       return run.value.map((result) => {

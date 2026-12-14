@@ -1,6 +1,7 @@
 import type { CanonicalTable } from "../types/canonical.ts";
 import type { DbId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
+import type { SqlAstInfo, SqlFeatureTag } from "../types/sql-ast.ts";
 import type * as T from "../types.ts";
 import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import { ingestBird } from "./bird.ts";
@@ -48,7 +49,7 @@ const DIFFICULTY_PERCENT: Readonly<Record<T.Difficulty, number>> = {
   moderate: 40,
   hard: 45,
 };
-const SPREAD_TAGS: readonly T.SqlFeatureTag[] = [
+const SPREAD_TAGS: readonly SqlFeatureTag[] = [
   "joins>=3",
   "window",
   "cte",
@@ -59,7 +60,7 @@ const SPREAD_TAGS: readonly T.SqlFeatureTag[] = [
   "case_agg",
   "ratio_div",
 ];
-const HARD_TAGS: readonly T.SqlFeatureTag[] = ["joins>=3", "window", "cte"];
+const HARD_TAGS: readonly SqlFeatureTag[] = ["joins>=3", "window", "cte"];
 
 const INGESTERS: Readonly<Record<T.TrackId, (context: IngestContext) => Promise<TrackIngest>>> = {
   functional: ingestDefog,
@@ -154,7 +155,7 @@ export interface PrepareReport {
   readonly notes: readonly string[];
 }
 
-type Gold = { readonly ast: T.SqlAstInfo; readonly table: CanonicalTable };
+type Gold = { readonly ast: SqlAstInfo; readonly table: CanonicalTable };
 
 async function runGold(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Result<Gold, string>> {
   const results: Gold[] = [];
@@ -190,7 +191,7 @@ async function tableRows(adapter: T.DialectAdapter, dbId: DbId): Promise<Map<str
   return rows;
 }
 
-function deriveDifficulty(features: readonly T.SqlFeatureTag[]): T.Difficulty {
+function deriveDifficulty(features: readonly SqlFeatureTag[]): T.Difficulty {
   if (features.length >= 3 || features.some((tag) => HARD_TAGS.includes(tag))) return "hard";
   return features.length > 0 ? "moderate" : "simple";
 }
@@ -222,7 +223,7 @@ async function passesHeadroom(
   return { ok: false, error: `baseline below headroom: ${logicalWork} pages, ${execMs} ms` };
 }
 
-type Checked = { readonly gold: Gold; readonly features: readonly T.SqlFeatureTag[] };
+type Checked = { readonly gold: Gold; readonly features: readonly SqlFeatureTag[] };
 type Verdict = Result<Checked, string>;
 
 async function gate(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Verdict> {

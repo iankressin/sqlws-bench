@@ -12,6 +12,8 @@ import { findCounterexample } from "../src/grader/counterexample.ts";
 import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
 import { type DbId, isDbId } from "../src/types/ids.ts";
 import type { Result } from "../src/types/result.ts";
+import type { SchemaCatalog, TableSchema } from "../src/types/schema.ts";
+import type { SqlAstInfo } from "../src/types/sql-ast.ts";
 import type * as T from "../src/types.ts";
 import type { CounterexampleWitness } from "../src/types/grade.ts";
 import { BIRD_SCHEMA, birdDdl } from "./bird-ddl.ts";
@@ -59,10 +61,10 @@ const SHARED_TAG_PREFIX = "$sqleq_";
 const SETUP_TAG = `${SHARED_TAG_PREFIX}setup$`;
 const STATEMENT_TAG = `${SHARED_TAG_PREFIX}statement$`;
 
-type Catalog = Result<T.SchemaCatalog, string>;
+type Catalog = Result<SchemaCatalog, string>;
 type CatalogMap = ReadonlyMap<string, Catalog>;
 type Work<I, O> = (item: I) => Promise<O>;
-type Parsed = { readonly sql: string; readonly ast: T.SqlAstInfo };
+type Parsed = { readonly sql: string; readonly ast: SqlAstInfo };
 
 // complete: the built database is the pair's whole database, so its empty tables are an instance
 // the comparator judges. schema_only: the data lives upstream, so they only show both sides run.
@@ -119,7 +121,7 @@ const rejects = (verdict: Verdict): boolean =>
   verdict.kind === "comparator" || verdict.kind === "refuted";
 const tableName = (name: string): string => (name.split(".").at(-1) ?? name).toLowerCase();
 
-function namedTables(catalog: T.SchemaCatalog, queries: readonly Parsed[]): T.TableSchema[] {
+function namedTables(catalog: SchemaCatalog, queries: readonly Parsed[]): TableSchema[] {
   const named = new Set(queries.flatMap((query) => query.ast.tables.map(tableName)));
   return catalog.tables.filter((table) => named.has(table.name.toLowerCase()));
 }
@@ -127,7 +129,7 @@ function namedTables(catalog: T.SchemaCatalog, queries: readonly Parsed[]): T.Ta
 // The floor fills only the gold query's tables and their foreign-key parents, and leaves a table
 // that only the candidate reads empty, so an honest join to that table can lose every row there.
 function hitsFloorRule(
-  catalog: T.SchemaCatalog,
+  catalog: SchemaCatalog,
   [gold, candidate]: readonly [Parsed, Parsed],
   witness: Witness,
 ): boolean {
@@ -150,7 +152,7 @@ async function parse(adapter: T.DialectAdapter, sql: string): Promise<Result<Par
 // comparator step that a graded trial runs on the task database.
 async function onEmptyTables(
   adapter: T.DialectAdapter,
-  catalog: T.SchemaCatalog,
+  catalog: SchemaCatalog,
   queries: readonly [Parsed, Parsed],
 ): Promise<Result<readonly [CanonicalTable, CanonicalTable], string>> {
   const instance = namedTables(catalog, queries).map((table) => ({ table, rows: [] }));
@@ -273,7 +275,7 @@ function lookup<K, V>(map: ReadonlyMap<K, V>, key: K): V {
   return value;
 }
 
-function schemaCatalog(shared: T.SchemaCatalog, schema: string): Catalog {
+function schemaCatalog(shared: SchemaCatalog, schema: string): Catalog {
   const tables = shared.tables.filter((table) => table.schema === schema);
   if (tables.length === 0) return { ok: false, error: "the setup did not load in its schema" };
   return { ok: true, value: { ...shared, ddl: "", tables } };

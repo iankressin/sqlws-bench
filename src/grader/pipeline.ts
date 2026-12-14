@@ -2,6 +2,8 @@ import path from "node:path";
 import type { CanonicalTable } from "../types/canonical.ts";
 import type { DbId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
+import type { SchemaCatalog } from "../types/schema.ts";
+import type { OrderByKey, SqlAstInfo } from "../types/sql-ast.ts";
 import type * as T from "../types.ts";
 import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
@@ -62,12 +64,12 @@ interface TaskGrades {
 
 interface GoldRun {
   readonly sql: string;
-  readonly ast: T.SqlAstInfo;
+  readonly ast: SqlAstInfo;
   readonly table: CanonicalTable;
 }
 
 interface Reference {
-  readonly catalog: T.SchemaCatalog;
+  readonly catalog: SchemaCatalog;
   readonly golds: readonly [GoldRun, ...GoldRun[]];
 }
 
@@ -85,7 +87,7 @@ interface Measured extends Judged {
 interface GradeContext {
   readonly adapter: T.DialectAdapter;
   readonly clock: T.Clock;
-  readonly catalogs: Map<DbId, T.SchemaCatalog>;
+  readonly catalogs: Map<DbId, SchemaCatalog>;
 }
 
 function elapsedMs(clock: T.Clock, startNs: bigint): number {
@@ -296,7 +298,7 @@ async function compareOnSeed(
   adapter: T.DialectAdapter,
   seedDb: DbId,
   scored: ScorerCase,
-  orderByKeys: readonly T.OrderByKey[],
+  orderByKeys: readonly OrderByKey[],
 ): Promise<CaseVerdict> {
   const gold = await adapter.executeReadOnly(seedDb, scored.referenceSql, GOLD_CAPS);
   const pred = await adapter.executeReadOnly(seedDb, scored.candidateSql, GOLD_CAPS);

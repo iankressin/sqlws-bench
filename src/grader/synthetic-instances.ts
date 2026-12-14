@@ -3,11 +3,10 @@ import type {
   ColumnSchema,
   ForeignKey,
   SchemaCatalog,
-  SqlAstInfo,
-  SqlLiteral,
   SyntheticInstance,
   TableSchema,
-} from "../types.ts";
+} from "../types/schema.ts";
+import type { SqlAstInfo, SqlLiteral } from "../types/sql-ast.ts";
 
 const MAX_ROW_ATTEMPTS = 8;
 const MS_PER_DAY = 86_400_000;
