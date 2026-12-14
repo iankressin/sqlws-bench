@@ -126,6 +126,14 @@ api_style = "openai-chat"
 model = "kimi-k3"
 max_turns = 1
 
+# Claude Code on its smallest model, for cheap smoke runs.
+[agents.claude-code-haiku]
+kind = "cli"
+harness = "claude-code"
+provider = "anthropic"
+model = "claude-haiku-5-5"
+allowed_models = ["claude-haiku-5-5", "claude-haiku-4-5"]
+
 # Template for a custom CLI. Remove the leading "# " from every line below to enable it.
 # The harness id becomes cmd:<table name>, here cmd:my-cli.
 #

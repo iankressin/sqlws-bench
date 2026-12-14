@@ -4,7 +4,8 @@
 #
 # usage: build-template.sh <linux sqlbench binary> <gateway CA cert> [template tag]
 # Required environment: GROK_URL GROK_SHA256 AGY_URL AGY_SHA256 HERMES_REF.
-# Each URL must point at a single Linux executable for this host's architecture.
+# GROK_URL names a Linux executable and AGY_URL a tar.gz that holds one named antigravity,
+# both for this host's architecture. AGY_SHA256 is the checksum of the tar.gz.
 set -euo pipefail
 
 fail() {
@@ -59,5 +60,7 @@ for bin in claude codex gemini grok pi agy hermes sqlbench; do
   sbx exec --no-input --no-progress "$builder" sh -c "command -v $bin" >/dev/null ||
     fail "$bin is missing from the template"
 done
-sbx template save "$builder" "$tag"
+# sbx asks before it snapshots a running sandbox, and the exec calls above started it.
+sbx stop "$builder" >/dev/null
+sbx template save --no-input "$builder" "$tag"
 echo "build-template: saved $tag"
