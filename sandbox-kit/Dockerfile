@@ -9,6 +9,8 @@ ARG CLAUDE_CODE_VERSION=2.1.346
 ARG CODEX_VERSION=0.153.4
 ARG GEMINI_CLI_VERSION=0.73.0
 ARG PI_VERSION=1.8.0
+# Hermes installs from its own uv.lock, with the uv version its installer pins.
+ARG UV_VERSION=0.13.5
 ARG GROK_URL
 ARG GROK_SHA256
 ARG AGY_URL
@@ -22,9 +24,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
+# The base image's npm prefix is off the PATH set below, so the CLIs install into /usr/local.
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && npm install --global --no-fund --no-audit --no-update-notifier \
+    && npm install --global --prefix /usr/local --no-fund --no-audit --no-update-notifier \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@openai/codex@${CODEX_VERSION}" \
         "@google/gemini-cli@${GEMINI_CLI_VERSION}" \
@@ -46,10 +49,17 @@ RUN set -eu; \
     install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
     rm /tmp/agy.tar.gz /tmp/antigravity
 
+# pip cannot apply the dependency overrides in Hermes's [tool.uv], so uv syncs its lock instead.
+# Hermes refuses to build as a wheel, so it installs editable from the checkout, which stays.
 RUN test -n "${HERMES_REF:-}" \
-    && python3 -m venv /opt/hermes \
-    && /opt/hermes/bin/pip install --no-cache-dir \
-        "git+https://github.com/NousResearch/hermes-agent@${HERMES_REF}" \
+    && python3 -m venv /opt/uv \
+    && /opt/uv/bin/pip install --no-cache-dir "uv==${UV_VERSION}" \
+    && git init -q /opt/hermes-src \
+    && git -C /opt/hermes-src fetch -q --depth 1 https://github.com/NousResearch/hermes-agent "${HERMES_REF}" \
+    && git -C /opt/hermes-src checkout -q --detach FETCH_HEAD \
+    && UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/opt/hermes \
+        /opt/uv/bin/uv sync --project /opt/hermes-src --python /usr/bin/python3 \
+            --frozen --no-dev --no-cache \
     && ln -s /opt/hermes/bin/hermes /usr/local/bin/hermes
 
 COPY --chmod=0755 sqlbench /usr/local/bin/sqlbench

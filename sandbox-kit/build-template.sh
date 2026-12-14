@@ -60,5 +60,7 @@ for bin in claude codex gemini grok pi agy hermes sqlbench; do
   sbx exec --no-input --no-progress "$builder" sh -c "command -v $bin" >/dev/null ||
     fail "$bin is missing from the template"
 done
-sbx template save "$builder" "$tag"
+# sbx asks before it snapshots a running sandbox, and the exec calls above started it.
+sbx stop "$builder" >/dev/null
+sbx template save --no-input "$builder" "$tag"
 echo "build-template: saved $tag"
