@@ -4,6 +4,7 @@ import path from "node:path";
 import type * as T from "../types.ts";
 import { isDbId, isTaskId } from "../types.ts";
 import { type Choices, decodeJson, isJsonObject } from "../types/json.ts";
+import { DIFFICULTIES, EXECUTION_PROFILES, SQL_FEATURE_TAGS, TRACK_IDS } from "../types/members.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
 
@@ -76,27 +77,7 @@ export interface TrackIngest {
   readonly notes: readonly string[];
 }
 
-const TRACKS: Choices<T.TrackId> = {
-  functional: true,
-  dirty_schema: true,
-  warehouse: true,
-  optimize: true,
-};
-const DIFFICULTIES: Choices<T.Difficulty> = { simple: true, moderate: true, hard: true };
-const PROFILES: Choices<T.ExecutionProfile> = { smoke: true, core: true, full: true };
 const DIALECTS: Choices<T.DialectId> = { postgres: true };
-const FEATURE_TAGS: Choices<T.SqlFeatureTag> = {
-  "joins>=3": true,
-  window: true,
-  cte: true,
-  subquery: true,
-  set_op: true,
-  case_agg: true,
-  ratio_div: true,
-  null_trap: true,
-  sargability: true,
-  rewrite: true,
-};
 
 function keysOf<K extends string>(choices: Choices<K>): readonly K[] {
   const keys: K[] = [];
@@ -398,7 +379,7 @@ function decodeTask(raw: unknown): T.TaskSpec {
   if (gold.length === 0) throw new TaskDecodeError('field "goldSql": expected at least one SQL');
   return {
     id: branded(get(raw, "id"), "id", isTaskId),
-    track: oneOf(get(raw, "track"), "track", TRACKS),
+    track: oneOf(get(raw, "track"), "track", TRACK_IDS),
     dbId: branded(get(raw, "dbId"), "dbId", isDbId),
     dialect: oneOf(get(raw, "dialect"), "dialect", DIALECTS),
     question: text(get(raw, "question"), "question"),
@@ -407,10 +388,10 @@ function decodeTask(raw: unknown): T.TaskSpec {
     baselineSql: nullable("baselineSql"),
     difficulty: oneOf(get(raw, "difficulty"), "difficulty", DIFFICULTIES),
     featureTags: listOf(get(raw, "featureTags"), "featureTags", (v, f) =>
-      oneOf(v, f, FEATURE_TAGS),
+      oneOf(v, f, SQL_FEATURE_TAGS),
     ),
     efficiencyEligible,
-    profiles: listOf(get(raw, "profiles"), "profiles", (v, f) => oneOf(v, f, PROFILES)),
+    profiles: listOf(get(raw, "profiles"), "profiles", (v, f) => oneOf(v, f, EXECUTION_PROFILES)),
     source: decodeSource(get(raw, "source")),
   };
 }

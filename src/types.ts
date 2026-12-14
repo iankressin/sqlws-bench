@@ -234,9 +234,11 @@ export interface TrialRegistration {
   readonly queryBudget: number;
 }
 
+export type GateEndpoint = "query" | "explain" | "submit";
+
 export interface DbCallEntry {
   readonly offsetMs: number;
-  readonly endpoint: "query" | "explain" | "submit";
+  readonly endpoint: GateEndpoint;
   readonly sql: string;
   readonly execMs: number;
   readonly rowCount: number | null;

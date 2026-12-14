@@ -22,6 +22,8 @@ import type * as T from "./types.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
 import type { SandboxRunner } from "./types/sandbox.ts";
 import { isRunId, isTrialToken } from "./types.ts";
+import { isMember } from "./types/json.ts";
+import { GATE_ENDPOINTS } from "./types/members.ts";
 
 const USAGE = `Usage: sqlbench <command> [flags]
   prepare [--corpus-dir ../corpus] [--tracks 1,2,3,4]
@@ -44,7 +46,6 @@ const GATE_BINARY_DIR = ".cache/sandbox";
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 const MAX_PROCESS_ERROR_CHARS = 2_000;
 const NOT_USED = "not used";
-const GATE_VERBS: ReadonlySet<string> = new Set(["query", "explain", "submit"]);
 // The bundle digest depends on the profile alone, so one materialization with this token reads it.
 const DIGEST_TOKEN = `trial_${"0".repeat(32)}`;
 const CLOCK: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
@@ -400,7 +401,7 @@ export function runCli(
     write(error.message);
     return error instanceof CommandError ? EXIT_FAILED : EXIT_USAGE;
   };
-  if (GATE_VERBS.has(argv[0] ?? "")) {
+  if (isMember(GATE_ENDPOINTS, argv[0])) {
     return runGateClient({
       argv,
       gateUrl: cli.env["SQLBENCH_GATE_URL"],

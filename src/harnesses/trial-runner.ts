@@ -17,6 +17,7 @@ import {
   str,
   text,
 } from "../types/json.ts";
+import { GATE_ENDPOINTS, GATE_ERROR_CODES } from "../types/members.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
 
@@ -278,22 +279,6 @@ const OUTCOME_KINDS = {
   timed_out: true,
   aborted: true,
 } as const satisfies Choices<ExecOutcome["kind"]>;
-const ENDPOINTS = {
-  query: true,
-  explain: true,
-  submit: true,
-} as const satisfies Choices<T.DbCallEntry["endpoint"]>;
-const GATE_CODES = {
-  unknown_trial: true,
-  trial_sealed: true,
-  budget_exhausted: true,
-  mode_forbidden: true,
-  bad_request: true,
-  sql_rejected: true,
-  db_error: true,
-  timeout: true,
-  gateway_fault: true,
-} as const satisfies Choices<T.GateError["code"]>;
 const SUBMISSION_KINDS = {
   sealed: true,
   answer_file: true,
@@ -330,13 +315,13 @@ function harnessExit(n: Node): T.HarnessExitInfo {
 function dbCall(n: Node): T.DbCallEntry {
   return {
     offsetMs: num(n, "offsetMs"),
-    endpoint: oneOf(n, "endpoint", ENDPOINTS),
+    endpoint: oneOf(n, "endpoint", GATE_ENDPOINTS),
     sql: str(n, "sql"),
     execMs: num(n, "execMs"),
     rowCount: nullable(n, "rowCount", num),
     error: nullable(n, "error", (p, k) => {
       const e = child(p, k);
-      return { code: oneOf(e, "code", GATE_CODES), message: str(e, "message") };
+      return { code: oneOf(e, "code", GATE_ERROR_CODES), message: str(e, "message") };
     }),
   };
 }

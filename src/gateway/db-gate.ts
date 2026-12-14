@@ -7,6 +7,7 @@ import type {
   DialectId,
   ExecCaps,
   ExplainResult,
+  GateEndpoint,
   GateError,
   GateQueryData,
   GateResponse,
@@ -56,7 +57,6 @@ const DB_ERROR_CODES: Readonly<Record<DbError["kind"], GateError["code"]>> = {
   rejected: "sql_rejected",
 };
 
-type Endpoint = DbCallEntry["endpoint"];
 type GateLedger = Pick<TrialLedger, "trajectory" | "ttfsMs" | "ttfqMs" | "dbExecMs" | "submission">;
 
 interface GateDeps {
@@ -77,7 +77,7 @@ export interface GateTrial {
   queriesUsed: number;
 }
 
-interface GateCall<E extends Endpoint> {
+interface GateCall<E extends GateEndpoint> {
   readonly trial: GateTrial;
   readonly endpoint: E;
   readonly sql: string;
@@ -176,14 +176,14 @@ async function readSql(request: Request): Promise<Result<string, GateError>> {
 }
 
 function log(
-  call: GateCall<Endpoint>,
+  call: GateCall<GateEndpoint>,
   result: Pick<DbCallEntry, "execMs" | "rowCount" | "error">,
 ): void {
   const offsetMs = nsToMs(call.receivedNs - call.trial.startNs);
   call.trial.trajectory.push({ offsetMs, endpoint: call.endpoint, sql: call.sql, ...result });
 }
 
-function refuse(call: GateCall<Endpoint>, error: GateError, execMs = 0): Response {
+function refuse(call: GateCall<GateEndpoint>, error: GateError, execMs = 0): Response {
   log(call, { execMs, rowCount: null, error });
   return gateReply({ ok: false, error });
 }
@@ -264,7 +264,7 @@ async function submit(deps: GateDeps, call: GateCall<"submit">): Promise<Respons
 export async function handleDbRequest(
   deps: GateDeps,
   trial: GateTrial,
-  endpoint: Endpoint,
+  endpoint: GateEndpoint,
   request: Request,
 ): Promise<Response> {
   const receivedNs = deps.clock.nowNs();

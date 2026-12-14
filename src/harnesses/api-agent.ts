@@ -230,9 +230,7 @@ const NO_PARAMETERS: JsonObject = { type: "object", properties: {} };
 const done = (text: string): ToolResult => ({ text, isError: false, stop: false });
 const failure = (text: string): ToolResult => ({ text, isError: true, stop: false });
 
-type GateEndpoint = "query" | "explain" | "submit";
-
-function renderGateValue(endpoint: GateEndpoint, value: unknown): ToolResult {
+function renderGateValue(endpoint: T.GateEndpoint, value: unknown): ToolResult {
   switch (endpoint) {
     case "query":
       return done(JSON.stringify(value));
@@ -260,7 +258,7 @@ async function postJson(ctx: T.TrialContext, run: RunState, post: JsonPost) {
   return { response, body: decoded.ok ? decoded.value : null };
 }
 
-async function callGate(ctx: T.TrialContext, run: RunState, endpoint: GateEndpoint, sql: string) {
+async function callGate(ctx: T.TrialContext, run: RunState, endpoint: T.GateEndpoint, sql: string) {
   const path = `db/${ctx.token}/${endpoint}`;
   const post = { path, headers: {}, payload: { sql }, timeoutMs: GATE_REQUEST_TIMEOUT_MS };
   const { response, body } = await postJson(ctx, run, post);
@@ -337,7 +335,7 @@ async function mcpTools(ctx: T.TrialContext, run: RunState) {
   return tools;
 }
 
-const EXPLORE: Readonly<Record<T.AccessMode, { endpoint: GateEndpoint; description: string }>> = {
+const EXPLORE: Readonly<Record<T.AccessMode, { endpoint: T.GateEndpoint; description: string }>> = {
   "live-db": { endpoint: "query", description: "Run a read-only exploratory query." },
   "schema-only": { endpoint: "explain", description: "Return the EXPLAIN plan of a query." },
 };

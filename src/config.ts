@@ -1,7 +1,14 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type * as T from "./types.ts";
-import { type Choices, isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
+import { isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
+import {
+  ACCESS_MODES,
+  API_STYLES,
+  CLI_HARNESS_IDS,
+  EXECUTION_PROFILES,
+  PROVIDER_IDS,
+} from "./types/members.ts";
 
 const AGENTS_FILE = "agents.toml";
 const PROFILES_FILE = "profiles.toml";
@@ -20,31 +27,6 @@ const POSTGRES_URL = /^postgres(?:ql)?:\/\/\S+$/;
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
-const PROVIDERS: Choices<T.ProviderId> = {
-  anthropic: true,
-  openai: true,
-  xai: true,
-  gemini: true,
-  moonshot: true,
-  openrouter: true,
-};
-const CLI_HARNESSES: Choices<T.CliHarnessId> = {
-  "claude-code": true,
-  codex: true,
-  "gemini-cli": true,
-  "grok-cli": true,
-  pi: true,
-  agy: true,
-  hermes: true,
-};
-const API_STYLES: Choices<T.ApiStyle> = {
-  "openai-chat": true,
-  "openai-responses": true,
-  "anthropic-messages": true,
-  gemini: true,
-};
-const EXECUTION_PROFILES: Choices<T.ExecutionProfile> = { smoke: true, core: true, full: true };
-const ACCESS_MODES: Choices<T.AccessMode> = { "live-db": true, "schema-only": true };
 const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
@@ -191,7 +173,7 @@ function parseToml(file: string, text: string): Node {
 }
 
 const HARNESS_PARSERS: Readonly<Record<T.HarnessSpec["kind"], (node: Node) => T.HarnessSpec>> = {
-  cli: (node) => ({ kind: "cli", id: keyOf(CLI_HARNESSES, node, "harness") }),
+  cli: (node) => ({ kind: "cli", id: keyOf(CLI_HARNESS_IDS, node, "harness") }),
   "api-agent": (node) => ({
     kind: "api-agent",
     apiStyle: keyOf(API_STYLES, node, "api_style"),
@@ -214,7 +196,7 @@ function parseAgent(name: string, node: Node): T.AgentPreset {
   if (!allowedModels.includes(model)) {
     fail(node, "allowed_models", `expected a list that includes the model ${model}`);
   }
-  const provider = keyOf(PROVIDERS, node, "provider");
+  const provider = keyOf(PROVIDER_IDS, node, "provider");
   const harness = HARNESS_PARSERS[keyOf(HARNESS_PARSERS, node, "kind")](node);
   return finish(node, { name, provider, model, allowedModels, harness });
 }
@@ -242,7 +224,7 @@ const MCP_PARSERS: Readonly<Record<T.McpServerSpec["transport"], (node: Node) =>
   };
 
 function isHarnessId(value: string): value is T.HarnessId {
-  return value === "api-agent" || value.startsWith("cmd:") || Object.hasOwn(CLI_HARNESSES, value);
+  return value === "api-agent" || value.startsWith("cmd:") || Object.hasOwn(CLI_HARNESS_IDS, value);
 }
 
 interface PathRoots {
@@ -349,7 +331,7 @@ function envDbUrl(env: Readonly<Record<string, string | undefined>>, key: string
 
 export function parseHostEnv(env: Readonly<Record<string, string | undefined>>): HostEnv {
   const providerKeys: Partial<Record<T.ProviderId, string>> = {};
-  for (const provider of keysOf(PROVIDERS)) {
+  for (const provider of keysOf(PROVIDER_IDS)) {
     const value = env[`${provider.toUpperCase()}_API_KEY`];
     if (value !== undefined && value !== "") providerKeys[provider] = value;
   }

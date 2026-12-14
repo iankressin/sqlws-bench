@@ -1,6 +1,5 @@
 import {
   type Clock,
-  type DbCallEntry,
   type DialectAdapter,
   type DialectId,
   type ExecCaps,
@@ -12,6 +11,8 @@ import {
   type TrialGatewayPort,
   type TrialToken,
 } from "../types.ts";
+import { isMember } from "../types/json.ts";
+import { GATE_ENDPOINTS } from "../types/members.ts";
 import {
   closeGateTrial,
   denial,
@@ -38,11 +39,6 @@ const LOOPBACK = "127.0.0.1";
 const DB_PATH = /^\/db\/([^/]+)\/([^/]+)$/;
 const LLM_PATH = /^\/llm\/([^/]+)\/([^/]+)(\/.*)?$/;
 const BEARER_PREFIX = /^Bearer\s+/i;
-const ENDPOINTS: Readonly<Record<string, DbCallEntry["endpoint"]>> = {
-  query: "query",
-  explain: "explain",
-  submit: "submit",
-};
 
 type UpstreamBases = Readonly<Record<ProviderId, string>>;
 
@@ -163,12 +159,11 @@ async function serveTrialRequest(
 function routeDb(
   ctx: RouteContext,
   request: Request,
-  [, token = "", rawEndpoint = ""]: RegExpExecArray,
+  [, token = "", endpoint = ""]: RegExpExecArray,
 ): Response | Promise<Response> {
   const trial = ctx.findTrial(token);
   if (trial === undefined) return unknownTrial();
-  const endpoint = ENDPOINTS[rawEndpoint];
-  if (endpoint === undefined || request.method !== "POST") {
+  if (!isMember(GATE_ENDPOINTS, endpoint) || request.method !== "POST") {
     return denial("bad_request", "Use POST /db/<token>/query, explain, or submit.");
   }
   return serveTrialRequest(ctx.server, request, (received) =>

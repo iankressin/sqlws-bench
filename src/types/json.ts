@@ -75,9 +75,14 @@ export function list<V>(n: Node, key: string, read: (item: unknown, at: string) 
   return items(n.value[key], `${n.where}.${key}`, read);
 }
 
+export function isMember<K extends string>(choices: Choices<K>, value: unknown): value is K {
+  return typeof value === "string" && Object.hasOwn(choices, value);
+}
+
 export function choice<K extends string>(value: unknown, where: string, choices: Choices<K>): K {
-  for (const known in choices) if (known === value) return known;
-  return fail(where, `expected one of ${Object.keys(choices).join("|")}`);
+  return isMember(choices, value)
+    ? value
+    : fail(where, `expected one of ${Object.keys(choices).join("|")}`);
 }
 
 export const oneOf = <K extends string>(n: Node, key: string, choices: Choices<K>): K =>

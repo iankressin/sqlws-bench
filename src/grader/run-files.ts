@@ -17,6 +17,13 @@ import {
   str,
   text,
 } from "../types/json.ts";
+import {
+  ACCESS_MODES,
+  API_STYLES,
+  CLI_HARNESS_IDS,
+  EXECUTION_PROFILES,
+  PROVIDER_IDS,
+} from "../types/members.ts";
 
 export const RUN_FILES = {
   config: "config.json",
@@ -25,32 +32,7 @@ export const RUN_FILES = {
   grades: "grades.jsonl",
 } as const;
 
-const PROFILES: Choices<T.ExecutionProfile> = { smoke: true, core: true, full: true };
-const ACCESS_MODES: Choices<T.AccessMode> = { "live-db": true, "schema-only": true };
-const PROVIDERS: Choices<T.ProviderId> = {
-  anthropic: true,
-  openai: true,
-  xai: true,
-  gemini: true,
-  moonshot: true,
-  openrouter: true,
-};
 const HARNESS_KINDS: Choices<T.HarnessSpec["kind"]> = { cli: true, "api-agent": true, cmd: true };
-const CLI_HARNESSES: Choices<T.CliHarnessId> = {
-  "claude-code": true,
-  codex: true,
-  "gemini-cli": true,
-  "grok-cli": true,
-  pi: true,
-  agy: true,
-  hermes: true,
-};
-const API_STYLES: Choices<T.ApiStyle> = {
-  "openai-chat": true,
-  "openai-responses": true,
-  "anthropic-messages": true,
-  gemini: true,
-};
 
 function stringMap(n: Node): Readonly<Record<string, string>> {
   return Object.fromEntries(Object.keys(n.value).map((key) => [key, str(n, key)]));
@@ -60,7 +42,7 @@ function harnessSpec(n: Node): T.HarnessSpec {
   const kind = oneOf(n, "kind", HARNESS_KINDS);
   switch (kind) {
     case "cli":
-      return { kind, id: oneOf(n, "id", CLI_HARNESSES) };
+      return { kind, id: oneOf(n, "id", CLI_HARNESS_IDS) };
     case "api-agent":
       return { kind, apiStyle: oneOf(n, "apiStyle", API_STYLES), maxTurns: num(n, "maxTurns") };
     case "cmd":
@@ -79,7 +61,7 @@ function agentPreset(value: unknown, where: string): T.AgentPreset {
   const n = node(value, where);
   return {
     name: str(n, "name"),
-    provider: oneOf(n, "provider", PROVIDERS),
+    provider: oneOf(n, "provider", PROVIDER_IDS),
     model: str(n, "model"),
     allowedModels: list(n, "allowedModels", text),
     harness: harnessSpec(child(n, "harness")),
@@ -93,7 +75,7 @@ function runConfig(n: Node): RunConfigSnapshot {
   return {
     runId,
     startedAtIso: str(n, "startedAtIso"),
-    executionProfile: oneOf(n, "executionProfile", PROFILES),
+    executionProfile: oneOf(n, "executionProfile", EXECUTION_PROFILES),
     accessMode: oneOf(n, "accessMode", ACCESS_MODES),
     augmentation: {
       profile: str(augmentation, "profile"),
