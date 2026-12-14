@@ -5,7 +5,7 @@ import { runCli } from "../src/cli.ts";
 describe("anti-slop policy gate", () => {
   test("accepts clean code and concise SQL invariant comments", () => {
     const clean = [
-      'import type { TaskId } from "../types.ts";',
+      'import type { TaskId } from "../types/ids.ts";',
       "// SQL SUM over zero non-NULL rows returns NULL, whereas COUNT returns 0.",
       "export function formatTask(id: TaskId): string {",
       "  return id;",
