@@ -2,14 +2,15 @@ import { SQL } from "bun";
 import type {
   CanonicalRow,
   CanonicalTable,
-  CanonicalValue,
-  ColumnSchema,
   DbError,
   Result,
   SyntheticInstance,
   SyntheticTable,
   TableSchema,
 } from "../../types.ts";
+import { cellText } from "./cells.ts";
+import { type ResolvedTypes, resolveColumnTypes } from "./column-types.ts";
+import type { CopySession } from "./copy.ts";
 import {
   type DbResult,
   fetchCapped,
@@ -19,85 +20,27 @@ import {
   toDbError,
   validateSelect,
 } from "./driver.ts";
-import { applyRules } from "./rules.ts";
+import { ruleStatements } from "./rules.ts";
+import { type PgTypes, sampleText, seedOf } from "./samples.ts";
 
 type TableResult = Result<CanonicalTable, DbError>;
-
-interface SyntheticTarget {
-  readonly pool: SQL;
-  readonly readOnlyRole: string;
-}
 
 const SYNTHETIC_CAPS = { maxRows: 10_000, maxBytes: 16 * 1024 * 1024 };
 const SAVEPOINT = "bench_query";
 const TABLE_SAVEPOINT = "bench_table";
 const ROW_SAVEPOINT = "bench_row";
 const INTEGRITY_VIOLATION_CLASS = "23";
-const CANONICAL_TYPE_SQL = "SELECT format_type(to_regtype($1), to_regtypemod($1))";
+// A plan can decide whether a query fails, so the verdict must not follow what the server, the
+// database or the role sets. Every planner setting takes its built-in value, with three fixed.
+const PIN_PLANNER_SQL = `SELECT pg_catalog.set_config(name, boot_val, true) FROM pg_catalog.pg_settings
+  WHERE category LIKE 'Query Tuning%' OR name IN ('work_mem', 'hash_mem_multiplier');
+SELECT pg_catalog.set_config('max_parallel_workers_per_gather', '0', true),
+  pg_catalog.set_config('jit', 'off', true), pg_catalog.set_config('cursor_tuple_fraction', '1', true)`;
 
-// to_regtype returns NULL for an unknown type and raises an error for text that is no type name.
-async function canonicalType(conn: SQL, sqlType: string): Promise<Result<string, string>> {
-  try {
-    const rows = await conn.unsafe<unknown[][]>(CANONICAL_TYPE_SQL, [sqlType]).values();
-    const name = rows[0]?.[0];
-    return typeof name === "string"
-      ? { ok: true, value: name }
-      : { ok: false, error: "no such type" };
-  } catch (error) {
-    return { ok: false, error: toDbError(error).message };
-  }
-}
+const nameOf = (table: TableSchema): string =>
+  `${quoteIdent(table.schema)}.${quoteIdent(table.name)}`;
 
-// DDL and casts paste the type text, so only the server's spelling of a type it knows reaches them.
-async function withCanonicalTypes(
-  conn: SQL,
-  instance: SyntheticInstance,
-): DbResult<SyntheticInstance> {
-  const canonical = new Map<string, Result<string, string>>();
-  const tables: SyntheticTable[] = [];
-  for (const { table, rows } of instance) {
-    const columns: ColumnSchema[] = [];
-    for (const column of table.columns) {
-      const resolved = canonical.get(column.sqlType) ?? (await canonicalType(conn, column.sqlType));
-      if (!resolved.ok) {
-        const type = JSON.stringify(column.sqlType);
-        const message = `Column ${table.name}.${column.name} has unsupported type ${type}: ${resolved.error}.`;
-        return { ok: false, error: { kind: "rejected", message } };
-      }
-      canonical.set(column.sqlType, resolved);
-      columns.push({ ...column, sqlType: resolved.value });
-    }
-    tables.push({ table: { ...table, columns }, rows });
-  }
-  return { ok: true, value: tables };
-}
-
-function paramText(value: CanonicalValue): string | null {
-  switch (value.kind) {
-    case "null":
-      return null;
-    case "bool":
-      return value.value ? "true" : "false";
-    case "float":
-      return String(value.value);
-    case "bytes":
-      return `\\x${value.value}`;
-    case "int":
-    case "decimal":
-    case "text":
-    case "date":
-    case "timestamp_utc":
-    case "json":
-      return value.value;
-  }
-}
-
-function placeholder(index: number, value: CanonicalValue, sqlType: string): string {
-  if (value.kind !== "timestamp_utc") return `$${index}::${sqlType}`;
-  return `(TIMESTAMPTZ 'epoch' + $${index}::bigint * INTERVAL '1 microsecond')::${sqlType}`;
-}
-
-function createTableSql(schema: string, table: TableSchema): string {
+function createTableSql(table: TableSchema): string {
   const columns = table.columns.map(
     (column) => `${quoteIdent(column.name)} ${column.sqlType}${column.notNull ? " NOT NULL" : ""}`,
   );
@@ -105,19 +48,37 @@ function createTableSql(schema: string, table: TableSchema): string {
     table.primaryKey.length === 0
       ? []
       : [`PRIMARY KEY (${table.primaryKey.map(quoteIdent).join(", ")})`];
-  return `CREATE TABLE ${schema}.${quoteIdent(table.name)} (${[...columns, ...key].join(", ")})`;
+  return `CREATE TABLE ${nameOf(table)} (${[...columns, ...key].join(", ")})`;
 }
 
-function insertSql(schema: string, table: TableSchema, rows: readonly CanonicalRow[]): string {
-  const width = table.columns.length;
-  const tuples = rows.map((row, r) => {
-    const cells = row.map((value, c) =>
-      placeholder(r * width + c + 1, value, table.columns[c]?.sqlType ?? "text"),
-    );
-    return `(${cells.join(", ")})`;
+// Each cell arrives as text beside a sample of its column's type. A cell that is no value of the
+// type gives way to the sample, and where neither fits the column takes NULL.
+function insertSql(table: TableSchema): string {
+  const cells = table.columns.map(({ sqlType }, at) => {
+    const fits = (text: string): string =>
+      `WHEN pg_catalog.pg_input_is_valid(${text}, $2::json->>${at}) THEN (${text})::${sqlType}`;
+    return `CASE ${fits(`r.cells->>${2 * at}`)} ${fits(`r.cells->>${2 * at + 1}`)} END`;
   });
   const columns = table.columns.map((column) => quoteIdent(column.name)).join(", ");
-  return `INSERT INTO ${schema}.${quoteIdent(table.name)} (${columns}) VALUES ${tuples.join(", ")}`;
+  return `INSERT INTO ${nameOf(table)} (${columns}) SELECT ${cells.join(", ")}
+    FROM pg_catalog.json_array_elements($1::json) WITH ORDINALITY AS r (cells, at) ORDER BY r.at`;
+}
+
+function insertParams(
+  table: TableSchema,
+  types: PgTypes,
+  rows: readonly CanonicalRow[],
+): [cells: string, columnTypes: string] {
+  const columnTypes = table.columns.map((column) => column.sqlType);
+  const cells = rows.map((row) =>
+    row.flatMap((value, at) => {
+      const given = cellText(value);
+      const sample =
+        given === null ? null : sampleText(types, columnTypes[at] ?? "", seedOf(given));
+      return [given, sample];
+    }),
+  );
+  return [JSON.stringify(cells), JSON.stringify(columnTypes)];
 }
 
 // Rolling back to the savepoint after every query also undoes any setting the query changed.
@@ -136,26 +97,23 @@ async function runIsolated(conn: SQL, sql: string, timeoutMs: number): Promise<T
   }
 }
 
-async function createTables(conn: SQL, schema: string, instance: SyntheticInstance): Promise<void> {
-  await conn.unsafe(`CREATE SCHEMA ${schema}`);
-  for (const { table } of instance) {
-    await conn.unsafe(createTableSql(schema, table));
-    await applyRules(conn, `${schema}.${quoteIdent(table.name)}`, table.ruleSql);
-  }
+// One round trip builds every table and its rules. A statement that fails ends the batch.
+async function createTables(conn: SQL, instance: SyntheticInstance): Promise<void> {
+  const statements = instance.flatMap(({ table }) => [
+    createTableSql(table),
+    ...ruleStatements(nameOf(table), table.ruleSql),
+  ]);
+  if (statements.length > 0) await conn.unsafe(statements.join(";\n"));
 }
 
-function foreignKeysInto(
-  schema: string,
-  parent: TableSchema,
-  instance: SyntheticInstance,
-): string[] {
+function foreignKeysInto(parent: TableSchema, instance: SyntheticInstance): string[] {
   const names = (columns: readonly string[]): string => columns.map(quoteIdent).join(", ");
-  const to = `REFERENCES ${schema}.${quoteIdent(parent.name)}`;
+  const to = `REFERENCES ${nameOf(parent)}`;
   return instance.flatMap(({ table }) =>
     table.foreignKeys
       .filter((key) => key.refSchema === parent.schema && key.refTable === parent.name)
       .map((key) => {
-        const from = `ALTER TABLE ${schema}.${quoteIdent(table.name)} ADD FOREIGN KEY`;
+        const from = `ALTER TABLE ${nameOf(table)} ADD FOREIGN KEY`;
         return `${from} (${names(key.columns)}) ${to} (${names(key.refColumns)})`;
       }),
   );
@@ -177,12 +135,14 @@ function canonicalOrder(rows: readonly CanonicalRow[]): { at: number; row: Canon
 
 // A row that breaks a rule of its table is one the source database could not hold, so it is left
 // out. The canonical order picks which rows stay, then they load in the order the instance gave.
-async function insertRows(conn: SQL, schema: string, synthetic: SyntheticTable): Promise<boolean> {
+async function insertRows(conn: SQL, types: PgTypes, synthetic: SyntheticTable): Promise<boolean> {
   const { table, rows } = synthetic;
+  const insert = (subset: readonly CanonicalRow[]): Promise<unknown> =>
+    conn.unsafe(insertSql(table), insertParams(table, types, subset));
   const inserted = async (savepoint: string, subset: readonly CanonicalRow[]): Promise<boolean> => {
     await conn.unsafe(`SAVEPOINT ${savepoint}`);
     try {
-      await conn.unsafe(insertSql(schema, table, subset), subset.flat().map(paramText));
+      await insert(subset);
       return true;
     } catch (error) {
       const sqlState = error instanceof SQL.PostgresError ? error.errno : undefined;
@@ -198,34 +158,52 @@ async function insertRows(conn: SQL, schema: string, synthetic: SyntheticTable):
   }
   await rollBack(conn, `ROLLBACK TO SAVEPOINT ${TABLE_SAVEPOINT}`);
   const survivors = rows.filter((_, at) => kept.has(at));
-  if (survivors.length > 0) {
-    await conn.unsafe(insertSql(schema, table, survivors), survivors.flat().map(paramText));
-  }
+  if (survivors.length > 0) await insert(survivors);
   return false;
 }
 
-// Leaving a row out can orphan the rows that point at it. Once a table has lost a row, the admin
-// role declares each foreign key into it, so those rows break a rule and are left out too.
-async function loadRows(
-  conn: SQL,
-  schema: string,
-  role: string,
-  instance: SyntheticInstance,
-): Promise<void> {
+// Leaving a row out can orphan the rows that point at it. Once a table has lost a row, each
+// foreign key into it is declared, so those rows break a rule and are left out too.
+async function loadRows(conn: SQL, { instance, types }: ResolvedTypes): Promise<void> {
   for (const synthetic of instance) {
-    const complete = await insertRows(conn, schema, synthetic);
-    const keys = complete ? [] : foreignKeysInto(schema, synthetic.table, instance);
-    if (keys.length === 0) continue;
-    await conn.unsafe("RESET ROLE");
+    const complete = await insertRows(conn, types, synthetic);
+    const keys = complete ? [] : foreignKeysInto(synthetic.table, instance);
     for (const key of keys) await conn.unsafe(key);
-    await conn.unsafe(`SET LOCAL ROLE ${role}`);
   }
 }
 
-// The admin role builds the empty tables. The read-only role inserts the rows and runs the
-// queries, so no rule expression or query runs as a superuser, and the queries cannot write.
+// One evaluation per schema of a copy at a time. Two that built the same names would wait on
+// each other's uncommitted rows, and taking the locks in key order keeps them from deadlocking.
+function lockKey(schema: string): bigint {
+  const digest = new Bun.CryptoHasher("sha256").update(schema).digest();
+  return new DataView(digest.buffer, digest.byteOffset).getBigInt64(0);
+}
+
+// A schema the task's search path lacks goes last, so a name the task database resolves keeps
+// its meaning.
+async function enterCopy(
+  conn: SQL,
+  { environment }: CopySession,
+  instance: SyntheticInstance,
+): Promise<void> {
+  const schemas = [...new Set(instance.map(({ table }) => table.schema))];
+  const off = schemas.filter((schema) => !environment.path.includes(schema));
+  const path = [environment.searchPath, ...off.map(quoteIdent)].join(", ");
+  await conn.unsafe("SELECT pg_catalog.set_config('search_path', $1, true)", [path]);
+  const keys = [...new Set(schemas.map(lockKey))].toSorted((a, b) => (a < b ? -1 : 1));
+  const missing = schemas.filter((schema) => !environment.schemas.includes(schema));
+  const statements = [
+    PIN_PLANNER_SQL,
+    ...keys.map((key) => `SELECT pg_catalog.pg_advisory_xact_lock(${key})`),
+    ...missing.map((schema) => `CREATE SCHEMA ${quoteIdent(schema)}`),
+  ];
+  await conn.unsafe(statements.join("; "));
+}
+
+// The session is the read-only role's own login to a copy that holds no row of the source. It
+// builds the tables under their real names, loads and queries them, and always rolls back.
 export async function evalOnSyntheticInstance(
-  target: SyntheticTarget,
+  session: CopySession,
   instance: SyntheticInstance,
   sqls: readonly string[],
   timeoutMs: number,
@@ -233,21 +211,16 @@ export async function evalOnSyntheticInstance(
   const checked = await Promise.all(
     sqls.map(async (sql) => ({ sql, verdict: await validateSelect(sql) })),
   );
-  const schema = quoteIdent(`bench_synth_${crypto.randomUUID().replaceAll("-", "")}`);
-  const role = quoteIdent(target.readOnlyRole);
   const evaluated = await inTransaction(
-    target.pool,
+    session.client,
     "READ WRITE",
     timeoutMs,
     async (conn): DbResult<readonly TableResult[]> => {
-      const canonical = await withCanonicalTypes(conn, instance);
-      if (!canonical.ok) return canonical;
-      await createTables(conn, schema, canonical.value);
-      await conn.unsafe(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
-      await conn.unsafe(`GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA ${schema} TO ${role}`);
-      await conn.unsafe(`SET LOCAL ROLE ${role}`);
-      await conn.unsafe(`SET LOCAL search_path TO ${schema}`);
-      await loadRows(conn, schema, role, canonical.value);
+      await enterCopy(conn, session, instance);
+      const resolved = await resolveColumnTypes(conn, instance);
+      if (!resolved.ok) return resolved;
+      await createTables(conn, resolved.value.instance);
+      await loadRows(conn, resolved.value);
       await conn.unsafe("SET TRANSACTION READ ONLY");
       const results: TableResult[] = [];
       for (const { sql, verdict } of checked) {

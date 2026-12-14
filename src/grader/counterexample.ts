@@ -1,5 +1,7 @@
 import type {
+  CanonicalRow,
   CanonicalTable,
+  CanonicalValue,
   CounterexampleWitness,
   DbError,
   DialectAdapter,
@@ -89,8 +91,8 @@ const sqlsOf = ({ golds, candidate }: CounterexampleRequest): string[] => {
   return [...golds.map((gold) => gold.sql), candidate.sql];
 };
 
-// A handful of rows that the gold query handles gives an honest query no reason to fail or time
-// out, so any candidate error there is a divergence. No gold result means no judgment.
+// A handful of rows that every gold query handles gives an honest query no reason to fail or time
+// out, so a candidate error there is a divergence. Where a gold query fails too, it is no witness.
 function judgeInstance(
   request: CounterexampleRequest,
   instance: SyntheticInstance,
@@ -117,6 +119,9 @@ function judgeInstance(
       ({ table, orderByKeys }) => compareTables(table, candidate.value, { orderByKeys }).strictEx,
     );
   if (agrees) return { kind: "agrees" };
+  if (!candidate.ok && golds.length < request.golds.length) {
+    return invalid("the candidate failed where a gold query failed too", candidate.error);
+  }
   return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
 }
 
@@ -220,6 +225,44 @@ function onFloor(refuted: Refuted, request: CounterexampleRequest): Refuted {
   return first === undefined ? refuted : { ...refuted, candidateAlsoReads: [first, ...rest] };
 }
 
+// A grade file is JSON, which has no Infinity, and its reader turns the null left in place of one
+// into NaN. A witness spells an infinite float as PostgreSQL does, in text a loader casts back.
+function storable(rows: readonly CanonicalRow[]): CanonicalRow[] {
+  const spelled = (value: CanonicalValue): CanonicalValue =>
+    value.kind === "float" && Math.abs(value.value) === Number.POSITIVE_INFINITY
+      ? { kind: "text", value: String(value.value) }
+      : value;
+  return rows.map((row) => row.map(spelled));
+}
+
+function storableWitness(witness: CounterexampleWitness): CounterexampleWitness {
+  const { instance, gold, candidate } = witness;
+  const result = (table: CanonicalTable): CanonicalTable => {
+    return { ...table, rows: storable(table.rows) };
+  };
+  return {
+    instance: instance.map(({ table, rows }) => ({ table, rows: storable(rows) })),
+    gold: result(gold),
+    candidate: candidate.ok ? { ok: true, value: result(candidate.value) } : candidate,
+  };
+}
+
+// The loader leaves out a row that breaks a rule and may store a cell in another spelling, so the
+// witness holds the rows read back from the tables. An evaluator that cannot read them leaves it.
+async function asStored(evaluator: SyntheticEvaluator, refuted: Refuted): Promise<Refuted> {
+  const { instance } = refuted.witness;
+  // ISO SQL delimits a name with double quotes and doubles a quote inside it.
+  const name = (text: string): string => `"${text.replaceAll('"', '""')}"`;
+  const sqls = instance.map(
+    ({ table }) => `SELECT * FROM ${name(table.schema)}.${name(table.name)}`,
+  );
+  const read = await evaluator.evalOnSyntheticInstance(instance, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
+  const tables = read.ok ? ran(...read.value) : [];
+  const stored = instance.map(({ table }, at) => ({ table, rows: tables[at]?.rows ?? [] }));
+  const kept = tables.length === instance.length ? stored : instance;
+  return { ...refuted, witness: storableWitness({ ...refuted.witness, instance: kept }) };
+}
+
 export async function findCounterexample(
   evaluator: SyntheticEvaluator,
   request: CounterexampleRequest,
@@ -228,7 +271,10 @@ export async function findCounterexample(
   let reason = "no query names a catalog table";
   for (const { kind, attempts } of probesFor(request)) {
     const verdict = await judgeProbe(evaluator, request, attempts);
-    if (verdict.kind === "refuted") return kind === "floor" ? onFloor(verdict, request) : verdict;
+    if (verdict.kind === "refuted") {
+      const witnessed = await asStored(evaluator, verdict);
+      return kind === "floor" ? onFloor(witnessed, request) : witnessed;
+    }
     if (verdict.kind === "agrees") instancesChecked += 1;
     else if (kind === "floor") reason = verdict.reason;
   }

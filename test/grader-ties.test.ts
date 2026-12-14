@@ -145,6 +145,8 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
   },
   // SELECT id FROM t
   ids: (db) => ids(stored(db)),
+  // SELECT id FROM t WHERE g = (SELECT g FROM t), whose subquery fails on a second row
+  single: (db) => (stored(db).length > 1 ? fail("runtime") : ids(stored(db))),
   // SELECT id FROM t LIMIT 2
   firstTwo: (db) => ids(stored(db).slice(0, 2)),
   // SELECT id FROM t WHERE id IN ((SELECT min(id) FROM t), (SELECT max(id) FROM t))
@@ -213,6 +215,9 @@ const SORTED: Shape = { goldKeys: [HIDDEN_KEY] };
 const NOTE: Shape = { tables: "t note" };
 const RANKED = refutedOn("ranked", "numbered", FLOOR[1]);
 const ROW_ORDER = unjudged("the gold result depends on row order");
+const SHARED_FAILURE = unjudged(
+  "the candidate failed where a gold query failed too: runtime: runtime",
+);
 
 const SHARE_OFF = refutedOn("share", "shareOff", FLOOR[1]);
 const MAX_FIRST = refutedOn("ranked", "rankedIfMaxFirst", FLOOR[1]);
@@ -220,7 +225,7 @@ const MAX_FIRST = refutedOn("ranked", "rankedIfMaxFirst", FLOOR[1]);
 const PAST_CAP = refutedOn("firstTwo", "ends", FLOOR[4]);
 
 // Each row ends with the evaluator calls: one per probe, and where the candidate diverged, one
-// with every table reversed, then one per rotation while a gold result moves.
+// with every table reversed, one per rotation while a gold result moves, and one to read a witness.
 const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
   ["LIMIT 1 over ties against DISTINCT", ask("limited", "distinct", V1), survived(2), 8],
   [
@@ -229,31 +234,37 @@ const TIE_CASES: readonly (readonly [string, Request, Outcome, number])[] = [
     survived(4),
     9,
   ],
-  ["a candidate only a rotation past the cap would match", ask("firstTwo", "ends"), PAST_CAP, 24],
+  ["a candidate only a rotation past the cap would match", ask("firstTwo", "ends"), PAST_CAP, 25],
   ["row_number over ties against a subquery", ask("numbered", "numberedDesc"), survived(1), 9],
-  ["row_number where the gold ranks ties alike", ask("ranked", "numbered"), RANKED, 3],
+  ["row_number where the gold ranks ties alike", ask("ranked", "numbered"), RANKED, 4],
   ["ties a hidden sort key orders", ask("sorted", "sortedDesc", SORTED), survived(1), 9],
-  ["a gold alternative that never runs", ask("ranked absent", "numbered"), RANKED, 3],
+  ["a gold alternative that never runs", ask("ranked absent", "numbered"), RANKED, 4],
   ["a gold that numbers rows in stored order", ask("share", "shareDesc"), ROW_ORDER, 9],
   ["a candidate equal to the gold query", ask("limited", "limited", V1), survived(5), 5],
-  ["a wrong candidate on rows numbered in stored order", ask("share", "shareOff"), SHARE_OFF, 6],
+  ["a wrong candidate on rows numbered in stored order", ask("share", "shareOff"), SHARE_OFF, 7],
   [
     "a wrong candidate beside a gold that runs only reversed",
     ask("ranked firstId", "numbered"),
     RANKED,
-    6,
+    7,
   ],
   [
     "a candidate equal to a gold that runs only reversed",
     ask("share firstId", "firstId"),
-    ROW_ORDER,
-    9,
+    SHARED_FAILURE,
+    5,
   ],
   [
     "a candidate right only when stored in reverse",
     ask("ranked share", "rankedIfMaxFirst"),
     MAX_FIRST,
-    6,
+    7,
+  ],
+  [
+    "a candidate equal to a gold that fails past one row",
+    ask("single ids", "single"),
+    survived(1),
+    5,
   ],
 ];
 
@@ -261,6 +272,45 @@ test.each(TIE_CASES)("findCounterexample on tied rows: %s", async (_name, asked,
   const adapter = fakeAdapter();
   const outcome = await counterexample.findCounterexample(adapter, asked);
   expect([outcome, adapter.calls]).toEqual([expected, n]);
+});
+
+// This loader leaves the last row of t out, as a rule of the table might, and reads back what it
+// kept. The witness must list those rows, since they are what both queries ran on.
+test("findCounterexample stores the rows the loader kept in the witness", async () => {
+  const kept = (db: Db): Db =>
+    db.map(({ table: schema, rows }) => ({ table: schema, rows: rows.slice(0, -1) }));
+  const readBack = (db: Db, sql: string): Evaluated | undefined => {
+    const entry = db.find(({ table: { name } }) => sql === `SELECT * FROM "public"."${name}"`);
+    return entry === undefined ? undefined : ok({ columns: entry.table.columns, rows: entry.rows });
+  };
+  const adapter: Parameters<typeof counterexample.findCounterexample>[0] = {
+    evalOnSyntheticInstance: (db, sqls) => {
+      const loaded = kept(db);
+      const run = (sql: string): Evaluated =>
+        readBack(loaded, sql) ?? QUERIES[sql]?.(loaded) ?? fail("catalog");
+      return Promise.resolve(ok(sqls.map(run)));
+    },
+  };
+  const outcome = await counterexample.findCounterexample(adapter, ask("ids", "firstTwo"));
+  expect(outcome).toEqual(refutedOn("ids", "firstTwo", kept(FLOOR[1] ?? [])));
+});
+
+// A grade file is JSON, which has no Infinity, so the float must not turn into another value there.
+test("a witness with an infinite float reads back from JSON unchanged", async () => {
+  const float = (value: number): Evaluated =>
+    ok({ columns: [{ name: "x", kind: "float" }], rows: [[{ kind: "float", value }]] });
+  const results: Readonly<Record<string, Evaluated>> = {
+    up: float(Number.POSITIVE_INFINITY),
+    down: float(Number.NEGATIVE_INFINITY),
+  };
+  const adapter: Parameters<typeof counterexample.findCounterexample>[0] = {
+    evalOnSyntheticInstance: (_db, sqls) =>
+      Promise.resolve(ok(sqls.map((sql) => results[sql] ?? fail("catalog")))),
+  };
+  const outcome = await counterexample.findCounterexample(adapter, ask("up", "down"));
+  const witness = outcome.kind === "refuted" ? outcome.witness : null;
+  expect(witness?.gold.rows).toEqual([[{ kind: "text", value: "Infinity" }]]);
+  expect(JSON.parse(JSON.stringify(witness))).toEqual(witness);
 });
 
 const TASK: funnel.ExecutedSubmission["task"] = {
@@ -315,6 +365,6 @@ test.each(UNLOADED_CASES)(
     const adapter = fakeAdapter(backwards);
     const outcome = await counterexample.findCounterexample(adapter, asked);
     const graded = [outcome, adapter.calls, ...grade(asked, outcome)];
-    expect(graded).toEqual([expected, 3, "coincidental_fp", detail]);
+    expect(graded).toEqual([expected, 4, "coincidental_fp", detail]);
   },
 );

@@ -1,31 +1,15 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
+import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
-import { generateInstances } from "../src/grader/counterexample.ts";
-import * as T from "../src/types.ts";
+import { findCounterexample, generateInstances } from "../src/grader/counterexample.ts";
+import type * as T from "../src/types.ts";
+import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
-const CONTAINER = `sqlbench-test-2x-${process.pid}`;
-const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
-const ADMIN_PASSWORD = "admin_test_password";
-const RO_PASSWORD = "ro_test_password";
-const CONTAINER_READY_TIMEOUT_MS = 60_000;
-const READY_POLL_INTERVAL_MS = 250;
+const CONTAINER = `sqlbench-test-3s-${process.pid}`;
 const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
-const BUILD_TIMEOUT_MS = 60_000;
 const QUERY_TIMEOUT_MS = 10_000;
 const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
-const DOCKER_RUN = [
-  ...`docker run -d --pull never --name ${CONTAINER} -p 127.0.0.1::5432 -e`.split(" "),
-  "POSTGRES_INITDB_ARGS=--locale-provider=builtin --builtin-locale=C.UTF-8 --locale=C.UTF-8",
-  `--volume=${INIT_SCRIPT}:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro`,
-  ...`-e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${ADMIN_PASSWORD}`.split(" "),
-  ...`-e BENCH_PG_RO_PASSWORD=${RO_PASSWORD} postgres:17 -c shared_buffers=32MB`.split(" "),
-  ..."-c max_connections=20 -c autovacuum=off -c track_activities=off".split(" "),
-];
 
 // The first seven tables are the setups of the sqleq pairs the grader refuted without their rules.
 const FIXTURE_SQL = `
@@ -63,6 +47,26 @@ const RULES = {
   span: ["ALTER TABLE %s ADD CHECK ((lo <= hi))"],
 };
 
+// grade has more labels than the catalog lists, so the generator knows none of them. No integer
+// the generator makes passes the CHECK of never.
+const GRADES = Array.from({ length: 25 }, (_, at) => `'g${at}'`).join(", ");
+const TYPED_SQL = `
+CREATE TYPE grade AS ENUM (${GRADES});
+CREATE DOMAIN tiny AS numeric(2,2);
+CREATE DOMAIN never AS integer CHECK (VALUE < 0);
+CREATE TABLE typed (id uuid PRIMARY KEY, at time NOT NULL, atz timetz NOT NULL,
+  span interval NOT NULL, host inet NOT NULL, net cidr NOT NULL, mac macaddr NOT NULL,
+  cost money NOT NULL, flags bit(5) NOT NULL, mask varbit(8) NOT NULL, raw bytea NOT NULL,
+  doc json NOT NULL, docb jsonb NOT NULL, tags varchar(64)[] NOT NULL, ids uuid[] NOT NULL,
+  times timetz[] NOT NULL, ints int4range NOT NULL, stamps tstzrange NOT NULL,
+  days datemultirange NOT NULL, level grade NOT NULL, share tiny NOT NULL,
+  rate numeric(5,4) NOT NULL, code varchar(3) NOT NULL, spot point NOT NULL);
+CREATE TABLE seen (at time, host inet);
+CREATE TABLE measured (x double precision);
+CREATE TABLE lenient (id integer PRIMARY KEY, n never);
+CREATE TABLE strict (id integer PRIMARY KEY, n never NOT NULL);
+`;
+
 const INTERVALS = [
   ..."1 day,24 hours,25 hours,1 mon,30 days,1 year,360 days,-1 day,-24 hours,0".split(","),
   ..."1 mon -1 hour,29 days 23 hours,-2 years 1 day,1 day -24 hours,0.5 seconds".split(","),
@@ -74,17 +78,7 @@ type Evaluator = Pick<T.DialectAdapter, "evalOnSyntheticInstance">;
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
-function sh(argv: readonly string[]): string {
-  const { stdout, stderr, exitCode } = Bun.spawnSync([...argv], { stderr: "pipe" });
-  if (exitCode !== 0) throw new Error(`${argv.join(" ")} exited ${exitCode}: ${stderr.toString()}`);
-  return stdout.toString().trim();
-}
-
-function dbId(raw: string): T.DbId {
-  if (!T.isDbId(raw)) throw new Error(`invalid db id ${raw}`);
-  return raw;
-}
-const DB = dbId("bench_rules");
+const [DB, TYPED] = [dbId("bench_rules"), dbId("bench_typed")];
 
 // "1,5 2,~ 3,Ab" is three rows. Digits make an integer cell, ~ is NULL, and the rest is text.
 function rowsOf(spec: string): T.CanonicalRow[] {
@@ -99,9 +93,10 @@ const text = (value: T.CanonicalValue | undefined): unknown =>
   value === undefined || value.kind === "null" ? null : value.value;
 
 describe("synthetic instances on postgres:17", () => {
-  let fixtureDir = "";
+  let server: TestServer | null = null;
   let adapter: T.DialectAdapter | null = null;
   let catalog: T.SchemaCatalog | null = null;
+  let typed: T.SchemaCatalog | null = null;
 
   const live = (): T.DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
@@ -143,31 +138,17 @@ describe("synthetic instances on postgres:17", () => {
   }
 
   beforeAll(async () => {
-    sh(DOCKER_RUN);
-    const hostPort = sh(["docker", "port", CONTAINER, "5432"]).split("\n")[0] ?? "";
-    const adminUrl = `postgres://bench_admin:${ADMIN_PASSWORD}@${hostPort}/postgres`;
-    const readOnlyUrl = `postgres://bench_ro:${RO_PASSWORD}@${hostPort}/postgres`;
-    // The entrypoint runs the init script on a server without TCP, so TCP means the roles exist.
-    const deadline = Bun.nanoseconds() + CONTAINER_READY_TIMEOUT_MS * 1_000_000;
-    while (Bun.spawnSync(["docker", "exec", CONTAINER, "pg_isready", "-h", "localhost"]).exitCode) {
-      if (Bun.nanoseconds() > deadline) throw new Error(`${CONTAINER} never accepted TCP`);
-      await Bun.sleep(READY_POLL_INTERVAL_MS);
-    }
-    fixtureDir = await mkdtemp(path.join(tmpdir(), "sqlbench-2x-"));
-    const script = path.join(fixtureDir, "fixture.sql");
-    await writeFile(script, FIXTURE_SQL);
-    const admin = createPostgresAdmin({ adminUrl, readOnlyUrl });
-    const built = await admin.buildDatabase(DB, [script], BUILD_TIMEOUT_MS);
-    await admin.close();
-    if (!built.ok) throw new Error(`buildDatabase failed: ${built.error.message}`);
-    adapter = await createPostgresDialect({ adminUrl, readOnlyUrl });
+    server = await startServer(CONTAINER);
+    await server.build(DB, FIXTURE_SQL);
+    adapter = await createPostgresDialect(server);
     catalog = await adapter.introspectSchema(DB);
+    await server.build(TYPED, TYPED_SQL);
+    typed = await adapter.introspectSchema(TYPED);
   }, SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await adapter?.close();
-    sh(["docker", "rm", "-f", CONTAINER]);
-    if (fixtureDir !== "") await rm(fixtureDir, { recursive: true, force: true });
+    await server?.stop();
   });
 
   test("introspectSchema renders each CHECK and unique rule as a statement for any table", () => {
@@ -271,6 +252,74 @@ describe("synthetic instances on postgres:17", () => {
     const sqls = ["SELECT id FROM indexed"];
     const result = await live().evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
     expect(result).toMatchObject({ ok: false, error: { kind } });
+  });
+
+  // What the queries read from rows loaded into one table of the typed database.
+  async function loaded(name: string, rows: readonly T.CanonicalRow[], sqls: readonly string[]) {
+    const found = typed?.tables.find((candidate) => candidate.name === name);
+    if (found === undefined) throw new Error(`no table ${name} in the typed catalog`);
+    const run = await live().evalOnSyntheticInstance(
+      [{ table: found, rows }],
+      sqls,
+      QUERY_TIMEOUT_MS,
+    );
+    if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
+    return run.value.map((result) =>
+      result.ok ? result.value.rows.map((row) => row.map(text)) : result.error,
+    );
+  }
+
+  test("every generated row of a table of uuid, time, network, bit, array and range columns loads", async () => {
+    if (typed === null) throw new Error("integration setup did not finish");
+    const gold = await parsed("SELECT * FROM typed");
+    const instances = generateInstances({ catalog: typed, golds: [gold], candidate: gold });
+    const generated = instances.map((instance) => String(instance[0]?.rows.length));
+    const kept: unknown[] = [];
+    for (const instance of instances) {
+      kept.push(
+        ...(await loaded("typed", instance[0]?.rows ?? [], ["SELECT count(*) FROM typed"])),
+      );
+    }
+    expect(kept).toEqual(generated.map((count) => [[count]]));
+    expect(generated).toContain("6");
+  });
+
+  // A cell that is a value of its column stays. Any other cell gets one sample per text, so equal
+  // cells stay equal. Where no sample fits, a nullable column takes NULL and the row of any other goes.
+  test("a cell that is no value of its column gets a sample, or NULL, or its row is left out", async () => {
+    const seen = rowsOf("08:30:00,same nope,same nope,other");
+    const counts = [
+      "SELECT count(*) FROM seen WHERE at = '08:30:00'",
+      "SELECT count(DISTINCT at), count(DISTINCT host) FROM seen",
+    ];
+    expect(await loaded("seen", seen, counts)).toEqual([[["1"]], [["2", "2"]]]);
+    const unfit = rowsOf("1,5 2,6");
+    expect(await loaded("lenient", unfit, ["SELECT * FROM lenient"])).toEqual([
+      [
+        ["1", null],
+        ["2", null],
+      ],
+    ]);
+    expect(await loaded("strict", unfit, ["SELECT * FROM strict"])).toEqual([[]]);
+  });
+
+  // keyed holds each u once. Of the five rows generated where the candidate first differs it keeps
+  // two, and the witness has to show those two, which are what both queries counted.
+  test("a witness lists the rows the loader kept", async () => {
+    if (catalog === null) throw new Error("integration setup did not finish");
+    const gold = await parsed("SELECT count(*) FROM keyed");
+    const candidate = await parsed("SELECT count(*) FROM keyed WHERE u <> 2");
+    const outcome = await findCounterexample(live(), { catalog, golds: [gold], candidate });
+    const witness = { instance: [{ rows: rowsOf("1 2") }], gold: { rows: rowsOf("2") } };
+    expect(outcome).toMatchObject({ kind: "refuted", witness });
+  });
+
+  test("a float that is no finite number loads and reads back as itself", async () => {
+    const values = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0.1];
+    const rows = values.map((value): T.CanonicalRow => [{ kind: "float", value }]);
+    expect(await loaded("measured", rows, ["SELECT x FROM measured"])).toEqual([
+      values.map((value) => [value]),
+    ]);
   });
 
   test("interval cells are equal exactly when PostgreSQL says the intervals are", async () => {
