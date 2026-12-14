@@ -142,16 +142,18 @@ export const CONFIG: RunConfigSnapshot = {
 export function joined(
   trials: readonly T.TrialRecord[],
   grades: readonly T.GradeRecord[],
+  config = CONFIG,
 ): ReportStats {
-  const result = buildReportStats(CONFIG, trials, grades);
+  const result = buildReportStats(config, trials, grades);
   if (!result.ok) throw new Error(`unexpected input error: ${result.error.kind}`);
   return result.value;
 }
 
-export function report(rows: readonly GradedTrial[]): ReportStats {
+export function report(rows: readonly GradedTrial[], config = CONFIG): ReportStats {
   return joined(
     rows.map((row) => row.trial),
     rows.map((row) => row.grade),
+    config,
   );
 }
 

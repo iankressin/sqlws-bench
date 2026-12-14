@@ -36,6 +36,9 @@ interface Metric {
 }
 
 const NOTE_VERIFIED_CELL = "Cells show Verified EX % (trials).";
+// A subscription token bills no tokens, so a cost there prices the same calls at API rates.
+const NOTE_SUBSCRIPTION =
+  "This run used a Claude subscription, so its Anthropic model costs are estimates at API prices, not money spent.";
 const NOTE_DELTA_CELL = "Cells read baseline to compared (change).";
 
 const HEADS = {
@@ -257,6 +260,7 @@ function runTable(stats: ReportStats): ReportTable {
       ["Started (UTC)", config.startedAtIso],
       ["Execution profile", config.executionProfile],
       ["Access mode", config.accessMode],
+      ["Anthropic credential", config.anthropicCredential ?? "none"],
       ["Augmentation", `${config.augmentation.profile} (${config.augmentation.digestSha256})`],
       ["Manifest SHA-256", config.manifestSha256],
       ["Pricing SHA-256", config.pricingSha256],
@@ -267,6 +271,11 @@ function runTable(stats: ReportStats): ReportTable {
       ...pairs("DB setting", config.dbSettings),
     ],
   };
+}
+
+function leaderboardHead({ config }: ReportStats): TableHead {
+  if (config.anthropicCredential !== "subscription") return HEADS.leaderboard;
+  return { ...HEADS.leaderboard, note: `${HEADS.leaderboard.note} ${NOTE_SUBSCRIPTION}` };
 }
 
 function unpricedTable(entries: readonly Entry[]): ReportTable {
@@ -345,7 +354,7 @@ export function buildReportTables(stats: ReportStats): {
   const { breakdowns } = stats;
   const summary = [
     runTable(stats),
-    entryTable(HEADS.leaderboard, stats.leaderboard, LEADERBOARD_METRICS),
+    entryTable(leaderboardHead(stats), stats.leaderboard, LEADERBOARD_METRICS),
     entryTable(HEADS.unverified, stats.unverified, LEADERBOARD_METRICS),
     taintedTable(stats.tainted),
     entryTable(HEADS.detail, entries, DETAIL_METRICS),

@@ -209,6 +209,27 @@ describe("leaderboards and deltas", () => {
   });
 });
 
+describe("runs", () => {
+  const LEADERBOARD = "Main leaderboard (wire_verified)";
+  const ESTIMATE = "estimates at API prices, not money spent";
+
+  // A live run on a subscription token reported $0.0094 as if it had been charged.
+  test.each([
+    ["api_key", "api_key", false],
+    ["subscription", "subscription", true],
+    [null, "none", false],
+  ] as const)(
+    "a run on credential %p shows %p, and its costs read as estimates: %p",
+    (kind, shown, estimated) => {
+      const markdown = renderMarkdown(
+        report([graded({})], { ...CONFIG, anthropicCredential: kind }),
+      );
+      expect(cell(markdown, "Run", "Anthropic credential", "Value")).toBe(shown);
+      expect(section(markdown, LEADERBOARD).includes(ESTIMATE)).toBe(estimated);
+    },
+  );
+});
+
 describe("rendering", () => {
   const hostile = "<script>alert(1)</script>";
   const rows = [
