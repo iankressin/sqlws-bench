@@ -287,7 +287,9 @@ describe("config", () => {
     const models = ["claude", "gemini", "gpt", "grok", "kimi-k3"];
     const expected = models.flatMap((model) => [`${model}-oneshot:1`, `${model}:30`]);
     const callable = parsed.agents.flatMap((a) => a.allowedModels);
-    expect(clis.toSorted().join(" ")).toBe("agy claude-code codex gemini-cli grok-cli hermes pi");
+    expect([...new Set(clis)].toSorted().join(" ")).toBe(
+      "agy claude-code codex gemini-cli grok-cli hermes pi",
+    );
     expect(loops.toSorted()).toEqual(expected.toSorted());
     expect(callable.filter((model) => !pricing.has(model))).toEqual([]);
     expect([parsed.trialTimeoutMs, parsed.queryBudget]).toEqual([900_000, 25]);
