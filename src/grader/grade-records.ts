@@ -129,6 +129,7 @@ function columnSchema(value: unknown, where: string): T.ColumnSchema {
     notNull: bool(n, "notNull"),
     comment: nullable(n, "comment", str),
     enumValues: nullable(n, "enumValues", (p, key) => list(p, key, text)),
+    ...(n.value["samples"] === undefined ? {} : { samples: list(n, "samples", text) }),
   };
 }
 

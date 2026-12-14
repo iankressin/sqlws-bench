@@ -319,6 +319,18 @@ describe("postgres:17 integration", () => {
     expect(visit?.columns.map((column) => column.enumValues)).toEqual([["a", "b", "c", "rare"]]);
   });
 
+  test("introspectSchema samples a varied text column's first short values in storage order", async () => {
+    await using admin = new SQL({ url: Driver.withDatabase(adminUrl, DB), max: 1 });
+    await admin.unsafe(`CREATE TABLE born AS SELECT format('19%s-01-01', 90 - g) AS day,
+      repeat('x', 64 + g) AS note FROM generate_series(1, 40) g;
+      GRANT SELECT ON born TO bench_ro; ANALYZE born`);
+    const catalog = await live().introspectSchema(DB);
+    await admin.unsafe("DROP TABLE born");
+    const born = catalog.tables.find((table) => table.name === "born");
+    const days = [89, 88, 87, 86, 85, 84, 83, 82].map((year) => `19${year}-01-01`);
+    expect(born?.columns.map((column) => column.samples)).toEqual([days, undefined]);
+  });
+
   test("synthetic evaluation runs each query read-only and leaves nothing behind", async () => {
     const [author] = (await live().introspectSchema(DB)).tables;
     if (author === undefined) throw new Error("author table missing");

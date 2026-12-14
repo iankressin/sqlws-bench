@@ -52,6 +52,8 @@ export interface ColumnSchema {
   readonly notNull: boolean;
   readonly comment: string | null;
   readonly enumValues: readonly string[] | null;
+  // A few real values of a text column too varied for enumValues, in the table's own order.
+  readonly samples?: readonly string[];
 }
 
 export interface ForeignKey {
