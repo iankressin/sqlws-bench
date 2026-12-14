@@ -1,11 +1,5 @@
-import type {
-  FetchFn,
-  GateEndpoint,
-  GateError,
-  GateQueryData,
-  GateSqlRequest,
-  Result,
-} from "../types.ts";
+import type { FetchFn, GateEndpoint, GateError, Result } from "../types.ts";
+import type { GateQueryData, GateSqlRequest } from "../types/gateway.ts";
 import { decodeJson, isJsonObject, isMember } from "../types/json.ts";
 import { GATE_ERROR_CODES } from "../types/members.ts";
 

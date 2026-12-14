@@ -200,37 +200,12 @@ export interface ModelTokenUsage {
 }
 
 export type UsageByModel = Readonly<Record<string, ModelTokenUsage>>;
-export type ProviderKeys = Readonly<Partial<Record<ProviderId, string>>>;
-
-export type GateSqlRequest = { readonly sql: string };
 
 type TrialDenial = "unknown_trial" | "trial_sealed" | "budget_exhausted" | "mode_forbidden";
 export interface GateError {
   readonly code:
     TrialDenial | "bad_request" | "sql_rejected" | "db_error" | "timeout" | "gateway_fault";
   readonly message: string;
-}
-
-export type GateResponse<T> = Result<T, GateError>;
-
-// A null cell is SQL NULL, which a plain string cell could not tell apart from the text 'NULL'.
-export interface GateQueryData {
-  readonly columns: readonly string[];
-  readonly rows: readonly (readonly (string | null)[])[];
-  readonly truncated: boolean;
-  readonly execMs: number;
-  readonly queriesRemaining: number;
-}
-
-export type GateSubmitData = { readonly sealedAtNs: string };
-
-export interface TrialRegistration {
-  readonly token: TrialToken;
-  readonly dbId: DbId;
-  readonly dialect: DialectId;
-  readonly accessMode: AccessMode;
-  readonly allowedModels: readonly string[];
-  readonly queryBudget: number;
 }
 
 export type GateEndpoint = "query" | "explain" | "submit";
@@ -262,14 +237,6 @@ export interface TrialLedger {
   readonly dbExecMs: number;
   readonly submission: Submission;
   readonly taintReasons: readonly TaintReason[];
-}
-
-export type TrialExit = { readonly exitedAtNs: bigint; readonly answerFileSql: string | null };
-
-// registerTrial starts the trial clock, so call it after staging and right before the agent runs.
-export interface TrialGatewayPort {
-  registerTrial(registration: TrialRegistration, onSealed: () => void): void;
-  finalizeTrial(token: TrialToken, exit: TrialExit): Promise<TrialLedger>;
 }
 
 export type Clock = { nowNs(): bigint };

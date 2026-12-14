@@ -4,13 +4,11 @@ import {
   type DialectId,
   type ExecCaps,
   type FetchFn,
-  type GateResponse,
   isTrialToken,
   type ProviderId,
-  type ProviderKeys,
-  type TrialGatewayPort,
   type TrialToken,
 } from "../types.ts";
+import type { GateResponse, ProviderKeys, TrialGatewayPort } from "../types/gateway.ts";
 import { isMember } from "../types/json.ts";
 import { GATE_ENDPOINTS } from "../types/members.ts";
 import {

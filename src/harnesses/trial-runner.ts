@@ -1,5 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
+import type { TrialGatewayPort } from "../types/gateway.ts";
 import type {
   AgentHarness,
   AgentPreset,
@@ -44,7 +45,7 @@ export interface TrialJob {
 export interface TrialPorts {
   readonly sandbox: SandboxRunner;
   readonly materialize: AugmentationMaterializer;
-  readonly gateway: T.TrialGatewayPort;
+  readonly gateway: TrialGatewayPort;
   readonly harness: AgentHarness;
   readonly clock: T.Clock;
   readonly costOf: CostFn;

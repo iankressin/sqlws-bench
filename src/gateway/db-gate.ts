@@ -9,16 +9,18 @@ import type {
   ExplainResult,
   GateEndpoint,
   GateError,
-  GateQueryData,
-  GateResponse,
-  GateSubmitData,
   Result,
   SqlRejection,
   Submission,
-  TrialExit,
   TrialLedger,
-  TrialRegistration,
 } from "../types.ts";
+import type {
+  GateQueryData,
+  GateResponse,
+  GateSubmitData,
+  TrialExit,
+  TrialRegistration,
+} from "../types/gateway.ts";
 import { decodeJson, isJsonObject } from "../types/json.ts";
 
 const NS_PER_MS = 1_000_000;

@@ -3,6 +3,15 @@ import * as config from "../src/config.ts";
 import { createDialect, type DialectFactories } from "../src/dialects/registry.ts";
 import type * as T from "../src/types.ts";
 import type {
+  GateQueryData,
+  GateResponse,
+  GateSqlRequest,
+  GateSubmitData,
+  TrialExit,
+  TrialGatewayPort,
+  TrialRegistration,
+} from "../src/types/gateway.ts";
+import type {
   AgentHarness,
   AgentPreset,
   ApiStyle,
@@ -44,7 +53,7 @@ const TAG: T.SqlFeatureTag = "joins>=3";
 const SMOKE: T.ExecutionProfile = "smoke";
 const WIRE: T.StatsProvenance = "wire_verified";
 const PROVIDER: T.ProviderId = "anthropic";
-const SQL: T.GateSqlRequest = { sql: "SELECT aid FROM author" };
+const SQL: GateSqlRequest = { sql: "SELECT aid FROM author" };
 
 const NULL: T.CanonicalValue = { kind: "null" };
 const BIG: T.CanonicalRow = [{ kind: "int", value: "9007199254740993" }];
@@ -108,8 +117,8 @@ const tokens = (parts: Partial<T.ModelTokenUsage>): T.ModelTokenUsage => {
 const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
 const USAGE: T.UsageByModel = { m: tokens({ uncachedInputTokens: 1_000_000 }) };
 const BUSY: T.GateError = { code: "budget_exhausted", message: "25 of 25 queries used" };
-const GATE_SEAL: T.GateSubmitData = { sealedAtNs: "7000000000" };
-type GateReply = T.GateResponse<T.GateQueryData | T.GateSubmitData | T.ExplainResult>;
+const GATE_SEAL: GateSubmitData = { sealedAtNs: "7000000000" };
+type GateReply = GateResponse<GateQueryData | GateSubmitData | T.ExplainResult>;
 const REPLIES: readonly GateReply[] = [ok(GATE_SEAL), ok(PLAN), err(BUSY)];
 const CALL: T.DbCallEntry = {
   offsetMs: 120,
@@ -247,11 +256,11 @@ describe("contracts", () => {
     expect(clock.nowNs()).toBeGreaterThan(0n);
     expect(viaGlobalFetch).toBe(fetch);
     expect(price(USAGE)).toEqual(priced(1));
-    type Gate = T.TrialGatewayPort;
+    type Gate = TrialGatewayPort;
     type Box = SandboxRunner;
     type Materialized = Promise<MaterializedAugmentation>;
-    expectTypeOf<Parameters<Gate["registerTrial"]>[0]>().toEqualTypeOf<T.TrialRegistration>();
-    expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[T.TrialToken, T.TrialExit]>();
+    expectTypeOf<Parameters<Gate["registerTrial"]>[0]>().toEqualTypeOf<TrialRegistration>();
+    expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[T.TrialToken, TrialExit]>();
     expectTypeOf<Parameters<Box["create"]>>().toEqualTypeOf<[SandboxSpec]>();
     expectTypeOf<Parameters<Box["copyIn"]>[1]>().toEqualTypeOf<readonly StagedFile[]>();
     expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[SandboxHandle, SandboxCommand]>();

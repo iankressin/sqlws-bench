@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import * as config from "../src/config.ts";
 import type * as T from "../src/types.ts";
+import type { ProviderKeys } from "../src/types/gateway.ts";
 import type {
   AugmentationProfile,
   CliHarnessId,
@@ -141,7 +142,7 @@ describe("config", () => {
       OPENAI_API_KEY: "",
       ...urls,
     });
-    const keys: T.ProviderKeys = { xai: "k" };
+    const keys: ProviderKeys = { xai: "k" };
     expect(env).toEqual({ providerKeys: keys, db: CONN });
     expect(config.parseHostEnv({})).toEqual({ providerKeys: {}, db: null });
     const lone = messageOf(() => config.parseHostEnv({ BENCH_PG_ADMIN_URL: CONN.adminUrl }));

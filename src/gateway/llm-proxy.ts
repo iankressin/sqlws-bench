@@ -3,11 +3,11 @@ import type {
   FetchFn,
   ModelTokenUsage,
   ProviderId,
-  ProviderKeys,
   Result,
   TaintReason,
   TrialLedger,
 } from "../types.ts";
+import type { ProviderKeys } from "../types/gateway.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";

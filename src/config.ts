@@ -1,6 +1,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type * as T from "./types.ts";
+import type { ProviderKeys } from "./types/gateway.ts";
 import type {
   AgentPreset,
   AugmentationProfile,
@@ -48,7 +49,7 @@ export interface AgentsConfig {
 }
 
 export interface HostEnv {
-  readonly providerKeys: T.ProviderKeys;
+  readonly providerKeys: ProviderKeys;
   readonly db: T.DialectConnectionConfig | null;
 }
 
