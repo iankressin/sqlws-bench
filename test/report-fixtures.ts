@@ -3,6 +3,7 @@ import type { CanonicalTable } from "../src/types/canonical.ts";
 import { isRunId, isTaskId } from "../src/types/ids.ts";
 import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
 import type { WorkMetrics } from "../src/types/dialect.ts";
+import type { TrackId } from "../src/types/task.ts";
 import type * as T from "../src/types.ts";
 import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
@@ -43,7 +44,7 @@ interface Spec {
   readonly agent: string;
   readonly aug: string;
   readonly task: string;
-  readonly track: T.TrackId;
+  readonly track: TrackId;
   readonly tags: readonly SqlFeatureTag[];
   readonly correctness: Correctness;
   readonly efficiency: EfficiencyGrade;

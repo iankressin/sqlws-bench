@@ -1,6 +1,6 @@
 import type { RunId, TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
-import type * as T from "../types.ts";
+import type { Difficulty, TrackId } from "../types/task.ts";
 import type { HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialKey, type TrialRecord } from "../types/trial.ts";
@@ -113,8 +113,8 @@ export interface ReportInputError {
 type Stage = Correctness["stage"];
 type Ranks<Key extends string> = Readonly<Record<Key, number>>;
 const FUNNEL: Ranks<Stage> = { none: 0, submitted: 1, exec_valid: 2, strict_ex: 3, verified_ex: 4 };
-const TRACK_ORDER: Ranks<T.TrackId> = { functional: 1, dirty_schema: 2, warehouse: 3, optimize: 4 };
-const DIFFICULTY_ORDER: Ranks<T.Difficulty> = { simple: 1, moderate: 2, hard: 3 };
+const TRACK_ORDER: Ranks<TrackId> = { functional: 1, dirty_schema: 2, warehouse: 3, optimize: 4 };
+const DIFFICULTY_ORDER: Ranks<Difficulty> = { simple: 1, moderate: 2, hard: 3 };
 
 function compareText(a: string, b: string): number {
   if (a < b) return -1;

@@ -3,7 +3,7 @@ import path from "node:path";
 import type { DbId, RunId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
 import type { DialectAdapter, DialectId, ExecCaps } from "../types/dialect.ts";
-import type * as T from "../types.ts";
+import type { TaskManifest } from "../types/task.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { decodeGrades } from "../types/artifacts/grades.ts";
 import { decodeRunConfig } from "../types/artifacts/run-config.ts";
@@ -14,7 +14,7 @@ import type { TrialKey, TrialRecord } from "../types/trial.ts";
 
 interface RunArtifacts {
   readonly config: RunConfigSnapshot;
-  readonly tasks: T.TaskManifest;
+  readonly tasks: TaskManifest;
   readonly trials: readonly TrialRecord[];
   readonly grades: readonly GradeRecord[];
 }

@@ -15,7 +15,7 @@ import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
 import type { Result } from "../src/types/result.ts";
 import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
 import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
-import type * as T from "../src/types.ts";
+import type { Difficulty, ExecutionProfile, TaskSpec, TrackId } from "../src/types/task.ts";
 import { decodeTaskManifest } from "../src/types/artifacts/tasks.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
@@ -26,7 +26,7 @@ const ids = (items: readonly { readonly id: string }[]): string[] => items.map((
 const failure = (work: Promise<unknown>): Promise<string> => work.then(String, String);
 const fakeDownload = (_: string, dest: string) => Bun.write(dest, "fake").then(() => undefined);
 
-function spec(id: string, extra: Partial<T.TaskSpec> = {}): T.TaskSpec {
+function spec(id: string, extra: Partial<TaskSpec> = {}): TaskSpec {
   return {
     id: M.brandTaskId(id),
     track: "functional",
@@ -205,16 +205,16 @@ test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name
 });
 
 test("profile selection fills quotas by difficulty, keeps smoke in core, ignores input order", () => {
-  const tracks: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
+  const tracks: readonly TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
   const tags: readonly SqlFeatureTag[][] = [[], ["window"], ["joins>=3", "cte"], ["subquery"]];
-  const levels: readonly T.Difficulty[] = ["simple", "moderate", "hard"];
+  const levels: readonly Difficulty[] = ["simple", "moderate", "hard"];
   const candidates = tracks.flatMap((track) =>
     Array.from({ length: 120 }, (_, n): P.Candidate => {
       const shape = { track, difficulty: levels[n % 3] ?? "hard", featureTags: tags[n % 4] ?? [] };
       return { core: n % 7 !== 0, spec: spec(`${track}:${n}`, shape) };
     }),
   );
-  const chosen = (list: readonly P.Candidate[], profile: T.ExecutionProfile) =>
+  const chosen = (list: readonly P.Candidate[], profile: ExecutionProfile) =>
     ids(P.assignProfiles(list).tasks.filter((t) => t.profiles.includes(profile))).sort();
   const shuffled = [...candidates.slice(200), ...candidates.slice(0, 200)].reverse();
   for (const profile of ["smoke", "core"] as const) {
@@ -222,7 +222,7 @@ test("profile selection fills quotas by difficulty, keeps smoke in core, ignores
     expect(chosen(shuffled, profile)).toEqual(chosen(candidates, profile));
   }
   const { tasks, shortfalls } = P.assignProfiles(candidates);
-  const count = (list: readonly T.TaskSpec[], key: (t: T.TaskSpec) => string) =>
+  const count = (list: readonly TaskSpec[], key: (t: TaskSpec) => string) =>
     Object.fromEntries([...Map.groupBy(list, key)].map(([k, v]) => [k, v.length]));
   const core = tasks.filter((t) => t.profiles.includes("core"));
   expect(Object.values(count(core, (t) => t.track))).toEqual([30, 70, 50, 30]);

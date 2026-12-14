@@ -2,6 +2,7 @@ import path from "node:path";
 import type { TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
 import type { DialectAdapter, WorkMetrics } from "../types/dialect.ts";
+import type { TaskSpec } from "../types/task.ts";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
@@ -26,7 +27,7 @@ export interface GradeRunError {
 }
 
 export interface TaskGroup {
-  readonly task: T.TaskSpec;
+  readonly task: TaskSpec;
   readonly trials: TrialRecord[];
 }
 

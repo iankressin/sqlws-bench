@@ -10,6 +10,7 @@ import { UPSTREAM_BASES } from "../src/gateway/server.ts";
 import { readRunFile, RUN_FILES } from "../src/grader/run-files.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
 import { isDbId, isTaskId } from "../src/types/ids.ts";
+import type { TaskSpec } from "../src/types/task.ts";
 import type * as T from "../src/types.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
 
@@ -64,7 +65,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 }
 
 const DB = brand(isDbId, "e2e_shop");
-const TASK: T.TaskSpec = {
+const TASK: TaskSpec = {
   id: brand(isTaskId, "e2e:orders:1"),
   track: "warehouse",
   dbId: DB,
@@ -108,7 +109,7 @@ source = "fixture"
 `;
 const PRICING_TOML = ["a", "b", "c", "d", "e", "f"].map(priced).join("");
 // Seven databases at four pooled connections each are more than the 20-connection server takes.
-const EXTRA_TASKS = [1, 2, 3, 4, 5, 6, 7].map((n): T.TaskSpec => {
+const EXTRA_TASKS = [1, 2, 3, 4, 5, 6, 7].map((n): TaskSpec => {
   const [id, dbId] = [brand(isTaskId, `e2e:extra:${n}`), brand(isDbId, `e2e_extra_${n}`)];
   return { ...TASK, id, dbId, goldSql: ["SELECT 1 AS one"], profiles: ["core"] };
 });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { type DbId, isDbId, isTaskId, type TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
 import type { SqlFeatureTag } from "../types/sql-ast.ts";
+import type { Difficulty, TaskManifest, TaskSource, TaskSpec, TrackId } from "../types/task.ts";
 import type * as T from "../types.ts";
 import { encodeTaskManifest } from "../types/artifacts/tasks.ts";
 
@@ -52,17 +53,17 @@ type Efficiency = "never" | "large_tables" | "always";
 // difficulty is null when the source has no label; prepare derives it from the AST tags.
 export interface TaskDraft {
   readonly id: TaskId;
-  readonly track: T.TrackId;
+  readonly track: TrackId;
   readonly dbId: DbId;
   readonly question: string;
   readonly evidence: string | null;
   readonly goldSql: readonly [string, ...string[]];
   readonly baselineSql: string | null;
-  readonly difficulty: T.Difficulty | null;
+  readonly difficulty: Difficulty | null;
   readonly efficiency: Efficiency;
   readonly requiredTag: SqlFeatureTag | null;
   readonly referenceRows: readonly (readonly string[])[] | null;
-  readonly source: T.TaskSource;
+  readonly source: TaskSource;
 }
 
 const GATED = Symbol("gated script");
@@ -297,8 +298,8 @@ export function sha256Hex(data: string): string {
 
 export async function writeTaskManifest(
   file: string,
-  tasks: readonly T.TaskSpec[],
-): Promise<T.TaskManifest> {
+  tasks: readonly TaskSpec[],
+): Promise<TaskManifest> {
   const { body, manifest } = encodeTaskManifest(tasks);
   await mkdir(path.dirname(file), { recursive: true });
   await Bun.write(file, body);

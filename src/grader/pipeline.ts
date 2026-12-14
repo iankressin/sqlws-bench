@@ -11,6 +11,7 @@ import {
   SUBMISSION_EXEC_TIMEOUT_MS,
   type WorkMetrics,
 } from "../types/dialect.ts";
+import type { TaskSpec } from "../types/task.ts";
 import type * as T from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
@@ -112,7 +113,7 @@ function settled(verdict: FunnelVerdict): Settled {
 }
 
 // prepare admitted every gold query, so one that fails here is a fault, not a grade.
-async function loadReference(ctx: GradeContext, task: T.TaskSpec): Promise<Reference> {
+async function loadReference(ctx: GradeContext, task: TaskSpec): Promise<Reference> {
   const catalog = ctx.catalogs.get(task.dbId) ?? (await ctx.adapter.introspectSchema(task.dbId));
   ctx.catalogs.set(task.dbId, catalog);
   const runGold = async (sql: string): Promise<GoldRun> => {
@@ -133,7 +134,7 @@ async function loadReference(ctx: GradeContext, task: T.TaskSpec): Promise<Refer
 
 async function runFunnel(
   adapter: DialectAdapter,
-  task: T.TaskSpec,
+  task: TaskSpec,
   reference: Reference,
   submitted: Submission,
 ): Promise<Settled> {
@@ -166,7 +167,7 @@ function verifiedSql({ trial, verdict }: Judged): string | null {
 
 // Each call awaits the one before it, so the database never profiles two queries at once.
 // Equal SQL text is measured once per task, which keeps two identical answers at one score.
-function serialProfiler(ctx: GradeContext, task: T.TaskSpec) {
+function serialProfiler(ctx: GradeContext, task: TaskSpec) {
   const measured = new Map<string, Profile>();
   return async (sql: string, timeoutMs: number): Promise<Profile> => {
     const known = measured.get(sql);
@@ -180,7 +181,7 @@ function serialProfiler(ctx: GradeContext, task: T.TaskSpec) {
 
 async function gradeEfficiency(
   ctx: GradeContext,
-  task: T.TaskSpec,
+  task: TaskSpec,
   judged: readonly Judged[],
   compareWorks: readonly WorkMetrics[],
 ): Promise<readonly Measured[]> {

@@ -2,7 +2,7 @@ import type { CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type { ColumnSchema, SchemaCatalog, TableSchema } from "../src/types/schema.ts";
 import type { DbError, DialectAdapter, ProfileOptions } from "../src/types/dialect.ts";
-import type * as T from "../src/types.ts";
+import type { TaskSpec } from "../src/types/task.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import type { TaintReason } from "../src/types/ledger.ts";
 import type { TrialRecord } from "../src/types/trial.ts";
@@ -125,7 +125,7 @@ export function fakeAdapter(probe: Probe): DialectAdapter {
   };
 }
 
-function task(id: string, efficiencyEligible: boolean): T.TaskSpec {
+function task(id: string, efficiencyEligible: boolean): TaskSpec {
   return {
     id: brand(isTaskId, id),
     track: "warehouse",

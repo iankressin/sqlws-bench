@@ -42,6 +42,14 @@ import type {
   QueryResult,
   WorkMetrics,
 } from "../src/types/dialect.ts";
+import type {
+  Difficulty,
+  ExecutionProfile,
+  TaskManifest,
+  TaskSource,
+  TaskSpec,
+  TrackId,
+} from "../src/types/task.ts";
 import type * as T from "../src/types.ts";
 import type {
   GateQueryData,
@@ -103,11 +111,11 @@ const RUN: RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
 const TOKEN: TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
 const KEY: TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
 const DIALECT: DialectId = "postgres";
-const TRACK: T.TrackId = "functional";
+const TRACK: TrackId = "functional";
 const MODE: T.AccessMode = "live-db";
-const HARD: T.Difficulty = "hard";
+const HARD: Difficulty = "hard";
 const TAG: SqlFeatureTag = "joins>=3";
-const SMOKE: T.ExecutionProfile = "smoke";
+const SMOKE: ExecutionProfile = "smoke";
 const WIRE: T.StatsProvenance = "wire_verified";
 const PROVIDER: T.ProviderId = "anthropic";
 const SQL: GateSqlRequest = { sql: "SELECT aid FROM author" };
@@ -206,8 +214,8 @@ const PRESET: AgentPreset = {
   allowedModels: ["m"],
   harness: LOOP,
 };
-const SOURCE: T.TaskSource = { repo: "defog-ai/sql-eval", path: "data/questions.csv", id: "12" };
-const SPEC: T.TaskSpec = {
+const SOURCE: TaskSource = { repo: "defog-ai/sql-eval", path: "data/questions.csv", id: "12" };
+const SPEC: TaskSpec = {
   id: TASK,
   track: TRACK,
   dbId: DB,
@@ -222,7 +230,7 @@ const SPEC: T.TaskSpec = {
   profiles: [SMOKE],
   source: SOURCE,
 };
-const MANIFEST: T.TaskManifest = { digestSha256: "ab".repeat(32), tasks: [SPEC] };
+const MANIFEST: TaskManifest = { digestSha256: "ab".repeat(32), tasks: [SPEC] };
 const DONE: ExecOutcome = { kind: "exited", exitCode: 0 };
 const EXIT: HarnessExitInfo = { outcome: DONE, cliReportedUsage: USAGE };
 const WITNESS: CounterexampleWitness = { instance: INSTANCE, gold: IDS, candidate: err(TIMEOUT) };

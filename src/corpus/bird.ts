@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Difficulty } from "../types.ts";
+import type { Difficulty } from "../types/task.ts";
 import {
   brandDbId,
   brandTaskId,

@@ -2,7 +2,7 @@ import type { CanonicalTable, CanonicalValue } from "../types/canonical.ts";
 import type { SchemaCatalog } from "../types/schema.ts";
 import type { SqlAstInfo, SqlLiteral } from "../types/sql-ast.ts";
 import type { DbError } from "../types/dialect.ts";
-import type { TaskSpec } from "../types.ts";
+import type { TaskSpec } from "../types/task.ts";
 import { compareTables, type TableComparison } from "./compare.ts";
 import { type CounterexampleOutcome, witnessDetail } from "./counterexample.ts";
 import type { Correctness } from "../types/grade.ts";

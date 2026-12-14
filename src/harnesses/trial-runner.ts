@@ -1,6 +1,7 @@
 import { appendFile } from "node:fs/promises";
 import { isTrialToken, type RunId, type TrialToken } from "../types/ids.ts";
 import type { DialectId } from "../types/dialect.ts";
+import type { TaskSpec } from "../types/task.ts";
 import type * as T from "../types.ts";
 import type { TrialGatewayPort } from "../types/gateway.ts";
 import type {
@@ -23,7 +24,7 @@ const SANDBOX_NAME_SUFFIX_CHARS = 12;
 const DIALECT_NAMES: Readonly<Record<DialectId, string>> = { postgres: "PostgreSQL" };
 
 export interface TrialJob {
-  readonly task: T.TaskSpec;
+  readonly task: TaskSpec;
   readonly preset: AgentPreset;
   readonly profile: AugmentationProfile;
   readonly ddl: string;
@@ -69,7 +70,7 @@ function isOneshot(preset: AgentPreset): boolean {
   return preset.harness.kind === "api-agent" && preset.harness.maxTurns === 1;
 }
 
-function taskMarkdown(task: T.TaskSpec, ddl: string | null): string {
+function taskMarkdown(task: TaskSpec, ddl: string | null): string {
   const sections = [`# Task\n\n${task.question}`];
   if (task.evidence !== null) sections.push(`## Evidence\n\n${task.evidence}`);
   if (task.baselineSql !== null) {
@@ -82,7 +83,7 @@ function taskMarkdown(task: T.TaskSpec, ddl: string | null): string {
   return `${sections.join("\n\n")}\n`;
 }
 
-function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
+function cliPrompt(task: TaskSpec, settings: TrialSettings): string {
   const explore =
     settings.accessMode === "live-db"
       ? `Explore it with sqlbench query "<sql>" (read-only, at most ${settings.queryBudget} queries).`

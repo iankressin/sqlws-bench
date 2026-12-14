@@ -8,6 +8,7 @@ import { createDownloader, writeTaskManifest } from "../src/corpus/manifest.ts";
 import { RUN_FILES, writeRunConfig } from "../src/grader/run-files.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
+import type { TaskSpec } from "../src/types/task.ts";
 import type * as T from "../src/types.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
 
@@ -61,7 +62,7 @@ async function cli(argv: readonly string[], overrides: Partial<CliPorts> = {}) {
   return { code, text: lines.join("\n") };
 }
 
-const TASK: T.TaskSpec = {
+const TASK: TaskSpec = {
   id: brand(isTaskId, "cli:1"),
   track: "functional",
   dbId: brand(isDbId, "cli_db"),

@@ -10,7 +10,13 @@ import {
   SUBMISSION_EXEC_TIMEOUT_MS,
   type WorkMetrics,
 } from "../types/dialect.ts";
-import type * as T from "../types.ts";
+import type {
+  Difficulty,
+  ExecutionProfile,
+  TaskManifest,
+  TaskSpec,
+  TrackId,
+} from "../types/task.ts";
 import { ingestBird } from "./bird.ts";
 import { ingestDefog } from "./defog.ts";
 import {
@@ -44,14 +50,14 @@ const HEADROOM_MIN_PAGES = 500;
 const GOLD_CONCURRENCY = 4;
 const HEADROOM_MIN_EXEC_MS = 25;
 const LARGE_TABLE_MIN_ROWS = 1000;
-const CORE_QUOTA: Readonly<Record<T.TrackId, number>> = {
+const CORE_QUOTA: Readonly<Record<TrackId, number>> = {
   functional: 30,
   dirty_schema: 70,
   warehouse: 50,
   optimize: 30,
 };
 const SMOKE_PER_TRACK = 5;
-const DIFFICULTY_PERCENT: Readonly<Record<T.Difficulty, number>> = {
+const DIFFICULTY_PERCENT: Readonly<Record<Difficulty, number>> = {
   simple: 15,
   moderate: 40,
   hard: 45,
@@ -69,17 +75,17 @@ const SPREAD_TAGS: readonly SqlFeatureTag[] = [
 ];
 const HARD_TAGS: readonly SqlFeatureTag[] = ["joins>=3", "window", "cte"];
 
-const INGESTERS: Readonly<Record<T.TrackId, (context: IngestContext) => Promise<TrackIngest>>> = {
+const INGESTERS: Readonly<Record<TrackId, (context: IngestContext) => Promise<TrackIngest>>> = {
   functional: ingestDefog,
   dirty_schema: ingestBird,
   warehouse: ingestPostgresAir,
   optimize: ingestTrack4,
 };
 
-export type Candidate = { readonly spec: Omit<T.TaskSpec, "profiles">; readonly core: boolean };
+export type Candidate = { readonly spec: Omit<TaskSpec, "profiles">; readonly core: boolean };
 
-function apportion(quota: number): [T.Difficulty, number][] {
-  const order: T.Difficulty[] = ["simple", "moderate", "hard"];
+function apportion(quota: number): [Difficulty, number][] {
+  const order: Difficulty[] = ["simple", "moderate", "hard"];
   const exact = order.map((d) => (quota * DIFFICULTY_PERCENT[d]) / 100);
   const counts = exact.map(Math.floor);
   const byRemainder = [0, 1, 2].sort((a, b) => ((exact[b] ?? 0) % 1) - ((exact[a] ?? 0) % 1));
@@ -115,7 +121,7 @@ function stratify(tasks: readonly Candidate[], quota: number): Candidate[] {
 }
 
 export function assignProfiles(candidates: readonly Candidate[]): {
-  readonly tasks: T.TaskSpec[];
+  readonly tasks: TaskSpec[];
   readonly shortfalls: string[];
 } {
   const core = new Set<string>();
@@ -131,8 +137,8 @@ export function assignProfiles(candidates: readonly Candidate[]): {
     for (const c of picked) core.add(c.spec.id);
     for (const c of stratify(picked, SMOKE_PER_TRACK)) smoke.add(c.spec.id);
   }
-  const tasks = candidates.map((c): T.TaskSpec => {
-    const profiles: T.ExecutionProfile[] = [
+  const tasks = candidates.map((c): TaskSpec => {
+    const profiles: ExecutionProfile[] = [
       ...(smoke.has(c.spec.id) ? (["smoke"] as const) : []),
       ...(core.has(c.spec.id) ? (["core"] as const) : []),
       "full",
@@ -146,7 +152,7 @@ export interface PrepareOptions {
   readonly corpusDir: string;
   readonly cacheDir: string;
   readonly tasksFile: string;
-  readonly tracks: readonly T.TrackId[];
+  readonly tracks: readonly TrackId[];
 }
 
 export interface PrepareDeps {
@@ -157,7 +163,7 @@ export interface PrepareDeps {
 }
 
 export interface PrepareReport {
-  readonly manifest: T.TaskManifest;
+  readonly manifest: TaskManifest;
   readonly quarantined: readonly Quarantine[];
   readonly notes: readonly string[];
 }
@@ -198,7 +204,7 @@ async function tableRows(adapter: DialectAdapter, dbId: DbId): Promise<Map<strin
   return rows;
 }
 
-function deriveDifficulty(features: readonly SqlFeatureTag[]): T.Difficulty {
+function deriveDifficulty(features: readonly SqlFeatureTag[]): Difficulty {
   if (features.length >= 3 || features.some((tag) => HARD_TAGS.includes(tag))) return "hard";
   return features.length > 0 ? "moderate" : "simple";
 }

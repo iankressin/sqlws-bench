@@ -1,5 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
+import type { ExecutionProfile, TrackId } from "./types/task.ts";
 import type * as T from "./types.ts";
 import type {
   AgentPreset,
@@ -33,7 +34,7 @@ const MAX_USD_PER_MTOK = 10_000;
 const TOKENS_PER_MTOK = 1_000_000;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
+const TRACKS: readonly TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
 
@@ -48,13 +49,13 @@ export interface AgentsConfig {
 
 export type CliCommand =
   | { readonly kind: "help" }
-  | { readonly kind: "prepare"; readonly corpusDir: string; readonly tracks: readonly T.TrackId[] }
+  | { readonly kind: "prepare"; readonly corpusDir: string; readonly tracks: readonly TrackId[] }
   | { readonly kind: "setup-sandboxes"; readonly agents: readonly string[] | null }
   | { readonly kind: "verify-scorer"; readonly corpusDir: string }
   | {
       readonly kind: "run";
       readonly agents: readonly string[];
-      readonly profile: T.ExecutionProfile;
+      readonly profile: ExecutionProfile;
       readonly augmentation: string;
       readonly accessMode: T.AccessMode;
       readonly concurrency: number;
@@ -351,7 +352,7 @@ type CommandParser = (flags: Node) => CliCommand;
 const COMMANDS: Readonly<Record<Exclude<CliCommand["kind"], "help">, CommandParser>> = {
   prepare: (flags) => {
     const numbers = csv(flags, "tracks");
-    const pick = (number: string): T.TrackId =>
+    const pick = (number: string): TrackId =>
       TRACKS[Number(number) - 1] ?? fail(flags, "tracks", "expected numbers from 1 to 4");
     const corpusDir = optStr(flags, "corpus-dir") ?? DEFAULT_CORPUS_DIR;
     return { kind: "prepare", corpusDir, tracks: numbers === null ? TRACKS : numbers.map(pick) };

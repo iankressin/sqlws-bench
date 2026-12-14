@@ -9,7 +9,7 @@ import type { CanonicalTable } from "../src/types/canonical.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type { TableSchema } from "../src/types/schema.ts";
 import type { DialectAdapter } from "../src/types/dialect.ts";
-import type * as T from "../src/types.ts";
+import type { TaskSpec } from "../src/types/task.ts";
 import type { GradeRecord } from "../src/types/grade.ts";
 import type { TrialRecord } from "../src/types/trial.ts";
 
@@ -64,7 +64,7 @@ function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): DialectAd
   };
 }
 
-function task(id: string, gold: string): T.TaskSpec {
+function task(id: string, gold: string): TaskSpec {
   return {
     id: brand(isTaskId, id),
     track: "functional",
