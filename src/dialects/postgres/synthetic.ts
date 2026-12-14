@@ -20,7 +20,7 @@ import {
   toDbError,
   validateSelect,
 } from "./driver.ts";
-import { applyRules } from "./rules.ts";
+import { ruleStatements } from "./rules.ts";
 
 type TableResult = Result<CanonicalTable, DbError>;
 
@@ -103,11 +103,13 @@ async function runIsolated(conn: SQL, sql: string, timeoutMs: number): Promise<T
   }
 }
 
+// One round trip builds every table and its rules. A statement that fails ends the batch.
 async function createTables(conn: SQL, instance: SyntheticInstance): Promise<void> {
-  for (const { table } of instance) {
-    await conn.unsafe(createTableSql(table));
-    await applyRules(conn, nameOf(table), table.ruleSql);
-  }
+  const statements = instance.flatMap(({ table }) => [
+    createTableSql(table),
+    ...ruleStatements(nameOf(table), table.ruleSql),
+  ]);
+  if (statements.length > 0) await conn.unsafe(statements.join(";\n"));
 }
 
 function foreignKeysInto(parent: TableSchema, instance: SyntheticInstance): string[] {

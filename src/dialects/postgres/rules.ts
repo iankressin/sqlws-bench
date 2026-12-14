@@ -1,5 +1,3 @@
-import type { SQL } from "bun";
-
 // Each validated CHECK and each unique index of table c, the primary key aside, as one statement.
 // pg_get_indexdef leaves a key's operator class out, so the query adds it back.
 export const TABLE_RULES_SQL = `(SELECT json_agg(DISTINCT rule) FROM (
@@ -15,10 +13,6 @@ export const TABLE_RULES_SQL = `(SELECT json_agg(DISTINCT rule) FROM (
     FROM pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND NOT i.indisprimary) r)`;
 
 // The first %s is the one in the statement's head, ahead of any text the catalog supplied.
-export async function applyRules(
-  conn: SQL,
-  table: string,
-  ruleSql: readonly string[],
-): Promise<void> {
-  for (const rule of ruleSql) await conn.unsafe(rule.replace("%s", () => table));
+export function ruleStatements(table: string, ruleSql: readonly string[]): string[] {
+  return ruleSql.map((rule) => rule.replace("%s", () => table));
 }

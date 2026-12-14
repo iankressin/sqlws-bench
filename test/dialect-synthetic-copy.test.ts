@@ -10,6 +10,13 @@ const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 30_000;
 const QUERY_TIMEOUT_MS = 10_000;
 const HOLD_S = 0.3;
+const BUSY_EVALUATIONS = 6;
+const IDLE_SESSIONS_KEPT = 4;
+const SETTLE_POLL_MS = 20;
+const SETTLE_POLLS = 100;
+// Tables no adapter introspected run in the copy of the read-only URL's own database.
+const OPEN_SESSIONS_SQL = `SELECT count(*)::int FROM pg_stat_activity
+  WHERE datname = 'bench_synth_postgres' AND usename = 'bench_ro'`;
 const [DB, OTHER] = [dbId("bench_shop"), dbId("bench_other")];
 
 // percent is made before the function its CHECK calls, so one pass in creation order cannot
@@ -260,6 +267,40 @@ describe("the synthetic copy of a task database on postgres:17", () => {
     } finally {
       await fresh.close();
       await alter((name) => `RESET ${name}`);
+    }
+  });
+
+  // Six evaluations in six schemas run at once, each on a session of its own. Once they finish,
+  // the adapter keeps only a few of those sessions, so a long run does not pile up connections.
+  test("evaluations at once each get a session, and few sessions stay open after", async () => {
+    await using server = admin("postgres");
+    const open = async (): Promise<number> =>
+      Number((await server.unsafe<unknown[][]>(OPEN_SESSIONS_SQL).values())[0]?.[0]);
+    const kept = (await open()) + IDLE_SESSIONS_KEPT;
+    const fresh = await createPostgresDialect(lab());
+    try {
+      const notes = table(shop().tables, "notes");
+      const runs = Array.from({ length: BUSY_EVALUATIONS }, (_, at) => {
+        const elsewhere = {
+          ...notes,
+          schema: `room_${at}`,
+          ruleSql: [`SELECT pg_sleep(${HOLD_S})`],
+        };
+        const sqls = [`SELECT count(*) FROM room_${at}.notes`];
+        return fresh.evalOnSyntheticInstance(
+          [{ table: elsewhere, rows: [] }],
+          sqls,
+          QUERY_TIMEOUT_MS,
+        );
+      });
+      expect(await Promise.all(runs)).toMatchObject(runs.map(() => ({ ok: true })));
+      // A closed session's backend takes a moment to leave pg_stat_activity.
+      for (let poll = 0; poll < SETTLE_POLLS && (await open()) > kept; poll += 1) {
+        await Bun.sleep(SETTLE_POLL_MS);
+      }
+      expect(await open()).toBe(kept);
+    } finally {
+      await fresh.close();
     }
   });
 

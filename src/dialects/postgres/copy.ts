@@ -30,7 +30,7 @@ const SESSION_IDLE_TIMEOUT_S = 30;
 const SESSION_CONNECT_TIMEOUT_S = 10;
 const BUILD_STATEMENT_TIMEOUT_MS = 60_000;
 const DEFINITION_SAVEPOINT = "bench_definition";
-const MAX_OPEN_SESSIONS = 4;
+const MAX_IDLE_SESSIONS = 4;
 // The driver reads result text in this format, whatever the role or the database sets.
 const WIRE_SETTINGS = {
   TimeZone: "UTC",
@@ -259,17 +259,18 @@ export interface Copies {
   close(): Promise<void>;
 }
 
-// Each source is converged once. A session stays open while it is among the last few used, so a
-// run over many databases holds a few connections, not one per database.
+// Each source is converged once. An evaluation takes an idle session of its copy or opens one, and
+// only the last few idle ones stay open, so a run over many databases holds few connections.
 export function openCopies(target: CopyTarget): Copies {
   const ensured = new Map<DbId, DbResult<SyntheticCopy>>();
-  const open = new Map<string, { readonly client: SQL; users: number }>();
+  const sessions: { readonly database: string; readonly client: SQL; busy: boolean }[] = [];
   const trim = async (): Promise<void> => {
-    for (const [database, session] of open) {
-      if (open.size <= MAX_OPEN_SESSIONS) return;
-      if (session.users > 0) continue;
-      open.delete(database);
-      await session.client.close();
+    for (;;) {
+      const idle = sessions.filter((session) => !session.busy);
+      const [oldest] = idle;
+      if (oldest === undefined || idle.length <= MAX_IDLE_SESSIONS) return;
+      sessions.splice(sessions.indexOf(oldest), 1);
+      await oldest.client.close();
     }
   };
   return {
@@ -279,21 +280,21 @@ export function openCopies(target: CopyTarget): Copies {
       const copy = await pending;
       if (!copy.ok) return copy;
       const { database } = copy.value;
+      const idle = sessions.find((open) => open.database === database && !open.busy);
       const url = withDatabase(target.readOnlyUrl, database);
-      const session = open.get(database) ?? { client: openSession(url), users: 0 };
-      open.delete(database);
-      open.set(database, session);
-      session.users += 1;
+      const session = idle ?? { database, client: openSession(url), busy: false };
+      if (idle !== undefined) sessions.splice(sessions.indexOf(idle), 1);
+      sessions.push(session);
+      session.busy = true;
       try {
         return { ok: true, value: await work({ ...copy.value, client: session.client }) };
       } finally {
-        session.users -= 1;
+        session.busy = false;
         await trim();
       }
     },
     close: async () => {
-      for (const { client } of open.values()) await client.close();
-      open.clear();
+      for (const { client } of sessions.splice(0)) await client.close();
       for (const settled of await Promise.allSettled(ensured.values())) {
         if (settled.status !== "fulfilled" || !settled.value.ok) continue;
         await vacuumCopy(target.adminUrl, settled.value.value.database);
