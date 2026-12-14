@@ -277,12 +277,9 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
       });
       if (!opened.ok) throw new Config.ConfigError(`argv: --resume: ${opened.error}`);
       const plan = opened.value;
-      // An open database pool holds four connections for 30 s, so each schema is read through its
-      // own short-lived adapter instead of piling every database's pool onto the server at once.
       const ddl = new Map<T.DbId, string>();
       for (const dbId of new Set(tasks.map((task) => task.dbId))) {
-        const catalog = await withDatabase(cli, (db) => db.adapter.introspectSchema(dbId));
-        ddl.set(dbId, catalog.ddl);
+        ddl.set(dbId, (await adapter.introspectSchema(dbId)).ddl);
       }
       const jobs = tasks.flatMap((task) =>
         presets.map((preset) => ({ task, preset, profile, ddl: ddl.get(task.dbId) ?? "" })),
