@@ -8,7 +8,7 @@ async function accepted(sql: string): Promise<T.SqlAstInfo> {
   return result.value;
 }
 
-test("ORDER BY keys resolve to output positions and literals carry their clause", async () => {
+test("ORDER BY keys resolve to output positions and literals carry their role", async () => {
   const info = await accepted(
     "SELECT a.x AS k, count(*) AS n, name FROM s.t a GROUP BY 1, 3 ORDER BY 2 DESC, k, name NULLS FIRST, count(*) DESC NULLS LAST, a.y",
   );
@@ -43,6 +43,27 @@ test("ORDER BY keys resolve to output positions and literals carry their clause"
     { kind: "boolean", text: "true", context: "predicate", column: "alive" },
     { kind: "integer", text: "9007199254740993", context: "predicate", column: "big" },
     { kind: "integer", text: "10", context: "limit", column: null },
+  ]);
+  const roles = await accepted(
+    `SELECT round(x * 100, 2)::numeric(5, 1), coalesce(y, 0), CASE WHEN z = 'a' THEN 7 ELSE 8 END,
+       (SELECT 9), unnest(ARRAY['p']) FROM t, (VALUES (4)) v
+     WHERE EXISTS (SELECT 1 FROM u) AND w IN (SELECT 'q' FROM u)`,
+  );
+  const role = ({ text, context, column }: T.SqlLiteral) => [text, context, column].join(" ");
+  expect(roles.literals.map(role)).toEqual([
+    "100 other x",
+    "2 other ",
+    "5 other ",
+    "1 other ",
+    "0 projection ",
+    "a predicate z",
+    "7 projection ",
+    "8 projection ",
+    "9 projection ",
+    "p projection ",
+    "4 projection ",
+    "1 predicate ",
+    "q predicate w",
   ]);
 });
 

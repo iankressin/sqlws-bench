@@ -26,15 +26,18 @@ export interface CounterexampleRequest {
 
 // The tables a floor witness holds empty because only the candidate reads them, and why the
 // row-order check could not run on the witness.
-type WitnessNotes = {
-  readonly candidateAlsoReads?: readonly [string, ...string[]];
-  readonly rowOrderUnchecked?: string;
-};
+type WitnessNote =
+  | { readonly kind: "candidate_also_reads"; readonly tables: readonly [string, ...string[]] }
+  | { readonly kind: "row_order_unchecked"; readonly why: string };
 
 // survived counts the instances where the candidate matched a gold query and is never 0.
 // not_applicable means no floor instance judged the candidate, so the candidate shaped nothing.
 export type CounterexampleOutcome =
-  | ({ readonly kind: "refuted"; readonly witness: CounterexampleWitness } & WitnessNotes)
+  | {
+      readonly kind: "refuted";
+      readonly witness: CounterexampleWitness;
+      readonly notes: readonly WitnessNote[];
+    }
   | { readonly kind: "survived"; readonly instancesChecked: number }
   | { readonly kind: "not_applicable"; readonly reason: string };
 
@@ -122,7 +125,7 @@ function judgeInstance(
   if (!candidate.ok && golds.length < request.golds.length) {
     return invalid("the candidate failed where a gold query failed too", candidate.error);
   }
-  return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate } };
+  return { kind: "refuted", witness: { instance, gold: firstGold.table, candidate }, notes: [] };
 }
 
 const ran = (...results: (Evaluated | undefined)[]): CanonicalTable[] =>
@@ -191,7 +194,8 @@ async function judgeRowOrders(
   for (const { name, instance: reordered } of rowOrders(instance)) {
     const run = await evaluator.evalOnSyntheticInstance(reordered, sqls, SYNTHETIC_EVAL_TIMEOUT_MS);
     if (!run.ok) {
-      return { ...verdict, rowOrderUnchecked: because(`${name} did not load`, run.error) };
+      const why = because(`${name} did not load`, run.error);
+      return { ...verdict, notes: [...verdict.notes, { kind: "row_order_unchecked", why }] };
     }
     orders.push(run.value);
     const reading = readRowOrders(request, orders);
@@ -222,7 +226,22 @@ function onFloor(refuted: Refuted, request: CounterexampleRequest): Refuted {
   const goldTables = tablesToFill(request.catalog, request.golds);
   const extra = refuted.witness.instance.filter(({ table }) => !goldTables.includes(table));
   const [first, ...rest] = extra.map(({ table }) => `${table.schema}.${table.name}`);
-  return first === undefined ? refuted : { ...refuted, candidateAlsoReads: [first, ...rest] };
+  if (first === undefined) return refuted;
+  const note: WitnessNote = { kind: "candidate_also_reads", tables: [first, ...rest] };
+  return { ...refuted, notes: [note, ...refuted.notes] };
+}
+
+function noteText(note: WitnessNote): string {
+  switch (note.kind) {
+    case "candidate_also_reads":
+      return `refuted on gold-only data; candidate also reads: ${note.tables.join(", ")}`;
+    case "row_order_unchecked":
+      return `row-order check could not run: ${note.why}`;
+  }
+}
+
+export function witnessDetail(notes: readonly WitnessNote[]): string | null {
+  return notes.length === 0 ? null : notes.map(noteText).join("; ");
 }
 
 // A grade file is JSON, which has no Infinity, and its reader turns the null left in place of one

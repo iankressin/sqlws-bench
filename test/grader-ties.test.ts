@@ -208,7 +208,8 @@ function refutedOn(gold: string, candidate: string, instance: Db = []): Refuted 
   const golden = QUERIES[gold]?.(instance);
   if (golden?.ok !== true) throw new Error(`${gold} does not run on the witness`);
   const result = QUERIES[candidate]?.(instance) ?? fail("catalog");
-  return { kind: "refuted", witness: { instance, gold: golden.value, candidate: result } };
+  const witness = { instance, gold: golden.value, candidate: result };
+  return { kind: "refuted", witness, notes: [] };
 }
 const V1: Shape = { literals: [V_IS_1] };
 const SORTED: Shape = { goldKeys: [HIDDEN_KEY] };
@@ -345,14 +346,18 @@ test.each(DETAIL_CASES)("gradeCorrectness on %s", async (_name, asked, detail) =
 
 const UNLOADED = "the reversed synthetic instance did not load: runtime: runtime";
 const UNCHECKED = `row-order check could not run: ${UNLOADED}`;
+const NOT_REVERSED = { kind: "row_order_unchecked", why: UNLOADED } as const;
 const EMPTY_NOTE: T.SyntheticTable = { table: NOTE_TABLE, rows: [] };
 const NOTE_WITNESS = refutedOn("ranked", "numbered", [...(FLOOR[1] ?? []), EMPTY_NOTE]);
 const UNLOADED_CASES: readonly (readonly [string, Request, Refuted, string])[] = [
-  ["a witness", ask("ranked", "numbered"), { ...RANKED, rowOrderUnchecked: UNLOADED }, UNCHECKED],
+  ["a witness", ask("ranked", "numbered"), { ...RANKED, notes: [NOT_REVERSED] }, UNCHECKED],
   [
     "a floor witness while the candidate also reads note",
     ask("ranked", "numbered", NOTE),
-    { ...NOTE_WITNESS, candidateAlsoReads: ["public.note"], rowOrderUnchecked: UNLOADED },
+    {
+      ...NOTE_WITNESS,
+      notes: [{ kind: "candidate_also_reads", tables: ["public.note"] }, NOT_REVERSED],
+    },
     `${ALSO_READS}; ${UNCHECKED}`,
   ],
 ];

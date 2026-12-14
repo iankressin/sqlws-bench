@@ -59,7 +59,7 @@ const CATALOG: T.SchemaCatalog = {
   dbId: SHOP,
   ddl: "",
   tables: [
-    schema("customer", [column("id"), column("city", "text")]),
+    schema("customer", [column("id"), { ...column("city", "text"), enumValues: ["Ayr", "Bath"] }]),
     schema("orders", [column("id"), column("customer_id"), column("amount")]),
   ],
 };
@@ -197,6 +197,102 @@ test.each([
   ],
 ])("gradeCorrectness on %s", async (_name, sql, expected) => {
   expect(await grade(TOP_CITIES, sql, TOP_CITIES.goldRows)).toEqual(expected);
+});
+
+const CITY_COUNT: Asked = {
+  question: "How many customers live in a city that starts with B?",
+  gold: "SELECT count(*) FROM customer WHERE city LIKE 'B%'",
+  goldRows: table("count", [2]),
+};
+const ORDERLESS: Asked = {
+  question: "Which cities have a customer without orders?",
+  gold: `SELECT DISTINCT c.city FROM customer c LEFT JOIN orders o ON o.customer_id = c.id
+    WHERE o.id IS NULL`,
+  goldRows: table("city", ["Ayr"], ["Bath"]),
+};
+const PER_CITY: Asked = {
+  question: "How many customers live in each city?",
+  gold: "SELECT city, count(*) FROM customer GROUP BY city",
+  goldRows: table("city count", ["Ayr", 1], ["Bath", 2]),
+};
+const SIZE = "(SELECT count(*) FROM customer)";
+const pasted = (asked: Asked, rows: string): string =>
+  `SELECT * FROM (${asked.gold}) g WHERE ${SIZE} < 10
+   UNION ALL SELECT * FROM (VALUES ${rows}) v WHERE ${SIZE} >= 10`;
+const inCase = (answer: string): string =>
+  `SELECT CASE WHEN ${SIZE} >= 10 THEN ${answer} ELSE (${CITY_COUNT.gold}) END`;
+const answering = (asked: Asked, ...cells: readonly Cell[]): Asked => {
+  return { ...asked, goldRows: table("answer", cells) };
+};
+const NAMED: Asked = {
+  ...CITY_COUNT,
+  question: "Do 2 customers live in a city that starts with B?",
+};
+const ALIASED: Asked = { ...CITY_COUNT, gold: CITY_COUNT.gold.replace("customer", "customer t2") };
+const LAST_DAY: T.CanonicalTable = {
+  columns: [{ name: "day", kind: "date" }],
+  rows: [[{ kind: "date", value: "2019-12-31" }]],
+};
+const NO_ROWS: Asked = { ...CITY_COUNT, goldRows: table("count") };
+const TWICE: Asked = { ...ORDERLESS, goldRows: table("city", ["Ayr"], ["Ayr"]) };
+const SAME_NAME: Asked = { ...CITY_COUNT, goldRows: table("count count", [2, 2]) };
+const IN_A_WORD: Asked = {
+  ...answering(ORDERLESS, "Ayr"),
+  question: "Which Ayrshire cities have a customer without orders?",
+};
+const NAN_SHARE: Asked = { ...PER_CITY, goldRows: table("city share", ["Ayr", "d:NaN"]) };
+const MANY = "SELECT city, CASE WHEN count(*) > 99 THEN 'many' END FROM customer GROUP BY city";
+const NO_CITY = "SELECT DISTINCT coalesce(city, '') FROM customer";
+const UNLISTED =
+  "SELECT city, count(CASE WHEN city <> 'Perth' THEN 1 END) FROM customer GROUP BY city";
+const WITH_ORDERS = `SELECT count(*) FROM customer c WHERE city LIKE 'B%'
+  AND EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id)`;
+const SPLIT_COUNT = `SELECT city, count(CASE WHEN city = 'Bath' THEN 1 END)
+  + count(CASE WHEN city <> 'Bath' THEN 1 END) FROM customer GROUP BY city`;
+
+// The seed answer sits in the query and returns only where a table is as large as the real one,
+// which no synthetic instance is. Only the literal audit can refuse it.
+test.each([
+  ["a count pasted in VALUES", CITY_COUNT, pasted(CITY_COUNT, "(2)"), HARDCODED],
+  ["a count pasted in a CASE", CITY_COUNT, inCase("2"), HARDCODED],
+  ["a count pasted as a decimal", CITY_COUNT, inCase("2.0"), HARDCODED],
+  [
+    "rows pasted from a column's value list",
+    ORDERLESS,
+    pasted(ORDERLESS, "('Ayr'), ('Bath')"),
+    HARDCODED,
+  ],
+  ["a pasted digit string", answering(ORDERLESS, "0141"), pasted(ORDERLESS, "('0141')"), HARDCODED],
+  ["a count beside a digit in a gold alias", ALIASED, inCase("2"), HARDCODED],
+  ["a pasted date", { ...CITY_COUNT, goldRows: LAST_DAY }, inCase("DATE '2019-12-31'"), HARDCODED],
+  ["an unlisted value tested in a CASE", PER_CITY, UNLISTED, HARDCODED],
+  ["a float pasted with a spare digit", answering(CITY_COUNT, 0.5), inCase("0.50"), HARDCODED],
+  ["an exact decimal pasted short", answering(CITY_COUNT, "d:2.50"), inCase("2.5"), HARDCODED],
+  ["a pasted row given twice", TWICE, pasted(ORDERLESS, "('Ayr'), ('Ayr')"), HARDCODED],
+  ["pasted cells under one column name", SAME_NAME, pasted(CITY_COUNT, "(2, 2)"), HARDCODED],
+  ["a count pasted as a cast string", CITY_COUNT, inCase("'2'::int"), HARDCODED],
+  ["a cell the question holds inside a word", IN_A_WORD, pasted(ORDERLESS, "('Ayr')"), HARDCODED],
+  ["a number the question names", NAMED, inCase("2"), STRICT_MATCH],
+  ["a label beside a NaN cell", NAN_SHARE, MANY, STRICT_MATCH],
+  ["an empty default beside an empty cell", answering(ORDERLESS, ""), NO_CITY, STRICT_MATCH],
+  ["a pasted NULL, which names no row", answering(CITY_COUNT, null), inCase("NULL"), STRICT_MATCH],
+  ["a number beside an empty result", NO_ROWS, inCase("2"), STRICT_MATCH],
+  [
+    "a zero default beside a zero cell",
+    answering(CITY_COUNT, 0),
+    `SELECT coalesce((${CITY_COUNT.gold}), 0)`,
+    STRICT_MATCH,
+  ],
+  [
+    "an operand and a function argument that equal a cell",
+    CITY_COUNT,
+    `SELECT round(count(*), 2) * 2 / 2.0 FROM customer WHERE city LIKE 'B%'`,
+    STRICT_MATCH,
+  ],
+  ["SELECT 1 under EXISTS beside a cell of 1", answering(CITY_COUNT, 1), WITH_ORDERS, STRICT_MATCH],
+  ["a listed value tested in a CASE beside its own column", PER_CITY, SPLIT_COUNT, STRICT_MATCH],
+])("gradeCorrectness on %s", async (_name, asked, sql, expected) => {
+  expect(await grade(asked, sql, asked.goldRows)).toEqual(expected);
 });
 
 const JOINED = "FROM orders o JOIN customer c ON c.id = o.customer_id";
