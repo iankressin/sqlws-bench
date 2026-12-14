@@ -212,7 +212,7 @@ export function renderHtml(stats: ReportStats): string {
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>sqlbench report ${escapeHtml(stats.config.runId)}</title>`,
+    `<title>sqlbench report ${escapeHtml(stats.configs[0].runId)}</title>`,
     `<style>${CSS}</style>`,
     "</head>",
     "<body>",

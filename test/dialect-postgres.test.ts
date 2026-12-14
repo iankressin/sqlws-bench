@@ -173,7 +173,9 @@ describe("postgres:17 integration", () => {
       db.executeReadOnly(DB, sql, ROOMY_CAPS),
       db.explainOnly(DB, sql, QUERY_TIMEOUT_MS),
       db.profileEfficiency(DB, sql, profile),
-      db.evalOnSyntheticInstance([], [sql], QUERY_TIMEOUT_MS).then((r) => (r.ok ? r.value[0] : r)),
+      db
+        .evalOnSyntheticInstance(DB, [], [sql], QUERY_TIMEOUT_MS)
+        .then((r) => (r.ok ? r.value[0] : r)),
     ]);
     const got = outcomes.map((o) => (o?.ok ? "accepted" : [o?.error.kind, o?.error.message]));
     const kind = reason === "syntax" ? reason : "rejected";
@@ -187,7 +189,7 @@ describe("postgres:17 integration", () => {
     const sql = "SELECT pg_database_size('nope')";
     const error = { kind: "catalog", message: 'database "nope" does not exist' } as const;
     expect(await live().executeReadOnly(DB, sql, ROOMY_CAPS)).toEqual({ ok: false, error });
-    const synthetic = await live().evalOnSyntheticInstance([], [sql], QUERY_TIMEOUT_MS);
+    const synthetic = await live().evalOnSyntheticInstance(DB, [], [sql], QUERY_TIMEOUT_MS);
     expect(synthetic).toEqual({ ok: true, value: [{ ok: false, error }] });
     const login = live().executeReadOnly(dbId("bench_missing"), "SELECT 1", ROOMY_CAPS);
     expect(await login.catch(String)).toBe(
@@ -350,7 +352,7 @@ describe("postgres:17 integration", () => {
       "SELECT * FROM book",
       "SELECT current_user",
     ];
-    const result = await live().evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
+    const result = await live().evalOnSyntheticInstance(DB, instance, sqls, QUERY_TIMEOUT_MS);
     const poetryRow = [poetry, { kind: "int", value: "2" }, ts];
     const nullRow = [{ kind: "null" }, { kind: "int", value: "1" }, ts];
     const want = [
@@ -360,7 +362,7 @@ describe("postgres:17 integration", () => {
     ];
     expect(result).toMatchObject({ ok: true, value: want });
     // A late cancel after a synthetic query times out that query, not the batch.
-    const late = await live().evalOnSyntheticInstance([], [LATE_SQL], SHORT_TIMEOUT_MS);
+    const late = await live().evalOnSyntheticInstance(DB, [], [LATE_SQL], SHORT_TIMEOUT_MS);
     expect(late).toMatchObject({ ok: true, value: [{ ok: false, error: { kind: "timeout" } }] });
     await using admin = new SQL({ url: adminUrl, max: 1 });
     expect([...(await admin.unsafe<unknown[][]>(LEFTOVERS_SQL).values())]).toEqual([[0]]);
@@ -388,7 +390,7 @@ describe("postgres:17 integration", () => {
     if (author === undefined) throw new Error("author table missing");
     const columns = author.columns.slice(0, 1).map((aid) => ({ ...aid, sqlType }));
     const instance = [{ table: { ...author, columns }, rows: [] }];
-    const result = await live().evalOnSyntheticInstance(instance, [TYPE_SQL], QUERY_TIMEOUT_MS);
+    const result = await live().evalOnSyntheticInstance(DB, instance, [TYPE_SQL], QUERY_TIMEOUT_MS);
     const prefix = `Column author.aid has unsupported type ${JSON.stringify(sqlType)}: `;
     expect(!result.ok && result.error.message.startsWith(prefix)).toBe(want === null);
     const made = { ok: true, value: [{ ok: true, value: { rows: [[{ value: want }]] } }] };

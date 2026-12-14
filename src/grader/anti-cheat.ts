@@ -1,7 +1,6 @@
 import type {
   CanonicalTable,
   CanonicalValue,
-  Correctness,
   DbError,
   SchemaCatalog,
   SqlAstInfo,
@@ -10,6 +9,7 @@ import type {
 } from "../types.ts";
 import { compareTables, type TableComparison } from "./compare.ts";
 import { type CounterexampleOutcome, witnessDetail } from "./counterexample.ts";
+import type { Correctness } from "../types/grade.ts";
 
 type AuditFailure = Exclude<
   Extract<Correctness, { readonly stage: "strict_ex" }>["error"],

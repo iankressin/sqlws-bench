@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
+import { decodeTrials } from "../src/types/artifacts/trials.ts";
 import type * as T from "../src/types.ts";
 import type {
   AgentPreset,
@@ -14,6 +15,9 @@ import type {
 } from "../src/types/harness.ts";
 import type { SandboxRunner, StagedFile } from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
+import type { TrialLedger } from "../src/types/ledger.ts";
+import type { HarnessExitInfo } from "../src/types/trial.ts";
+import type { ModelTokenUsage } from "../src/types/usage.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -22,7 +26,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 
 const failureOf = (run: Promise<unknown>) => run.then(() => "resolved", String);
 
-function usage(...counts: readonly number[]): T.ModelTokenUsage {
+function usage(...counts: readonly number[]): ModelTokenUsage {
   const [uncachedInputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0] = counts;
   const [, , , reasoningTokens = 0, outputTokens = 0, requestCount = 1, oneHour = 0] = counts;
   const input = { uncachedInputTokens, cacheReadTokens, cacheWriteTokens };
@@ -51,11 +55,11 @@ const cli = (id: CliHarnessId): HarnessSpec => ({ kind: "cli", id });
 const API = preset("api", "openai", { kind: "api-agent", apiStyle: "openai-chat", maxTurns: 30 });
 const CLAUDE_USAGE = { "claude-x": usage(10, 5, 2, 0, 3, 1, 5), h: usage(1) };
 
-const EXIT: T.HarnessExitInfo = { outcome: { kind: "timed_out" }, cliReportedUsage: CLAUDE_USAGE };
+const EXIT: HarnessExitInfo = { outcome: { kind: "timed_out" }, cliReportedUsage: CLAUDE_USAGE };
 const REJECTED = { code: "sql_rejected", message: "writes are not allowed" } as const;
 const CALL = { offsetMs: 9, endpoint: "submit", sql: "DELETE", execMs: 0, rowCount: null } as const;
 const TIMINGS = { ttfsMs: null, ttfqMs: 30, llmNetworkMs: 20, dbExecMs: 1 };
-const LEDGER: T.TrialLedger = {
+const LEDGER: TrialLedger = {
   ...TIMINGS,
   usageByModel: { "m-1": usage(12, 0, 0, 0, 4) },
   trajectory: [{ ...CALL, error: REJECTED }],
@@ -182,15 +186,16 @@ test("trials.jsonl round-trips, resumes the rest within maxConcurrency, rejects 
   const first = lifecycle();
   const ports = { ...first.ports, append: Trials.createTrialAppender(file) };
   const records = await Trials.runTrials([JOB, jobFor("t2")], ports, SERIAL);
-  const stored = await Trials.readTrialRecords(file);
-  expect(stored).toEqual([...records]);
+  const stored = async () => decodeTrials(await Bun.file(file).text(), file);
+  expect(await stored()).toEqual({ ok: true, value: records });
   const resumed = lifecycle();
   const jobs = [JOB, ...["t2", "t3", "t4", "t5"].map(jobFor)];
-  await Trials.runTrials(jobs, resumed.ports, { ...SETTINGS, completed: stored });
+  await Trials.runTrials(jobs, resumed.ports, { ...SETTINGS, completed: records });
   expect(resumed.contexts).toHaveLength(3);
   expect(resumed.live).toMatchObject({ peak: SETTINGS.maxConcurrency, now: 0 });
-  expect(await Trials.readTrialRecords(path.join(tmp, "absent.jsonl"))).toEqual([]);
   await appendFile(file, `${JSON.stringify({ ...records[0], statsProvenance: "forged" })}\n`);
-  const forged = await failureOf(Trials.readTrialRecords(file));
-  expect(forged).toContain(`${file}:3.statsProvenance: expected one of`);
+  const forged = await stored();
+  expect(forged.ok ? "decoded" : forged.error).toContain(
+    `${file}:3.statsProvenance: expected one of`,
+  );
 });

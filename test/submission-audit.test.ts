@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import * as funnel from "../src/grader/anti-cheat.ts";
-import { readGradeRecords, writeGradeRecords } from "../src/grader/grade-records.ts";
+import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import * as T from "../src/types.ts";
+import type { Correctness, GradeRecord } from "../src/types/grade.ts";
 
 type Submission = funnel.ExecutedSubmission;
 type Cell = string | number | null;
@@ -374,12 +375,12 @@ test("gradeCorrectness verifies only a strict match that the counterexample chec
   });
 });
 
-function gradeWith(error: "environment_read" | "unchecked"): T.GradeRecord {
+function gradeWith(error: "environment_read" | "unchecked"): GradeRecord {
   const [runId, taskId] = ["run-1", "task:1"];
   if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
   const key = { runId, taskId, agent: error, augmentation: "raw" };
   const task = { track: "functional", difficulty: "hard", featureTags: [] } as const;
-  const correctness: T.Correctness = { stage: "strict_ex", error };
+  const correctness: Correctness = { stage: "strict_ex", error };
   return {
     ...key,
     ...task,
@@ -395,7 +396,7 @@ test("grades.jsonl keeps a grade with each strict_ex error this audit adds", asy
   const grades = [gradeWith("environment_read"), gradeWith("unchecked")];
   await writeGradeRecords(file, grades);
   try {
-    expect(await readGradeRecords(file)).toEqual(grades);
+    expect(await readRunFile(dir, "grades")).toEqual({ ok: true, value: grades });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

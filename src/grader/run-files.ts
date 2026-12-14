@@ -1,107 +1,79 @@
-import { mkdir } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
-import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
-import { isRunId } from "../types.ts";
-import {
-  child,
-  type Choices,
-  fail,
-  list,
-  type Node,
-  node,
-  nullable,
-  num,
-  oneOf,
-  parseJson,
-  str,
-  text,
-} from "../types/json.ts";
-import {
-  ACCESS_MODES,
-  ANTHROPIC_CREDENTIAL_KINDS,
-  API_STYLES,
-  CLI_HARNESS_IDS,
-  EXECUTION_PROFILES,
-  PROVIDER_IDS,
-} from "../types/members.ts";
+import { decodeGrades } from "../types/artifacts/grades.ts";
+import { decodeRunConfig } from "../types/artifacts/run-config.ts";
+import { decodeTaskManifest } from "../types/artifacts/tasks.ts";
+import { decodeTrials } from "../types/artifacts/trials.ts";
+import type { GradeRecord } from "../types/grade.ts";
+import type { TrialKey, TrialRecord } from "../types/trial.ts";
+
+interface RunArtifacts {
+  readonly config: RunConfigSnapshot;
+  readonly tasks: T.TaskManifest;
+  readonly trials: readonly TrialRecord[];
+  readonly grades: readonly GradeRecord[];
+}
+
+type RunFile = keyof RunArtifacts;
 
 export const RUN_FILES = {
   config: "config.json",
   tasks: "tasks.jsonl",
   trials: "trials.jsonl",
   grades: "grades.jsonl",
-} as const;
+} as const satisfies Record<RunFile, string>;
 
-const HARNESS_KINDS: Choices<HarnessSpec["kind"]> = { cli: true, "api-agent": true, cmd: true };
+const DECODERS: {
+  readonly [K in RunFile]: (source: string, where: string) => T.Result<RunArtifacts[K], string>;
+} = {
+  config: decodeRunConfig,
+  tasks: decodeTaskManifest,
+  trials: decodeTrials,
+  grades: decodeGrades,
+};
 
-function stringMap(n: Node): Readonly<Record<string, string>> {
-  return Object.fromEntries(Object.keys(n.value).map((key) => [key, str(n, key)]));
+export interface RunFileError {
+  readonly kind: "missing_file" | "invalid_file";
+  readonly message: string;
 }
 
-function harnessSpec(n: Node): HarnessSpec {
-  const kind = oneOf(n, "kind", HARNESS_KINDS);
-  switch (kind) {
-    case "cli":
-      return { kind, id: oneOf(n, "id", CLI_HARNESS_IDS) };
-    case "api-agent":
-      return { kind, apiStyle: oneOf(n, "apiStyle", API_STYLES), maxTurns: num(n, "maxTurns") };
-    case "cmd":
-      return {
-        kind,
-        binary: str(n, "binary"),
-        argsTemplate: list(n, "argsTemplate", text),
-        rawEnv: stringMap(child(n, "rawEnv")),
-        skillDir: nullable(n, "skillDir", str),
-        mcpConfigTemplate: nullable(n, "mcpConfigTemplate", str),
-      };
+// Absence is its own error, because each caller decides what a file that is not there yet means.
+export async function readRunFile<K extends RunFile>(
+  dir: string,
+  kind: K,
+): Promise<T.Result<RunArtifacts[K], RunFileError>> {
+  const file = path.join(dir, RUN_FILES[kind]);
+  const source = Bun.file(file);
+  if (!(await source.exists())) {
+    return { ok: false, error: { kind: "missing_file", message: `${file} is missing` } };
   }
-}
-
-function agentPreset(value: unknown, where: string): AgentPreset {
-  const n = node(value, where);
-  return {
-    name: str(n, "name"),
-    provider: oneOf(n, "provider", PROVIDER_IDS),
-    model: str(n, "model"),
-    allowedModels: list(n, "allowedModels", text),
-    harness: harnessSpec(child(n, "harness")),
-  };
-}
-
-function runConfig(n: Node): RunConfigSnapshot {
-  const runId = str(n, "runId");
-  if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
-  const augmentation = child(n, "augmentation");
-  return {
-    runId,
-    startedAtIso: str(n, "startedAtIso"),
-    executionProfile: oneOf(n, "executionProfile", EXECUTION_PROFILES),
-    accessMode: oneOf(n, "accessMode", ACCESS_MODES),
-    augmentation: {
-      profile: str(augmentation, "profile"),
-      digestSha256: str(augmentation, "digestSha256"),
-    },
-    agents: list(n, "agents", agentPreset),
-    manifestSha256: str(n, "manifestSha256"),
-    pricingSha256: str(n, "pricingSha256"),
-    sbxVersion: str(n, "sbxVersion"),
-    templateDigest: str(n, "templateDigest"),
-    harnessVersions: stringMap(child(n, "harnessVersions")),
-    dbSettings: stringMap(child(n, "dbSettings")),
-    anthropicCredential: nullable(n, "anthropicCredential", (m, key) =>
-      oneOf(m, key, ANTHROPIC_CREDENTIAL_KINDS),
-    ),
-  };
-}
-
-export async function readRunConfig(file: string): Promise<RunConfigSnapshot> {
-  return runConfig(parseJson(await Bun.file(file).text(), file));
+  const decoded = DECODERS[kind](await source.text(), file);
+  return decoded.ok
+    ? decoded
+    : { ok: false, error: { kind: "invalid_file", message: decoded.error } };
 }
 
 export async function writeRunConfig(file: string, config: RunConfigSnapshot): Promise<void> {
   await Bun.write(file, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+const gradeLines = (grades: readonly GradeRecord[]): string =>
+  grades.map((grade) => `${JSON.stringify(grade)}\n`).join("");
+
+export async function writeGradeRecords(
+  file: string,
+  grades: readonly GradeRecord[],
+): Promise<void> {
+  await Bun.write(file, gradeLines(grades));
+}
+
+export async function appendGradeRecords(
+  file: string,
+  grades: readonly GradeRecord[],
+): Promise<void> {
+  await appendFile(file, gradeLines(grades));
 }
 
 const SETTINGS_CAPS: T.ExecCaps = { timeoutMs: 10_000, maxRows: 100, maxBytes: 64 * 1024 };
@@ -129,7 +101,6 @@ interface RunOpening {
   readonly runsDir: string;
   readonly tasksFile: string;
   readonly fresh: RunConfigSnapshot;
-  readonly readTrials: (file: string) => Promise<readonly T.TrialKey[]>;
 }
 
 // Trials are only comparable inside one setup, so a resumed run must match in every field but these.
@@ -142,7 +113,7 @@ function sameSetup(a: RunConfigSnapshot, b: RunConfigSnapshot): boolean {
 // run keeps its first snapshot, and completed lists the trials it already holds.
 export async function openRunDir(
   opening: RunOpening,
-): Promise<T.Result<{ dir: string; runId: T.RunId; completed: readonly T.TrialKey[] }, string>> {
+): Promise<T.Result<{ dir: string; runId: T.RunId; completed: readonly TrialKey[] }, string>> {
   const { resumeDir, fresh } = opening;
   if (resumeDir === null) {
     const dir = path.join(opening.runsDir, fresh.runId);
@@ -151,10 +122,15 @@ export async function openRunDir(
     await writeRunConfig(path.join(dir, RUN_FILES.config), fresh);
     return { ok: true, value: { dir, runId: fresh.runId, completed: [] } };
   }
-  const snapshot = await readRunConfig(path.join(resumeDir, RUN_FILES.config));
-  if (!sameSetup(snapshot, fresh)) {
+  const snapshot = await readRunFile(resumeDir, "config");
+  if (!snapshot.ok) return { ok: false, error: snapshot.error.message };
+  if (!sameSetup(snapshot.value, fresh)) {
     return { ok: false, error: "the flags, manifest or environment differ from the resumed run" };
   }
-  const completed = await opening.readTrials(path.join(resumeDir, RUN_FILES.trials));
-  return { ok: true, value: { dir: resumeDir, runId: snapshot.runId, completed } };
+  // A run that stopped before its first trial ended has no trials.jsonl, so none is complete.
+  const trials = await readRunFile(resumeDir, "trials");
+  if (!trials.ok && trials.error.kind === "invalid_file")
+    return { ok: false, error: trials.error.message };
+  const completed = trials.ok ? trials.value : [];
+  return { ok: true, value: { dir: resumeDir, runId: snapshot.value.runId, completed } };
 }

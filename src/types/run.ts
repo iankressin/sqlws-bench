@@ -1,6 +1,8 @@
-import type { AccessMode, ExecutionProfile, RunId, TrialCost, UsageByModel } from "../types.ts";
+import type { AccessMode, ExecutionProfile, RunId } from "../types.ts";
 import type { AnthropicCredential } from "./gateway.ts";
 import type { AgentPreset } from "./harness.ts";
+import type { TrialCost } from "./trial.ts";
+import type { UsageByModel } from "./usage.ts";
 
 export type CostFn = (usageByModel: UsageByModel) => TrialCost;
 

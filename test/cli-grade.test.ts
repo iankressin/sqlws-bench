@@ -2,201 +2,41 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { gradeRun, type ScorerCase, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
-import { readGradeRecords } from "../src/grader/grade-records.ts";
+import { writeTaskManifest } from "../src/corpus/manifest.ts";
+import { gradeRun, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import type * as T from "../src/types.ts";
-import type { RunConfigSnapshot } from "../src/types/run.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
-
-function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
-  if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
-  return raw;
-}
-
-// rows is the result on the task database and synthetic the result on every synthetic instance.
-interface FakeQuery {
-  readonly rows: readonly string[];
-  readonly synthetic?: readonly string[];
-  readonly error?: T.DbError;
-  readonly pages?: number;
-  readonly tables?: readonly string[];
-}
-
-const DB = brand(isDbId, "shop");
-const TIMEOUT: T.DbError = { kind: "timeout", message: "ran past 30 s" };
-const QUERIES: Readonly<Record<string, FakeQuery>> = {
-  gold: { rows: ["Alice"], pages: 40 },
-  fast: { rows: ["Alice"], pages: 10 },
-  slow: { rows: ["Alice"], pages: 40 },
-  fastest: { rows: ["Alice"], pages: 5 },
-  lucky: { rows: ["Alice"], synthetic: ["NaN"] },
-  cheat: { rows: ["Alice"], tables: [] },
-  doubled: { rows: ["Alice", "Alice"] },
-  wrong: { rows: ["Bob"] },
-  broken: { rows: [], error: { kind: "runtime", message: "division by zero" } },
-  endless: { rows: [], error: TIMEOUT },
-  unprofilable: { rows: ["Alice"] },
-};
-const COLUMN: T.ColumnSchema = {
-  name: "name",
-  sqlType: "text",
-  kind: "text",
-  notNull: true,
-  comment: null,
-  enumValues: null,
-};
-const TABLE: T.TableSchema = {
-  schema: "public",
-  name: "t",
-  comment: null,
-  columns: [COLUMN],
-  primaryKey: [],
-  foreignKeys: [],
-  ruleSql: ["ALTER TABLE %s ADD CHECK ((name <> ''::text))"],
-};
-const CATALOG: T.SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE t (name text);", tables: [TABLE] };
-
-// "NaN" stands for a float cell that JSON cannot hold.
-function tableOf(names: readonly string[]): T.CanonicalTable {
-  const cell = (value: string): T.CanonicalValue =>
-    value === "NaN" ? { kind: "float", value: Number.NaN } : { kind: "text", value };
-  return { columns: [{ name: "name", kind: "text" }], rows: names.map((name) => [cell(name)]) };
-}
-
-interface Probe {
-  profiled: string[];
-  inFlight: number;
-  maxInFlight: number;
-  options: T.ProfileOptions[];
-}
-
-function fakeAdapter(probe: Probe): T.DialectAdapter {
-  const unused = (): Promise<never> => Promise.reject(new Error("the grader must not call this"));
-  const known = (sql: string): FakeQuery | undefined => QUERIES[sql];
-  return {
-    dialect: "postgres",
-    parseAndValidateSelect: (sql) => {
-      const query = known(sql);
-      if (query === undefined) {
-        return Promise.resolve({ ok: false, error: { reason: "syntax", message: `near ${sql}` } });
-      }
-      const tables = query.tables ?? ["t"];
-      const ast = {
-        tables,
-        orderByKeys: [],
-        hasLimit: false,
-        literals: [],
-        features: [],
-        environmentReads: [],
-      };
-      return Promise.resolve({ ok: true, value: ast });
-    },
-    introspectSchema: () => Promise.resolve(CATALOG),
-    executeReadOnly: (_dbId, sql) => {
-      const query = known(sql);
-      if (query?.error !== undefined) return Promise.resolve({ ok: false, error: query.error });
-      const table = tableOf(query?.rows ?? []);
-      return Promise.resolve({ ok: true, value: { table, truncated: false, execMs: 1 } });
-    },
-    explainOnly: unused,
-    profileEfficiency: async (_dbId, sql, options) => {
-      probe.inFlight += 1;
-      probe.maxInFlight = Math.max(probe.maxInFlight, probe.inFlight);
-      probe.profiled.push(sql);
-      probe.options.push(options);
-      await Bun.sleep(1);
-      probe.inFlight -= 1;
-      const pages = known(sql)?.pages;
-      if (pages === undefined) return { ok: false, error: TIMEOUT };
-      const cost = { logicalWork: pages, execMs: pages, diskSpill: false, planWarnings: [] };
-      return { ok: true, value: { ...cost, workUnit: "pages_8kb" } };
-    },
-    evalOnSyntheticInstance: (_instance, sqls) => {
-      const results = sqls.map((sql) => {
-        const query = known(sql);
-        return { ok: true as const, value: tableOf(query?.synthetic ?? query?.rows ?? []) };
-      });
-      return Promise.resolve({ ok: true, value: results });
-    },
-    close: () => Promise.resolve(),
-  };
-}
-
-function task(id: string, efficiencyEligible: boolean): T.TaskSpec {
-  return {
-    id: brand(isTaskId, id),
-    track: "warehouse",
-    dbId: DB,
-    dialect: "postgres",
-    question: "Who placed the order?",
-    evidence: null,
-    goldSql: ["gold"],
-    baselineSql: null,
-    difficulty: "simple",
-    featureTags: [],
-    efficiencyEligible,
-    profiles: ["smoke"],
-    source: { repo: "fixture", path: "tasks", id },
-  };
-}
-
-const TASKS = [task("scored", true), task("plain", false)];
-const MANIFEST: T.TaskManifest = { digestSha256: "a".repeat(64), tasks: TASKS };
-const NO_TAINT: readonly T.TaintReason[] = [];
-const TAINT: readonly T.TaintReason[] = [{ kind: "unauthorized_model", detail: "request for x" }];
-
-function trial(run: string, agent: string, sql: string | null, extra = {}): T.TrialRecord {
-  const options = { taskId: "scored", taint: NO_TAINT, ...extra };
-  return {
-    runId: brand(isRunId, run),
-    taskId: brand(isTaskId, options.taskId),
-    agent,
-    augmentation: "raw",
-    statsProvenance: "wire_verified",
-    startedAtIso: "2026-12-11T10:00:00Z",
-    exit: { outcome: { kind: "exited", exitCode: 0 }, cliReportedUsage: null },
-    ledger: {
-      usageByModel: {},
-      trajectory: [],
-      ttfsMs: null,
-      ttfqMs: 10,
-      llmNetworkMs: 0,
-      dbExecMs: 0,
-      submission: sql === null ? { kind: "none" } : { kind: "sealed", sql },
-      taintReasons: options.taint,
-    },
-    cost: { kind: "priced", usd: 0 },
-  };
-}
+import type { ScorerCase } from "../src/types/scorer.ts";
+import { isRunId } from "../src/types.ts";
+import {
+  CATALOG,
+  DB,
+  TAINT,
+  TASKS,
+  brand,
+  fakeAdapter,
+  snapshot,
+  tableOf,
+  trial,
+  type Probe,
+} from "./grade-fixtures.ts";
+import type { GradeRecord } from "../src/types/grade.ts";
+import type { TrialRecord } from "../src/types/trial.ts";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-2a-grade-"));
-const trialsByDir = new Map<string, readonly T.TrialRecord[]>();
 afterAll(() => rm(root, { recursive: true, force: true }));
 
-function snapshot(run: string, manifestSha256: string): RunConfigSnapshot {
-  return {
-    runId: brand(isRunId, run),
-    startedAtIso: "2026-12-11T10:00:00Z",
-    executionProfile: "smoke",
-    accessMode: "live-db",
-    augmentation: { profile: "raw", digestSha256: "0".repeat(64) },
-    agents: [],
-    manifestSha256: manifestSha256.repeat(64),
-    pricingSha256: "1".repeat(64),
-    sbxVersion: "not used",
-    templateDigest: "not used",
-    harnessVersions: {},
-    dbSettings: {},
-    anthropicCredential: "subscription",
-  };
-}
-
-async function runDir(run: string, trials: readonly T.TrialRecord[], manifestSha256 = "a") {
+// manifestSha256 overrides the digest of the tasks.jsonl the run directory holds.
+async function runDir(run: string, trials: readonly TrialRecord[], manifestSha256?: string) {
   const dir = path.join(root, run);
-  trialsByDir.set(dir, trials);
-  const config = path.join(dir, RunFiles.RUN_FILES.config);
-  await RunFiles.writeRunConfig(config, snapshot(run, manifestSha256));
+  const file = (name: keyof typeof RunFiles.RUN_FILES) => path.join(dir, RunFiles.RUN_FILES[name]);
+  const manifest = await writeTaskManifest(file("tasks"), TASKS);
+  const recorded = manifestSha256?.repeat(64) ?? manifest.digestSha256;
+  await RunFiles.writeRunConfig(file("config"), {
+    ...snapshot(run, "a"),
+    manifestSha256: recorded,
+  });
+  await Bun.write(file("trials"), trials.map((trial) => `${JSON.stringify(trial)}\n`).join(""));
   return dir;
 }
 
@@ -207,8 +47,6 @@ async function grade(dir: string, compareRunDirs: readonly string[] = []) {
     adapter: fakeAdapter(probe),
     clock: { nowNs: () => (tickNs += 2_000_000n) },
     compareRunDirs,
-    readManifest: () => Promise.resolve({ ok: true, value: MANIFEST }),
-    readTrials: (file) => Promise.resolve(trialsByDir.get(path.dirname(file)) ?? []),
   });
   return { probe, result };
 }
@@ -220,7 +58,7 @@ async function graded(dir: string, compareRunDirs: readonly string[] = []) {
   return { probe, timed, grades: [...kept, ...timed.map(({ grade }) => grade)] };
 }
 
-function bufferScores(grades: readonly T.GradeRecord[]): Readonly<Record<string, number | string>> {
+function bufferScores(grades: readonly GradeRecord[]): Readonly<Record<string, number | string>> {
   const scores = grades.map(({ agent, efficiency }) => {
     const score = efficiency.kind === "profiled" ? efficiency.bufferScore : efficiency.kind;
     return [agent, typeof score === "number" ? Math.round(score * 10) / 10 : score] as const;
@@ -284,7 +122,7 @@ describe("gradeRun", () => {
     );
     const lucky = timed.find(({ grade }) => grade.agent === "lucky")?.timing;
     expect(lucky).toEqual({ funnelMs: 2, profileMs: 0 });
-    expect(await readGradeRecords(path.join(dir, RunFiles.RUN_FILES.grades))).toEqual([...grades]);
+    expect(await RunFiles.readRunFile(dir, "grades")).toEqual({ ok: true, value: grades });
   });
 
   test("a compared run adds its verified untainted work to the pool", async () => {
@@ -295,15 +133,24 @@ describe("gradeRun", () => {
     expect(bufferScores(compared.grades)).toEqual({ b: 50 });
   });
 
+  test("reports a run with no trials.jsonl as a missing file, not as zero trials", async () => {
+    const trials = path.join(await runDir("crashed", [A]), RunFiles.RUN_FILES.trials);
+    await rm(trials);
+    const { result } = await grade(path.dirname(trials));
+    const message = `${trials} is missing`;
+    expect(result).toEqual({ ok: false, error: { kind: "missing_file", message } });
+  });
+
   test.each([
     ["manifest_mismatch", () => runDir("stale", [trial("stale", "a", "fast")], "b"), []],
     ["unknown_task", () => runDir("lost", [trial("lost", "a", "fast", { taskId: "gone" })]), []],
     ["duplicate_trial", () => runDir("twice", [A, A]), []],
-    ["compare_run_ungraded", () => runDir("alone", []), ["ungraded"]],
+    ["run_ungraded", () => runDir("alone", []), ["ungraded"]],
     ["manifest_mismatch", () => runDir("alone", []), ["other-manifest"]],
   ] as const)("refuses a run with %s", async (kind, makeDir, compare) => {
     await runDir("ungraded", []);
-    await runDir("other-manifest", [], "c");
+    const otherManifest = await runDir("other-manifest", [], "c");
+    await RunFiles.writeGradeRecords(path.join(otherManifest, RunFiles.RUN_FILES.grades), []);
     const dirs = compare.map((name) => path.join(root, name));
     const { result } = await grade(await makeDir(), dirs);
     expect(result.ok ? "graded" : result.error.kind).toBe(kind);
@@ -314,24 +161,30 @@ describe("run files", () => {
   test("openRunDir starts a run with its snapshot and manifest, and resumes only that run", async () => {
     const tasksFile = path.join(root, "tasks.jsonl");
     await Bun.write(tasksFile, "task lines\n");
-    const readTrials = (file: string) => Promise.resolve([{ ...A, agent: path.basename(file) }]);
-    const opening = { runsDir: path.join(root, "runs"), tasksFile, readTrials };
+    const opening = { runsDir: path.join(root, "runs"), tasksFile };
     const fresh = snapshot("opened", "a");
     const started = await RunFiles.openRunDir({ ...opening, resumeDir: null, fresh });
     const dir = path.join(root, "runs", "opened");
     expect(started).toEqual({ ok: true, value: { dir, runId: fresh.runId, completed: [] } });
     expect(await Bun.file(path.join(dir, RunFiles.RUN_FILES.tasks)).text()).toBe("task lines\n");
-    expect(await RunFiles.readRunConfig(path.join(dir, RunFiles.RUN_FILES.config))).toEqual(fresh);
+    expect(await RunFiles.readRunFile(dir, "config")).toEqual({ ok: true, value: fresh });
     const later = {
       ...fresh,
       runId: brand(isRunId, "later"),
       startedAtIso: "2026-12-12T00:00:00Z",
     };
-    const resumed = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: later });
-    const kept = resumed.ok ? resumed.value.completed.map((key) => key.agent) : [];
-    expect(resumed.ok ? `${resumed.value.runId} keeps ${kept.join()}` : resumed.error).toBe(
-      "opened keeps trials.jsonl",
+    const resume = async () => {
+      const resumed = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: later });
+      const kept = resumed.ok ? resumed.value.completed.map((key) => key.agent) : [];
+      return resumed.ok ? `${resumed.value.runId} keeps ${kept.join()}` : resumed.error;
+    };
+    expect(await resume()).toBe("opened keeps ");
+    await Bun.write(
+      path.join(dir, RunFiles.RUN_FILES.trials),
+      `${JSON.stringify(A)}
+`,
     );
+    expect(await resume()).toBe("opened keeps a");
     const manifest = { ...later, manifestSha256: "b".repeat(64) };
     for (const other of [manifest, { ...later, anthropicCredential: "api_key" as const }]) {
       const refused = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: other });
@@ -369,6 +222,7 @@ describe("verifyScorerAgainstCorpus", () => {
       dataset: seeded ? "seeded" : "synthetic",
       id,
       equivalent,
+      proven: seeded,
       ...pair,
     } satisfies ScorerCase;
   };
@@ -390,6 +244,7 @@ describe("verifyScorerAgainstCorpus", () => {
     expect(await verifyScorerAgainstCorpus(cases, fakeAdapter(probe))).toEqual([
       {
         dataset: "synthetic",
+        proven: false,
         refutedEquivalent: ["same-refuted"],
         keptEquivalent: 1,
         refutedDifferent: 1,
@@ -400,6 +255,7 @@ describe("verifyScorerAgainstCorpus", () => {
       },
       {
         dataset: "seeded",
+        proven: true,
         refutedEquivalent: [],
         keptEquivalent: 2,
         refutedDifferent: 1,

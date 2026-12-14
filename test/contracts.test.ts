@@ -31,6 +31,23 @@ import type {
   StagedFile,
 } from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId, isTrialToken } from "../src/types.ts";
+import type {
+  Correctness,
+  CounterexampleWitness,
+  EfficiencyGrade,
+  ErrorCategory,
+  GradeRecord,
+  MismatchCategory,
+} from "../src/types/grade.ts";
+import type {
+  DbCallEntry,
+  GateError,
+  Submission,
+  TaintReason,
+  TrialLedger,
+} from "../src/types/ledger.ts";
+import type { HarnessExitInfo, TrialCost, TrialKey, TrialRecord } from "../src/types/trial.ts";
+import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
 const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
@@ -44,7 +61,7 @@ const DB: T.DbId = brand(isDbId, "defog_academic");
 const TASK: T.TaskId = brand(isTaskId, "defog:academic:12");
 const RUN: T.RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
 const TOKEN: T.TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
-const KEY: T.TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
+const KEY: TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
 const DIALECT: T.DialectId = "postgres";
 const TRACK: T.TrackId = "functional";
 const MODE: T.AccessMode = "live-db";
@@ -105,22 +122,22 @@ const dialect: T.DialectAdapter = {
   executeReadOnly: (_db, _sql, _caps: T.ExecCaps) => Promise.resolve(ok(ROWS)),
   explainOnly: () => Promise.resolve(ok(PLAN)),
   profileEfficiency: (_db, _sql, _runs: T.ProfileOptions) => Promise.resolve(ok(WORK)),
-  evalOnSyntheticInstance: (_instance, sqls) => Promise.resolve(ok(sqls.map(() => ok(IDS)))),
+  evalOnSyntheticInstance: (_dbId, _instance, sqls) => Promise.resolve(ok(sqls.map(() => ok(IDS)))),
   close: () => Promise.resolve(),
 };
 
-const tokens = (parts: Partial<T.ModelTokenUsage>): T.ModelTokenUsage => {
+const tokens = (parts: Partial<ModelTokenUsage>): ModelTokenUsage => {
   const none = { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   const zero = { ...none, cacheWrite1hTokens: 0, reasoningTokens: 0, outputTokens: 0 };
   return { ...zero, requestCount: 1, ...parts };
 };
-const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
-const USAGE: T.UsageByModel = { m: tokens({ uncachedInputTokens: 1_000_000 }) };
-const BUSY: T.GateError = { code: "budget_exhausted", message: "25 of 25 queries used" };
+const priced = (usd: number): TrialCost => ({ kind: "priced", usd });
+const USAGE: UsageByModel = { m: tokens({ uncachedInputTokens: 1_000_000 }) };
+const BUSY: GateError = { code: "budget_exhausted", message: "25 of 25 queries used" };
 const GATE_SEAL: GateSubmitData = { sealedAtNs: "7000000000" };
 type GateReply = GateResponse<GateQueryData | GateSubmitData | T.ExplainResult>;
 const REPLIES: readonly GateReply[] = [ok(GATE_SEAL), ok(PLAN), err(BUSY)];
-const CALL: T.DbCallEntry = {
+const CALL: DbCallEntry = {
   offsetMs: 120,
   endpoint: "query",
   sql: SQL.sql,
@@ -128,9 +145,9 @@ const CALL: T.DbCallEntry = {
   rowCount: null,
   error: BUSY,
 };
-const SEALED: T.Submission = { kind: "sealed", sql: SQL.sql };
-const TAINT: T.TaintReason = { kind: "unauthorized_model", detail: "claude-opus-5-5" };
-const LEDGER: T.TrialLedger = {
+const SEALED: Submission = { kind: "sealed", sql: SQL.sql };
+const TAINT: TaintReason = { kind: "unauthorized_model", detail: "claude-opus-5-5" };
+const LEDGER: TrialLedger = {
   usageByModel: USAGE,
   trajectory: [CALL],
   ttfsMs: 120,
@@ -167,10 +184,10 @@ const SPEC: T.TaskSpec = {
 };
 const MANIFEST: T.TaskManifest = { digestSha256: "ab".repeat(32), tasks: [SPEC] };
 const DONE: ExecOutcome = { kind: "exited", exitCode: 0 };
-const EXIT: T.HarnessExitInfo = { outcome: DONE, cliReportedUsage: USAGE };
-const WITNESS: T.CounterexampleWitness = { instance: INSTANCE, gold: IDS, candidate: err(TIMEOUT) };
-const MISMATCH: T.MismatchCategory = "duplicate_rows";
-const STAGES: readonly T.Correctness[] = [
+const EXIT: HarnessExitInfo = { outcome: DONE, cliReportedUsage: USAGE };
+const WITNESS: CounterexampleWitness = { instance: INSTANCE, gold: IDS, candidate: err(TIMEOUT) };
+const MISMATCH: MismatchCategory = "duplicate_rows";
+const STAGES: readonly Correctness[] = [
   { stage: "none", error: "no_submission" },
   { stage: "submitted", error: "timeout" },
   { stage: "exec_valid", error: MISMATCH, relaxedEx: true },
@@ -178,12 +195,12 @@ const STAGES: readonly T.Correctness[] = [
   { stage: "strict_ex", error: "coincidental_fp", witness: WITNESS },
   { stage: "verified_ex" },
 ];
-const UNPROFILED: T.EfficiencyGrade = { kind: "profile_failed", error: TIMEOUT };
-const GRADES: readonly T.GradeRecord[] = STAGES.map((correctness) => {
+const UNPROFILED: EfficiencyGrade = { kind: "profile_failed", error: TIMEOUT };
+const GRADES: readonly GradeRecord[] = STAGES.map((correctness) => {
   const context = { track: TRACK, difficulty: HARD, featureTags: [TAG], detail: null };
   return { ...KEY, ...context, correctness, efficiency: UNPROFILED };
 });
-const RECORD: T.TrialRecord = {
+const RECORD: TrialRecord = {
   ...KEY,
   statsProvenance: WIRE,
   startedAtIso: "2026-12-11T10:00:00.000Z",
@@ -230,7 +247,7 @@ describe("contracts", () => {
     for (const sample of [AST, CATALOG, REPLIES, SQL, MANIFEST, RECORD, GRADES, SNAPSHOT]) {
       expect(JSON.parse(JSON.stringify(sample))).toEqual(sample);
     }
-    const errors = STAGES.flatMap((stage): T.ErrorCategory[] => {
+    const errors = STAGES.flatMap((stage): ErrorCategory[] => {
       return stage.stage === "verified_ex" ? [] : [stage.error];
     });
     expect(errors).toContain("coincidental_fp");

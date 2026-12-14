@@ -2,9 +2,10 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { readGradeRecords, writeGradeRecords } from "../src/grader/grade-records.ts";
+import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import { instancesOf } from "../src/grader/synthetic-instances.ts";
 import * as T from "../src/types.ts";
+import type { GradeRecord } from "../src/types/grade.ts";
 
 const NAMES = ["Aaron Appindangoye", "Abdelaziz Barrada", "Abdou Diallo", "Abel Hernandez"];
 const MORE_NAMES = ["Adam Lallana", "Adrian Mariappa", "Alan Dzagoev", "Alex Song"];
@@ -85,7 +86,7 @@ test("a stored witness keeps the samples its instance was drawn from", async () 
   if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
   const failed = { ok: false, error: { kind: "timeout", message: "late" } } as const;
   const witness = { instance, gold: { columns: [], rows: [] }, candidate: failed };
-  const grade: T.GradeRecord = {
+  const grade: GradeRecord = {
     ...{ runId, taskId, agent: "claude", augmentation: "raw" },
     ...{ track: "functional", difficulty: "hard", featureTags: [], detail: null },
     correctness: { stage: "strict_ex", error: "coincidental_fp", witness },
@@ -93,5 +94,5 @@ test("a stored witness keeps the samples its instance was drawn from", async () 
   };
   const file = path.join(root, "grades.jsonl");
   await writeGradeRecords(file, [grade]);
-  expect(await readGradeRecords(file)).toEqual([grade]);
+  expect(await readRunFile(root, "grades")).toEqual({ ok: true, value: [grade] });
 });

@@ -16,6 +16,7 @@ import type {
 import type { SandboxCommand, SandboxRunner, SandboxSpec } from "../src/types/sandbox.ts";
 import { isJsonObject } from "../src/types/json.ts";
 import { isTrialToken } from "../src/types.ts";
+import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -27,7 +28,7 @@ const toolNames = (body: unknown) =>
   [at(body, "tools")].flat().map((tool) => at(tool, "name") ?? at(at(tool, "function"), "name"));
 const failureOf = (run: Promise<unknown>) => run.then(() => "resolved", String);
 
-function usage(...counts: readonly number[]): T.ModelTokenUsage {
+function usage(...counts: readonly number[]): ModelTokenUsage {
   const [uncachedInputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0] = counts;
   const [, , , reasoningTokens = 0, outputTokens = 0, requestCount = 1, oneHour = 0] = counts;
   const input = { uncachedInputTokens, cacheReadTokens, cacheWriteTokens };
@@ -204,13 +205,14 @@ test("api-agent refuses a stdio MCP server", async () => {
 });
 
 const CLAUDE_TURN = `{"type":"assistant","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":5},"output_tokens":3}}}`;
-const HAIKU_TURN = `{"type":"assistant","message":{"id":"m2","model":"h","usage":{"input_tokens":1}}}`;
+// A negative count reads as zero.
+const HAIKU_TURN = `{"type":"assistant","message":{"id":"m2","model":"h","usage":{"input_tokens":1,"output_tokens":-4}}}`;
 const CODEX_TURN = `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":30,"reasoning_output_tokens":10}}`;
 const GEMINI_RESULT = `{"type":"result","stats":{"input_tokens":50,"cached":20,"output_tokens":7}}`;
 const GROK_USAGE = `{"type":"usage","messageId":"r1","usage":{"input_tokens":8,"output_tokens":4,"cache_read_input_tokens":3,"reasoning_tokens":9}}`;
 const PI_END = `{"type":"message_end","message":{"role":"assistant","model":"m-1","usage":{"input":9,"output":6,"cacheRead":4,"cacheWrite":1,"reasoning":2}}}`;
 const CLAUDE_USAGE = { "claude-x": usage(10, 5, 2, 0, 3, 1, 5), h: usage(1) };
-const STREAMS: Readonly<Record<string, readonly [string, T.UsageByModel]>> = {
+const STREAMS: Readonly<Record<string, readonly [string, UsageByModel]>> = {
   "claude-code": [[CLAUDE_TURN, CLAUDE_TURN, HAIKU_TURN].join("\n"), CLAUDE_USAGE],
   codex: [`${CODEX_TURN}\n${CODEX_TURN}`, { "m-1": usage(120, 80, 0, 20, 40, 2) }],
   "gemini-cli": [GEMINI_RESULT, { "m-1": usage(30, 20, 0, 0, 7) }],

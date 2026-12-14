@@ -3,8 +3,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
 import { isDbId, isTaskId } from "../types.ts";
-import { type Choices, decodeJson, isJsonObject } from "../types/json.ts";
-import { DIFFICULTIES, EXECUTION_PROFILES, SQL_FEATURE_TAGS, TRACK_IDS } from "../types/members.ts";
+import { encodeTaskManifest } from "../types/artifacts/tasks.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
 
@@ -75,14 +74,6 @@ export interface TrackIngest {
   readonly tasks: readonly TaskDraft[];
   readonly quarantined: readonly Quarantine[];
   readonly notes: readonly string[];
-}
-
-const DIALECTS: Choices<T.DialectId> = { postgres: true };
-
-function keysOf<K extends string>(choices: Choices<K>): readonly K[] {
-  const keys: K[] = [];
-  for (const key in choices) keys.push(key);
-  return keys;
 }
 
 export function brandTaskId(raw: string): T.TaskId {
@@ -303,99 +294,6 @@ export async function runChecked(context: IngestContext, spec: ProcessSpec): Pro
   if (!outcome.ok) throw new Error(`${spec.argv.join(" ")} failed: ${outcome.error}`);
 }
 
-class TaskDecodeError extends Error {
-  override readonly name = "TaskDecodeError";
-}
-
-const TASK_KEYS = [
-  "id",
-  "track",
-  "dbId",
-  "dialect",
-  "question",
-  "evidence",
-  "goldSql",
-  "baselineSql",
-  "difficulty",
-  "featureTags",
-  "efficiencyEligible",
-  "profiles",
-  "source",
-] as const;
-
-function encodeTask(task: T.TaskSpec): string {
-  const { repo, path: file, id } = task.source;
-  const ordered = TASK_KEYS.map(
-    (key) => [key, key === "source" ? { repo, path: file, id } : task[key]] as const,
-  );
-  return JSON.stringify(Object.fromEntries(ordered));
-}
-
-function get(record: object, key: string): unknown {
-  return Reflect.get(record, key);
-}
-
-function text(raw: unknown, field: string): string {
-  if (typeof raw !== "string") throw new TaskDecodeError(`field "${field}": expected a string`);
-  return raw;
-}
-
-function oneOf<K extends string>(raw: unknown, field: string, choices: Choices<K>): K {
-  const hit = keysOf(choices).find((key) => key === raw);
-  if (hit !== undefined) return hit;
-  throw new TaskDecodeError(`field "${field}": expected one of ${keysOf(choices).join("|")}`);
-}
-
-function listOf<V>(raw: unknown, field: string, item: (raw: unknown, field: string) => V): V[] {
-  if (!Array.isArray(raw)) throw new TaskDecodeError(`field "${field}": expected a list`);
-  return raw.map((entry: unknown) => item(entry, field));
-}
-
-function branded<B extends string>(raw: unknown, field: string, guard: (s: string) => s is B): B {
-  const value = text(raw, field);
-  if (!guard(value)) throw new TaskDecodeError(`field "${field}": invalid id ${value}`);
-  return value;
-}
-
-function decodeSource(raw: unknown): T.TaskSource {
-  if (!isJsonObject(raw)) throw new TaskDecodeError('field "source": expected an object');
-  const field = (key: string): string => text(get(raw, key), `source.${key}`);
-  return { repo: field("repo"), path: field("path"), id: field("id") };
-}
-
-function decodeTask(raw: unknown): T.TaskSpec {
-  if (!isJsonObject(raw)) throw new TaskDecodeError("expected a JSON object");
-  const extra = Object.keys(raw).find((key) => !TASK_KEYS.some((known) => known === key));
-  if (extra !== undefined) throw new TaskDecodeError(`field "${extra}": unexpected field`);
-  const nullable = (key: string): string | null => {
-    const value = get(raw, key);
-    return value === null ? null : text(value, key);
-  };
-  const efficiencyEligible = get(raw, "efficiencyEligible");
-  if (typeof efficiencyEligible !== "boolean") {
-    throw new TaskDecodeError('field "efficiencyEligible": expected a boolean');
-  }
-  const gold = listOf(get(raw, "goldSql"), "goldSql", text);
-  if (gold.length === 0) throw new TaskDecodeError('field "goldSql": expected at least one SQL');
-  return {
-    id: branded(get(raw, "id"), "id", isTaskId),
-    track: oneOf(get(raw, "track"), "track", TRACK_IDS),
-    dbId: branded(get(raw, "dbId"), "dbId", isDbId),
-    dialect: oneOf(get(raw, "dialect"), "dialect", DIALECTS),
-    question: text(get(raw, "question"), "question"),
-    evidence: nullable("evidence"),
-    goldSql: nonEmpty(gold, "goldSql"),
-    baselineSql: nullable("baselineSql"),
-    difficulty: oneOf(get(raw, "difficulty"), "difficulty", DIFFICULTIES),
-    featureTags: listOf(get(raw, "featureTags"), "featureTags", (v, f) =>
-      oneOf(v, f, SQL_FEATURE_TAGS),
-    ),
-    efficiencyEligible,
-    profiles: listOf(get(raw, "profiles"), "profiles", (v, f) => oneOf(v, f, EXECUTION_PROFILES)),
-    source: decodeSource(get(raw, "source")),
-  };
-}
-
 export function sha256Hex(data: string): string {
   return new Bun.CryptoHasher("sha256").update(data).digest("hex");
 }
@@ -404,31 +302,8 @@ export async function writeTaskManifest(
   file: string,
   tasks: readonly T.TaskSpec[],
 ): Promise<T.TaskManifest> {
-  const sorted = [...tasks].sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
-  const body = sorted.map((task) => `${encodeTask(task)}\n`).join("");
+  const { body, manifest } = encodeTaskManifest(tasks);
   await mkdir(path.dirname(file), { recursive: true });
   await Bun.write(file, body);
-  return { digestSha256: sha256Hex(body), tasks: sorted };
-}
-
-export async function readTaskManifest(file: string): Promise<T.Result<T.TaskManifest, string>> {
-  const body = await Bun.file(file).text();
-  const tasks: T.TaskSpec[] = [];
-  const seen = new Set<string>();
-  const lines = body.split("\n");
-  for (const [index, line] of lines.entries()) {
-    if (line === "" && index === lines.length - 1) continue;
-    try {
-      const decoded = decodeJson(line);
-      if (!decoded.ok) return { ok: false, error: `${file}:${index + 1}: ${decoded.error}` };
-      const task = decodeTask(decoded.value);
-      if (seen.has(task.id)) throw new TaskDecodeError(`field "id": duplicate task ${task.id}`);
-      seen.add(task.id);
-      tasks.push(task);
-    } catch (error) {
-      if (!(error instanceof TaskDecodeError)) throw error;
-      return { ok: false, error: `${file}:${index + 1}: ${error.message}` };
-    }
-  }
-  return { ok: true, value: { digestSha256: sha256Hex(body), tasks } };
+  return manifest;
 }

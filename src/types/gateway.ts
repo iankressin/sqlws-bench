@@ -1,13 +1,5 @@
-import type {
-  AccessMode,
-  DbId,
-  DialectId,
-  GateError,
-  ProviderId,
-  Result,
-  TrialLedger,
-  TrialToken,
-} from "../types.ts";
+import type { AccessMode, DbId, DialectId, ProviderId, Result, TrialToken } from "../types.ts";
+import type { GateError, TrialLedger } from "./ledger.ts";
 
 export type AnthropicCredential =
   | { readonly kind: "api_key"; readonly key: string }

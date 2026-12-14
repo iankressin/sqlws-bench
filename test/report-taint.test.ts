@@ -4,6 +4,9 @@ import { buildReportStats, type GradedTrial, type ReportStats } from "../src/rep
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isRunId, isTaskId } from "../src/types.ts";
+import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
+import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
+import type { TrialRecord } from "../src/types/trial.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -11,10 +14,10 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 }
 
 const RUN = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
-const VERIFIED: T.Correctness = { stage: "verified_ex" };
-const EXEC_ERROR: T.Correctness = { stage: "submitted", error: "exec_error" };
-const EGRESS: T.TaintReason = { kind: "blocked_egress", detail: "example.com:443" };
-const FORGED: T.TaintReason = { kind: "unauthorized_model", detail: "request for opus" };
+const VERIFIED: Correctness = { stage: "verified_ex" };
+const EXEC_ERROR: Correctness = { stage: "submitted", error: "exec_error" };
+const EGRESS: TaintReason = { kind: "blocked_egress", detail: "example.com:443" };
+const FORGED: TaintReason = { kind: "unauthorized_model", detail: "request for opus" };
 const LEADERBOARD = "Main leaderboard (wire_verified)";
 const CONFIG: RunConfigSnapshot = {
   runId: RUN,
@@ -36,15 +39,15 @@ interface Spec {
   readonly agent: string;
   readonly task: string;
   readonly track?: T.TrackId;
-  readonly correctness: T.Correctness;
-  readonly efficiency?: T.EfficiencyGrade;
-  readonly taint?: readonly T.TaintReason[];
+  readonly correctness: Correctness;
+  readonly efficiency?: EfficiencyGrade;
+  readonly taint?: readonly TaintReason[];
 }
 
 function graded(spec: Spec): GradedTrial {
   const key = { runId: RUN, taskId: brand(isTaskId, spec.task), agent: spec.agent };
   const keyed = { ...key, augmentation: "raw" };
-  const ledger: T.TrialLedger = {
+  const ledger: TrialLedger = {
     usageByModel: {},
     trajectory: [],
     ttfsMs: 500,
@@ -54,7 +57,7 @@ function graded(spec: Spec): GradedTrial {
     submission: { kind: "sealed", sql: "SELECT 1" },
     taintReasons: spec.taint ?? [],
   };
-  const trial: T.TrialRecord = {
+  const trial: TrialRecord = {
     ...keyed,
     statsProvenance: "wire_verified",
     startedAtIso: CONFIG.startedAtIso,
@@ -62,7 +65,7 @@ function graded(spec: Spec): GradedTrial {
     ledger,
     cost: { kind: "priced", usd: 0.01 },
   };
-  const grade: T.GradeRecord = {
+  const grade: GradeRecord = {
     ...keyed,
     track: spec.track ?? "functional",
     difficulty: "simple",
@@ -76,7 +79,7 @@ function graded(spec: Spec): GradedTrial {
 
 function report(rows: readonly GradedTrial[]): ReportStats {
   const result = buildReportStats(
-    CONFIG,
+    [CONFIG],
     rows.map((row) => row.trial),
     rows.map((row) => row.grade),
   );

@@ -1,16 +1,26 @@
-import os from "node:os";
 import path from "node:path";
 import * as Config from "./config.ts";
+import {
+  CommandError,
+  at,
+  loadSettings,
+  pick,
+  runTool,
+  withDatabase,
+  type Cli,
+  type CliPorts,
+  type Command,
+} from "./cli/context.ts";
 import { parseHostEnv, requireCredentials } from "./config/host-env.ts";
-import { createDownloader, createProcessRunner, readTaskManifest } from "./corpus/manifest.ts";
+import { createDownloader, createProcessRunner } from "./corpus/manifest.ts";
 import { prepareCorpus } from "./corpus/prepare.ts";
 import { loadScorerPairs } from "./corpus/scorer-cases.ts";
 import { EXPLORATORY_EXEC_CAPS } from "./gateway/db-gate.ts";
 import { ensureMitmCa } from "./gateway/mitm-ca.ts";
-import { type GatewayOptions, startGatewayServer, UPSTREAM_BASES } from "./gateway/server.ts";
+import { startGatewayServer, UPSTREAM_BASES } from "./gateway/server.ts";
 import { gradeRun, verifyScorerAgainstCorpus } from "./grader/pipeline.ts";
-import { readGradeRecords } from "./grader/grade-records.ts";
-import { openRunDir, readDbSettings, readRunConfig, RUN_FILES } from "./grader/run-files.ts";
+import { openRunDir, readDbSettings, readRunFile, RUN_FILES } from "./grader/run-files.ts";
+import { readJoinedRuns } from "./grader/run-loader.ts";
 import { probeHarnessVersions } from "./harnesses/cli-presets.ts";
 import * as Trials from "./harnesses/trial-runner.ts";
 import { renderHtml } from "./report/html.ts";
@@ -21,10 +31,10 @@ import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
 import type * as T from "./types.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
-import type { SandboxRunner } from "./types/sandbox.ts";
 import { isRunId, isTrialToken } from "./types.ts";
 import { isMember } from "./types/json.ts";
 import { GATE_ENDPOINTS } from "./types/members.ts";
+import type { UsageByModel } from "./types/usage.ts";
 
 const USAGE = `Usage: sqlbench <command> [flags]
   prepare [--corpus-dir ../corpus] [--tracks 1,2,3,4]
@@ -33,96 +43,23 @@ const USAGE = `Usage: sqlbench <command> [flags]
   run --agents <list> [--profile smoke|core|full] [--augmentation raw|<name>]
       [--mode live-db|schema-only] [--concurrency 4] [--resume <run-dir>] [--allow-unproxied-oauth]
   grade --run <run-dir> [--compare-runs <dir,...>]
-  report --run <run-dir>
+  report --run <run-dir> [--compare-runs <dir,...>]
   query|explain|submit <sql> or -f <file>, inside a sandbox`;
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
-const TASKS_FILE = "data/tasks.jsonl";
+const DATA_DIR = "data";
+const TASKS_FILE = path.join(DATA_DIR, RUN_FILES.tasks);
 const RUNS_DIR = "runs";
 const CORPUS_CACHE_DIR = ".cache/corpus";
 const SCORER_CACHE_DIR = ".cache/scorer";
 const GATEWAY_CACHE_DIR = ".cache/gateway";
 const GATE_BINARY_DIR = ".cache/sandbox";
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
-const MAX_PROCESS_ERROR_CHARS = 2_000;
 const NOT_USED = "not used";
 // The bundle digest depends on the profile alone, so one materialization with this token reads it.
 const DIGEST_TOKEN = `trial_${"0".repeat(32)}`;
 const CLOCK: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
-
-type Database = { readonly adapter: T.DialectAdapter; readonly admin: T.DatabaseAdmin };
-
-// rootDir holds the three TOML files, data/, runs/ and .cache/.
-export interface CliPorts {
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly rootDir: string;
-  readonly fetch: T.FetchFn;
-  readonly exec: typeof Sbx.execHostTool;
-  readonly sandbox: SandboxRunner;
-  readonly upstreamBases: GatewayOptions["upstreamBases"];
-  readonly openDatabase: (db: T.DialectConnectionConfig) => Promise<Database>;
-  readonly interrupt: AbortSignal;
-}
-
-interface Cli extends CliPorts {
-  readonly write: (line: string) => void;
-}
-type Command<K extends Config.CliCommand["kind"]> = Extract<Config.CliCommand, { kind: K }>;
-
-// An expected refusal: runCli prints the message and exits 1 without a stack trace.
-class CommandError extends Error {
-  override readonly name = "CommandError";
-}
-
-const at = (cli: Cli, ...parts: readonly string[]): string => path.resolve(cli.rootDir, ...parts);
-
-async function loadSettings(cli: Cli) {
-  const read = (name: string): Promise<Uint8Array> => Bun.file(at(cli, name)).bytes();
-  const text = async (name: string): Promise<string> => new TextDecoder().decode(await read(name));
-  const pricingBytes = await read("pricing.toml");
-  const roots = { baseDir: at(cli), homeDir: os.homedir() };
-  return {
-    ...Config.parseAgentsToml(await text("agents.toml")),
-    profiles: Config.parseProfilesToml(await text("profiles.toml"), roots),
-    pricing: Config.parsePricingToml(new TextDecoder().decode(pricingBytes)),
-    pricingSha256: new Bun.CryptoHasher("sha256").update(pricingBytes).digest("hex"),
-  };
-}
-
-function pick<V extends { readonly name: string }>(
-  known: readonly V[],
-  names: readonly string[],
-  flag: string,
-): V[] {
-  return names.map((name) => {
-    const hit = known.find((item) => item.name === name);
-    if (hit !== undefined) return hit;
-    const listed = known.map((item) => item.name).join(", ");
-    throw new Config.ConfigError(`argv: --${flag}: expected one of ${listed}, got "${name}"`);
-  });
-}
-
-async function withDatabase<V>(cli: Cli, work: (db: Database) => Promise<V>): Promise<V> {
-  const { db } = parseHostEnv(cli.env);
-  if (db === null) {
-    const names = "BENCH_PG_ADMIN_URL and BENCH_PG_READONLY_URL";
-    throw new Config.ConfigError(`env: ${names}: expected both database URLs, got neither`);
-  }
-  const database = await cli.openDatabase(db);
-  try {
-    return await work(database);
-  } finally {
-    await Promise.all([database.adapter.close(), database.admin.close()]);
-  }
-}
-
-async function runTool(cli: Cli, argv: readonly string[], timeoutMs: number): Promise<string> {
-  const result = await cli.exec({ argv, cwd: at(cli), timeoutMs });
-  if (result.exitCode === 0) return result.stdout.trim();
-  const detail = result.stderr.trim().slice(-MAX_PROCESS_ERROR_CHARS);
-  throw new CommandError(`${argv.join(" ")} exited ${result.exitCode}: ${detail}`);
-}
 
 async function prepare(command: Command<"prepare">, cli: Cli): Promise<number> {
   const options = {
@@ -163,18 +100,17 @@ async function setupSandboxes(command: Command<"setup-sandboxes">, cli: Cli): Pr
 
 async function verifyScorer(command: Command<"verify-scorer">, cli: Cli): Promise<number> {
   const options = { corpusDir: at(cli, command.corpusDir), cacheDir: at(cli, SCORER_CACHE_DIR) };
-  const { tallies, provenDatasets } = await withDatabase(cli, async (db) => {
+  const tallies = await withDatabase(cli, async (db) => {
     const loaded = await loadScorerPairs(options, db);
     for (const note of loaded.notes) cli.write(`note: ${note}`);
-    const judged = await verifyScorerAgainstCorpus(loaded.pairs, db.adapter);
-    return { tallies: judged, provenDatasets: loaded.provenDatasets };
+    return verifyScorerAgainstCorpus(loaded.pairs, db.adapter);
   });
   let sound = true;
-  for (const { dataset, refutedEquivalent, ...counts } of tallies) {
+  for (const { dataset, proven, refutedEquivalent, ...counts } of tallies) {
     const unsoundRefutations = refutedEquivalent.length;
     cli.write(`${dataset}: ${JSON.stringify({ unsoundRefutations, ...counts })}`);
     for (const id of refutedEquivalent) cli.write(`${dataset}: refuted equivalent pair ${id}`);
-    if (provenDatasets.includes(dataset) && unsoundRefutations > 0) sound = false;
+    if (proven && unsoundRefutations > 0) sound = false;
   }
   return sound ? EXIT_OK : EXIT_FAILED;
 }
@@ -183,11 +119,11 @@ async function selectRun(command: Command<"run">, cli: Cli) {
   const settings = await loadSettings(cli);
   const presets = pick(settings.agents, command.agents, "agents");
   const [profile] = pick(settings.profiles, [command.augmentation], "augmentation");
-  if (!(await Bun.file(at(cli, TASKS_FILE)).exists())) {
-    throw new CommandError(`${TASKS_FILE} is missing; run sqlbench prepare first`);
+  const manifest = await readRunFile(at(cli, DATA_DIR), "tasks");
+  if (!manifest.ok) {
+    const next = manifest.error.kind === "missing_file" ? "first" : "again";
+    throw new CommandError(`${manifest.error.message}; run sqlbench prepare ${next}`);
   }
-  const manifest = await readTaskManifest(at(cli, TASKS_FILE));
-  if (!manifest.ok) throw new CommandError(`${manifest.error}; run sqlbench prepare again`);
   const tasks = manifest.value.tasks.filter((task) => task.profiles.includes(command.profile));
   const [firstPreset, firstTask] = [presets[0], tasks[0]];
   if (profile === undefined || firstPreset === undefined || firstTask === undefined) {
@@ -273,7 +209,6 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
         runsDir: at(cli, RUNS_DIR),
         tasksFile: at(cli, TASKS_FILE),
         fresh,
-        readTrials: Trials.readTrialRecords,
       });
       if (!opened.ok) throw new Config.ConfigError(`argv: --resume: ${opened.error}`);
       const plan = opened.value;
@@ -290,7 +225,7 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
         gateway,
         harness: Trials.createAgentHarness(cli.sandbox, cli.fetch),
         clock: CLOCK,
-        costOf: (usage: T.UsageByModel) => Config.computeCostUsd(usage, settings.pricing),
+        costOf: (usage: UsageByModel) => Config.computeCostUsd(usage, settings.pricing),
         append: Trials.createTrialAppender(path.join(plan.dir, RUN_FILES.trials)),
       };
       const records = await Trials.runTrials(jobs, trialPorts, {
@@ -320,8 +255,6 @@ async function grade(command: Command<"grade">, cli: Cli): Promise<number> {
       adapter,
       clock: CLOCK,
       compareRunDirs: command.compareRunDirs.map((dir) => at(cli, dir)),
-      readManifest: readTaskManifest,
-      readTrials: Trials.readTrialRecords,
     }),
   );
   if (!result.ok) throw new CommandError(`${result.error.kind}: ${result.error.message}`);
@@ -338,11 +271,10 @@ async function grade(command: Command<"grade">, cli: Cli): Promise<number> {
 
 async function report(command: Command<"report">, cli: Cli): Promise<number> {
   const runDir = at(cli, command.runDir);
-  const config = await readRunConfig(path.join(runDir, RUN_FILES.config));
-  const trials = await Trials.readTrialRecords(path.join(runDir, RUN_FILES.trials));
-  const grades = await readGradeRecords(path.join(runDir, RUN_FILES.grades));
-  if (grades === null) throw new CommandError(`${runDir} has no grades; run sqlbench grade first`);
-  const stats = buildReportStats(config, trials, grades);
+  const compared = command.compareRunDirs.map((dir) => at(cli, dir));
+  const joined = await readJoinedRuns(runDir, compared);
+  if (!joined.ok) throw new CommandError(`${joined.error.kind}: ${joined.error.message}`);
+  const stats = buildReportStats(joined.value.configs, joined.value.trials, joined.value.grades);
   if (!stats.ok) throw new CommandError(`${stats.error.kind}: ${JSON.stringify(stats.error.key)}`);
   await Bun.write(path.join(runDir, "report.md"), renderMarkdown(stats.value));
   await Bun.write(path.join(runDir, "report.html"), renderHtml(stats.value));

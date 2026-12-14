@@ -3,6 +3,7 @@ import * as funnel from "../src/grader/anti-cheat.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import * as counterexample from "../src/grader/counterexample.ts";
 import * as T from "../src/types.ts";
+import type { Correctness, CounterexampleWitness, MismatchCategory } from "../src/types/grade.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -42,7 +43,7 @@ function rows(spec: string): T.CanonicalTable {
 const key = (outputIndex: number | null) => ({ outputIndex, descending: true, nullsFirst: false });
 
 const CUT_OFF = "column mapping search cut off after 250000 row comparisons";
-type Expected = "strict" | "relaxed" | T.MismatchCategory | `${T.MismatchCategory}, cut off`;
+type Expected = "strict" | "relaxed" | MismatchCategory | `${MismatchCategory}, cut off`;
 function outcome(result: ReturnType<typeof compareTables>): Expected {
   if (result.strictEx) return "strict";
   if (result.relaxedEx) return "relaxed";
@@ -267,7 +268,7 @@ test.each(AUDIT_CASES)("auditSubmission: %s", (_name, submission, expected) => {
 });
 
 type Outcome = counterexample.CounterexampleOutcome;
-const WITNESS: T.CounterexampleWitness = { instance: [], gold: ALICE, candidate: ok(rows("Bob")) };
+const WITNESS: CounterexampleWitness = { instance: [], gold: ALICE, candidate: ok(rows("Bob")) };
 const REFUTED: Outcome = { kind: "refuted", witness: WITNESS, notes: [] };
 const survived = (instancesChecked: number): Outcome => ({ kind: "survived", instancesChecked });
 const unjudged = (reason: string): Outcome => ({ kind: "not_applicable", reason });
@@ -279,12 +280,12 @@ const got = (spec: string): funnel.FunnelEvidence => ran({ ...HONEST, table: row
 const crashed = (kind: T.DbError["kind"]): funnel.FunnelEvidence => {
   return { reached: "exec_failed", error: { kind, message: `${kind}!` } };
 };
-const mismatch = (error: T.MismatchCategory, relaxedEx = false): T.Correctness => {
+const mismatch = (error: MismatchCategory, relaxedEx = false): Correctness => {
   return { stage: "exec_valid", error, relaxedEx };
 };
-const strict = (error: AuditFailure): T.Correctness => ({ stage: "strict_ex", error });
-const VERIFIED: T.Correctness = { stage: "verified_ex" };
-const FLUKE: T.Correctness = { stage: "strict_ex", error: "coincidental_fp", witness: WITNESS };
+const strict = (error: AuditFailure): Correctness => ({ stage: "strict_ex", error });
+const VERIFIED: Correctness = { stage: "verified_ex" };
+const FLUKE: Correctness = { stage: "strict_ex", error: "coincidental_fp", witness: WITNESS };
 const SECOND_GOLD: Submission = { ...HONEST, golds: [{ ...GOLD, table: rows("Bob") }, GOLD] };
 const SORTED = { ast: ast("author", "", [key(0)]), table: rows("A; B") };
 const UNSORTED: Submission = { ...HONEST, table: rows("B; A"), golds: [SORTED] };
@@ -295,7 +296,7 @@ const UNORDERED = "rows match as a multiset but break the gold ORDER BY";
 const FAN_OUT = "distinct rows agree but gold has 1 rows, predicted has 2";
 
 // A null grade means the funnel still awaits the counterexample check.
-type FunnelCase = readonly [string, funnel.FunnelEvidence, T.Correctness | null, string?];
+type FunnelCase = readonly [string, funnel.FunnelEvidence, Correctness | null, string?];
 const FUNNEL_CASES: readonly FunnelCase[] = [
   ["no submission", { reached: "no_submission" }, { stage: "none", error: "no_submission" }],
   ["a rejected parse", { reached: "parse_rejected" }, { stage: "none", error: "parse_rejected" }],
@@ -398,7 +399,7 @@ const QUERIES: Readonly<Record<string, (db: Db) => T.Result<T.CanonicalTable, T.
   special: (db) => ok(authors(db, ["7"]).rows.length > 0 ? ALICE : wrote1999(db)),
 };
 const evaluator: Parameters<typeof counterexample.findCounterexample>[0] = {
-  evalOnSyntheticInstance: (db, sqls) => {
+  evalOnSyntheticInstance: (_dbId, db, sqls) => {
     const kept = sqls.filter((sql) => sql !== "dropped");
     const results = kept.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
     return Promise.resolve(has(db, "vault") ? fail("runtime") : ok(results));

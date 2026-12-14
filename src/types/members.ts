@@ -2,8 +2,6 @@ import type {
   AccessMode,
   Difficulty,
   ExecutionProfile,
-  GateEndpoint,
-  GateError,
   ProviderId,
   SqlFeatureTag,
   TrackId,
@@ -11,6 +9,7 @@ import type {
 import type { AnthropicCredential } from "./gateway.ts";
 import type { ApiStyle, CliHarnessId } from "./harness.ts";
 import type { Choices } from "./json.ts";
+import type { GateEndpoint, GateError } from "./ledger.ts";
 
 export const TRACK_IDS: Choices<TrackId> = {
   functional: true,

@@ -7,6 +7,7 @@ import type {
   SqlLiteral,
   SqlRejection,
 } from "../../types.ts";
+import { isJsonList, isJsonObject } from "../../types/json.ts";
 import { environmentRead, type UseKind } from "./environment.ts";
 
 type AstRecord = Readonly<Record<string, unknown>>;
@@ -103,16 +104,8 @@ const clauseFrame = (context: LiteralContext): Frame => {
 };
 const ROOT_FRAME = clauseFrame("other");
 
-export function isRecord(value: unknown): value is AstRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isList(value: unknown): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
 export function field(value: unknown, key: string): unknown {
-  return isRecord(value) ? value[key] : undefined;
+  return isJsonObject(value) ? value[key] : undefined;
 }
 
 function stringNode(value: unknown): string | null {
@@ -121,12 +114,12 @@ function stringNode(value: unknown): string | null {
 }
 
 function lastName(names: unknown): string | null {
-  return isList(names) ? stringNode(names.at(-1)) : null;
+  return isJsonList(names) ? stringNode(names.at(-1)) : null;
 }
 
 function columnFields(value: unknown): readonly unknown[] {
   const fields = field(field(value, "ColumnRef"), "fields");
-  return isList(fields) ? fields : [];
+  return isJsonList(fields) ? fields : [];
 }
 
 function columnRefName(value: unknown): string | null {
@@ -134,13 +127,13 @@ function columnRefName(value: unknown): string | null {
 }
 
 function collect(value: unknown, frame: Frame, out: AstNode[]): void {
-  if (isList(value)) {
+  if (isJsonList(value)) {
     for (const item of value) collect(item, frame, out);
     return;
   }
-  if (!isRecord(value)) return;
+  if (!isJsonObject(value)) return;
   for (const [key, child] of Object.entries(value)) {
-    if (/^[A-Z]/.test(key) && isRecord(child)) visitNode(key, child, frame, out);
+    if (/^[A-Z]/.test(key) && isJsonObject(child)) visitNode(key, child, frame, out);
     else collect(child, frame, out);
   }
 }
@@ -150,7 +143,7 @@ function visitNode(tag: string, body: AstRecord, frame: Frame, out: AstNode[]): 
   for (const [key, child] of Object.entries(body)) {
     const childFrame = frameForField(tag, key, body, frame);
     const untaggedTag = UNTAGGED_FIELD_TAGS.get(`${tag}.${key}`);
-    if (untaggedTag !== undefined && isRecord(child))
+    if (untaggedTag !== undefined && isJsonObject(child))
       visitNode(untaggedTag, child, childFrame, out);
     else collect(child, childFrame, out);
   }
@@ -264,7 +257,7 @@ function referencedTables(nodes: readonly AstNode[]): string[] {
 
 function constLiteral(body: AstRecord): Pick<SqlLiteral, "kind" | "text"> {
   if (body["isnull"] === true) return { kind: "null", text: "NULL" };
-  if (isRecord(body["ival"])) {
+  if (isJsonObject(body["ival"])) {
     // The protobuf encoding omits zero, so 0 arrives as an empty ival object.
     const value = body["ival"]["ival"];
     return { kind: "integer", text: typeof value === "number" ? String(value) : "0" };
@@ -273,7 +266,7 @@ function constLiteral(body: AstRecord): Pick<SqlLiteral, "kind" | "text"> {
   if (typeof decimal === "string") {
     return { kind: /^-?\d+$/.test(decimal) ? "integer" : "decimal", text: decimal };
   }
-  if (isRecord(body["boolval"])) {
+  if (isJsonObject(body["boolval"])) {
     return { kind: "boolean", text: field(body["boolval"], "boolval") === true ? "true" : "false" };
   }
   const text = field(body["sval"], "sval") ?? field(body["bsval"], "bsval");
@@ -291,7 +284,7 @@ function joinCount(nodes: readonly AstNode[]): number {
   for (const { tag, body } of nodes) {
     if (tag === "JoinExpr") joins += 1;
     const from = body["fromClause"];
-    if (tag === "SelectStmt" && isList(from)) joins += Math.max(0, from.length - 1);
+    if (tag === "SelectStmt" && isJsonList(from)) joins += Math.max(0, from.length - 1);
   }
   return joins;
 }

@@ -1,6 +1,7 @@
-import type { GateEndpoint, ProviderId } from "../types.ts";
+import type { ProviderId } from "../types.ts";
 import { isMember } from "./json.ts";
 import { GATE_ENDPOINTS } from "./members.ts";
+import type { GateEndpoint } from "./ledger.ts";
 
 export type GatewayPath =
   | { readonly kind: "db"; readonly token: string; readonly endpoint: GateEndpoint | null }

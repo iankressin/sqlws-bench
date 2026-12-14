@@ -1,7 +1,8 @@
 import type { SQL } from "bun";
 import type { ExplainResult, PlanWarning, ProfileOptions, WorkMetrics } from "../../types.ts";
 import { type DbResult, elapsedMs, inReadOnlyQuery } from "./driver.ts";
-import { field, isList, isRecord } from "./parser.ts";
+import { isJsonList, isJsonObject } from "../../types/json.ts";
+import { field } from "./parser.ts";
 
 type PlanNode = Readonly<Record<string, unknown>>;
 interface PlanRun {
@@ -20,7 +21,7 @@ const TEMP_COUNTERS = ["Temp Read Blocks", "Temp Written Blocks"];
 
 function childPlans(node: PlanNode): PlanNode[] {
   const plans = node["Plans"];
-  return isList(plans) ? plans.filter(isRecord) : [];
+  return isJsonList(plans) ? plans.filter(isJsonObject) : [];
 }
 
 function planNodes(node: PlanNode): PlanNode[] {
@@ -56,10 +57,10 @@ function median(values: readonly number[]): number {
 }
 
 function parsePlanRun(document: unknown): PlanRun {
-  const top = isList(document) ? document[0] : undefined;
+  const top = isJsonList(document) ? document[0] : undefined;
   const root = field(top, "Plan");
   const execMs = field(top, "Execution Time");
-  if (!isRecord(root) || typeof execMs !== "number") {
+  if (!isJsonObject(root) || typeof execMs !== "number") {
     throw new Error("EXPLAIN (ANALYZE, FORMAT JSON) returned no Plan or Execution Time");
   }
   return { root, execMs };

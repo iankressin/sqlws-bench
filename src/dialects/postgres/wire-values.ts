@@ -1,6 +1,6 @@
 import type { CanonicalValue } from "../../types.ts";
 import { canonicalInterval } from "./interval.ts";
-import { isList, isRecord } from "./parser.ts";
+import { isJsonList, isJsonObject } from "../../types/json.ts";
 
 type CanonicalKind = CanonicalValue["kind"];
 
@@ -93,7 +93,7 @@ function canonicalJsonNumber(text: string): string {
 // JSON.parse would turn numbers into doubles, so the reviver keeps each number's source text.
 function readJson(text: string): unknown {
   return JSON.parse(text, (_key: string, value: unknown, context?: unknown): unknown => {
-    const source = isRecord(context) ? context["source"] : undefined;
+    const source = isJsonObject(context) ? context["source"] : undefined;
     const isNumber = typeof source === "string" && /^-?\d/.test(source);
     return isNumber ? new JsonNumber(canonicalJsonNumber(source)) : value;
   });
@@ -101,8 +101,8 @@ function readJson(text: string): unknown {
 
 function canonicalJson(value: unknown): string {
   if (value instanceof JsonNumber) return value.text;
-  if (isList(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (!isRecord(value)) return JSON.stringify(value);
+  if (isJsonList(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (!isJsonObject(value)) return JSON.stringify(value);
   const keys = Object.keys(value).sort((a, b) => (a < b ? -1 : 1));
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
 }

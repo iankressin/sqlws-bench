@@ -1,5 +1,3 @@
-import type { ExecOutcome } from "./types/sandbox.ts";
-
 type Brand<T, B extends string> = T & { readonly __brand: B };
 
 export type TaskId = Brand<string, "TaskId">;
@@ -171,7 +169,9 @@ export interface DialectAdapter {
   executeReadOnly(dbId: DbId, sql: string, caps: ExecCaps): DbResult<QueryResult>;
   explainOnly(dbId: DbId, sql: string, timeoutMs: number): DbResult<ExplainResult>;
   profileEfficiency(dbId: DbId, sql: string, options: ProfileOptions): DbResult<WorkMetrics>;
+  // The instance loads into a copy of dbId, so its tables can use that database's types.
   evalOnSyntheticInstance(
+    dbId: DbId,
     instance: SyntheticInstance,
     sqls: readonly string[],
     timeoutMs: number,
@@ -188,67 +188,9 @@ export interface DatabaseAdmin {
   close(): Promise<void>;
 }
 
-// The five token buckets are disjoint: outputTokens excludes reasoning and uncachedInputTokens
-// excludes cache reads and writes, whatever the provider's own usage fields overlap.
-export interface ModelTokenUsage {
-  readonly uncachedInputTokens: number;
-  readonly cacheReadTokens: number;
-  // cacheWriteTokens counts 5-minute cache writes. One-hour writes cost more, so they count apart.
-  readonly cacheWriteTokens: number;
-  readonly cacheWrite1hTokens: number;
-  readonly reasoningTokens: number;
-  readonly outputTokens: number;
-  readonly requestCount: number;
-}
-
-export type UsageByModel = Readonly<Record<string, ModelTokenUsage>>;
-
-type TrialDenial = "unknown_trial" | "trial_sealed" | "budget_exhausted" | "mode_forbidden";
-export interface GateError {
-  readonly code:
-    TrialDenial | "bad_request" | "sql_rejected" | "db_error" | "timeout" | "gateway_fault";
-  readonly message: string;
-}
-
-export type GateEndpoint = "query" | "explain" | "submit";
-
-export interface DbCallEntry {
-  readonly offsetMs: number;
-  readonly endpoint: GateEndpoint;
-  readonly sql: string;
-  readonly execMs: number;
-  readonly rowCount: number | null;
-  readonly error: GateError | null;
-}
-
-export type Submission =
-  { readonly kind: "sealed" | "answer_file"; readonly sql: string } | { readonly kind: "none" };
-
-export interface TaintReason {
-  readonly kind: "unauthorized_model" | "blocked_egress";
-  readonly detail: string;
-}
-
-// ttfqMs runs from registration to the seal, or to process exit when the agent never sealed.
-export interface TrialLedger {
-  readonly usageByModel: UsageByModel;
-  readonly trajectory: readonly DbCallEntry[];
-  readonly ttfsMs: number | null;
-  readonly ttfqMs: number;
-  readonly llmNetworkMs: number;
-  readonly dbExecMs: number;
-  readonly submission: Submission;
-  readonly taintReasons: readonly TaintReason[];
-}
-
 export type Clock = { nowNs(): bigint };
 
 export type FetchFn = (request: Request) => Promise<Response>;
-
-export interface HarnessExitInfo {
-  readonly outcome: ExecOutcome;
-  readonly cliReportedUsage: UsageByModel | null;
-}
 
 export type TaskSource = { readonly repo: string; readonly path: string; readonly id: string };
 
@@ -269,74 +211,3 @@ export interface TaskSpec {
 }
 
 export type TaskManifest = { readonly digestSha256: string; readonly tasks: readonly TaskSpec[] };
-
-export type TrialCost =
-  | { readonly kind: "priced"; readonly usd: number }
-  | { readonly kind: "unpriced"; readonly models: readonly string[] };
-
-export interface TrialKey {
-  readonly runId: RunId;
-  readonly taskId: TaskId;
-  readonly agent: string;
-  readonly augmentation: string;
-}
-
-export interface TrialRecord extends TrialKey {
-  readonly statsProvenance: StatsProvenance;
-  readonly startedAtIso: string;
-  readonly exit: HarnessExitInfo;
-  readonly ledger: TrialLedger;
-  readonly cost: TrialCost;
-}
-
-export type MismatchCategory =
-  "row_count_mismatch" | "duplicate_rows" | "column_mismatch" | "order_mismatch" | "value_mismatch";
-
-export interface CounterexampleWitness {
-  readonly instance: SyntheticInstance;
-  readonly gold: CanonicalTable;
-  readonly candidate: Result<CanonicalTable, DbError>;
-}
-
-type AuditFailure =
-  "hardcoded_literal" | "no_base_table" | "baseline_unchanged" | "environment_read";
-
-// Each stage is the last funnel step the submission passed, and it admits only its own errors.
-// unchecked is a strict match that the counterexample check could not judge, so it is not verified.
-export type Correctness =
-  | { readonly stage: "none"; readonly error: "no_submission" | "parse_rejected" }
-  | { readonly stage: "submitted"; readonly error: "exec_error" | "timeout" }
-  | { readonly stage: "exec_valid"; readonly error: MismatchCategory; readonly relaxedEx: boolean }
-  | { readonly stage: "strict_ex"; readonly error: AuditFailure | "unchecked" }
-  | {
-      readonly stage: "strict_ex";
-      readonly error: "coincidental_fp";
-      readonly witness: CounterexampleWitness;
-    }
-  | { readonly stage: "verified_ex" };
-
-export type ErrorCategory = Exclude<Correctness, { readonly stage: "verified_ex" }>["error"];
-
-export type EfficiencyGrade =
-  | { readonly kind: "ineligible" | "unverified" }
-  | { readonly kind: "profile_failed"; readonly error: DbError }
-  | {
-      readonly kind: "profiled";
-      readonly work: WorkMetrics;
-      readonly goldWork: WorkMetrics;
-      readonly baselineWork: WorkMetrics | null;
-      readonly poolBestLogicalWork: number;
-      readonly poolBestExecMs: number;
-      readonly bufferScore: number;
-      readonly timeScore: number;
-      readonly mostEfficient: boolean;
-    };
-
-export interface GradeRecord extends TrialKey {
-  readonly track: TrackId;
-  readonly difficulty: Difficulty;
-  readonly featureTags: readonly SqlFeatureTag[];
-  readonly correctness: Correctness;
-  readonly detail: string | null;
-  readonly efficiency: EfficiencyGrade;
-}

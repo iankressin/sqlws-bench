@@ -1,14 +1,11 @@
-import type * as T from "../types.ts";
+import { isTainted, type TrialRecord } from "../types/trial.ts";
+import type { Correctness, EfficiencyGrade, GradeRecord } from "../types/grade.ts";
 
-type Graded = { readonly trial: T.TrialRecord; readonly grade: T.GradeRecord };
+type Graded = { readonly trial: TrialRecord; readonly grade: GradeRecord };
 
 export const TAINTED = "tainted";
-const NO_STAGE: T.Correctness = { stage: "none", error: "no_submission" };
-const UNVERIFIED: T.EfficiencyGrade = { kind: "unverified" };
-
-export function isTainted(trial: T.TrialRecord): boolean {
-  return trial.ledger.taintReasons.length > 0;
-}
+const NO_STAGE: Correctness = { stage: "none", error: "no_submission" };
+const UNVERIFIED: EfficiencyGrade = { kind: "unverified" };
 
 // The agent chooses which trials to taint, so dropping them would shrink its denominators. A
 // tainted trial instead counts as a failure: no funnel stage, 0 where efficiency was eligible.

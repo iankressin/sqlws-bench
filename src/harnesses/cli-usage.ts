@@ -1,9 +1,14 @@
-import type * as T from "../types.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
+import {
+  addTokenBuckets,
+  NO_USAGE,
+  type TokenBuckets,
+  tokenCount,
+  type ModelTokenUsage,
+  type UsageByModel,
+} from "../types/usage.ts";
 
 const MAX_STREAM_LINE_CHARS = 4 * 1024 * 1024;
-
-type TokenBuckets = Omit<T.ModelTokenUsage, "requestCount">;
 
 interface UsageFrame {
   readonly key: string;
@@ -17,11 +22,6 @@ export type FrameReader = (
   presetModel: string,
 ) => UsageFrame | null;
 
-function count(source: unknown, key: string): number {
-  const value = isJsonObject(source) ? source[key] : undefined;
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-}
-
 function text(source: unknown, key: string): string | null {
   const value = isJsonObject(source) ? source[key] : undefined;
   return typeof value === "string" && value !== "" ? value : null;
@@ -30,14 +30,14 @@ function text(source: unknown, key: string): string | null {
 // cache_creation_input_tokens totals both cache lifetimes, and cache_creation splits them.
 function anthropicTokens(usage: unknown): TokenBuckets {
   const writes = isJsonObject(usage) ? usage["cache_creation"] : undefined;
-  const oneHour = count(writes, "ephemeral_1h_input_tokens");
+  const oneHour = tokenCount(writes, "ephemeral_1h_input_tokens");
   return {
-    uncachedInputTokens: count(usage, "input_tokens"),
-    cacheReadTokens: count(usage, "cache_read_input_tokens"),
-    cacheWriteTokens: Math.max(0, count(usage, "cache_creation_input_tokens") - oneHour),
+    uncachedInputTokens: tokenCount(usage, "input_tokens"),
+    cacheReadTokens: tokenCount(usage, "cache_read_input_tokens"),
+    cacheWriteTokens: Math.max(0, tokenCount(usage, "cache_creation_input_tokens") - oneHour),
     cacheWrite1hTokens: oneHour,
-    reasoningTokens: count(usage, "reasoning_tokens"),
-    outputTokens: count(usage, "output_tokens"),
+    reasoningTokens: tokenCount(usage, "reasoning_tokens"),
+    outputTokens: tokenCount(usage, "output_tokens"),
   };
 }
 
@@ -79,10 +79,10 @@ export const codexFrames: FrameReader = (event, line, presetModel) => {
   if (event["type"] !== "turn.completed") return null;
   const usage = event["usage"];
   const tokens = openAiTokens({
-    input: count(usage, "input_tokens"),
-    cached: count(usage, "cached_input_tokens"),
-    output: count(usage, "output_tokens"),
-    reasoning: count(usage, "reasoning_output_tokens"),
+    input: tokenCount(usage, "input_tokens"),
+    cached: tokenCount(usage, "cached_input_tokens"),
+    output: tokenCount(usage, "output_tokens"),
+    reasoning: tokenCount(usage, "reasoning_output_tokens"),
   });
   return { key: `line:${line}`, model: presetModel, tokens };
 };
@@ -91,9 +91,9 @@ export const geminiFrames: FrameReader = (event, _line, presetModel) => {
   const stats = event["stats"];
   if (event["type"] !== "result" || !isJsonObject(stats)) return null;
   const tokens = openAiTokens({
-    input: count(stats, "input_tokens"),
-    cached: count(stats, "cached"),
-    output: count(stats, "output_tokens"),
+    input: tokenCount(stats, "input_tokens"),
+    cached: tokenCount(stats, "cached"),
+    output: tokenCount(stats, "output_tokens"),
     reasoning: 0,
   });
   return { key: "result", model: presetModel, tokens };
@@ -105,46 +105,28 @@ export const piFrames: FrameReader = (event, line, presetModel) => {
   if (event["type"] !== "message_end" || !isJsonObject(message)) return null;
   if (message["role"] !== "assistant") return null;
   const usage = message["usage"];
-  const reasoning = count(usage, "reasoning");
+  const reasoning = tokenCount(usage, "reasoning");
   return {
     key: `line:${line}`,
     model: text(message, "model") ?? presetModel,
     tokens: {
-      uncachedInputTokens: count(usage, "input"),
-      cacheReadTokens: count(usage, "cacheRead"),
-      cacheWriteTokens: count(usage, "cacheWrite"),
+      uncachedInputTokens: tokenCount(usage, "input"),
+      cacheReadTokens: tokenCount(usage, "cacheRead"),
+      cacheWriteTokens: tokenCount(usage, "cacheWrite"),
       cacheWrite1hTokens: 0,
       reasoningTokens: reasoning,
-      outputTokens: Math.max(0, count(usage, "output") - reasoning),
+      outputTokens: Math.max(0, tokenCount(usage, "output") - reasoning),
     },
   };
 };
 
-const NO_USAGE: T.ModelTokenUsage = {
-  uncachedInputTokens: 0,
-  cacheReadTokens: 0,
-  cacheWriteTokens: 0,
-  cacheWrite1hTokens: 0,
-  reasoningTokens: 0,
-  outputTokens: 0,
-  requestCount: 0,
-};
-
 // Model names come from agent-controlled stream output, so a plain object would let
 // "__proto__" or "constructor" hit inherited members instead of own keys.
-function sumFrames(frames: Iterable<UsageFrame>): T.UsageByModel {
-  const totals = new Map<string, T.ModelTokenUsage>();
+function sumFrames(frames: Iterable<UsageFrame>): UsageByModel {
+  const totals = new Map<string, ModelTokenUsage>();
   for (const { model, tokens } of frames) {
     const prior = totals.get(model) ?? NO_USAGE;
-    totals.set(model, {
-      uncachedInputTokens: prior.uncachedInputTokens + tokens.uncachedInputTokens,
-      cacheReadTokens: prior.cacheReadTokens + tokens.cacheReadTokens,
-      cacheWriteTokens: prior.cacheWriteTokens + tokens.cacheWriteTokens,
-      cacheWrite1hTokens: prior.cacheWrite1hTokens + tokens.cacheWrite1hTokens,
-      reasoningTokens: prior.reasoningTokens + tokens.reasoningTokens,
-      outputTokens: prior.outputTokens + tokens.outputTokens,
-      requestCount: prior.requestCount + 1,
-    });
+    totals.set(model, addTokenBuckets(prior, { ...tokens, requestCount: 1 }));
   }
   return Object.fromEntries(totals);
 }
@@ -168,7 +150,7 @@ export function createUsageReader(read: FrameReader, presetModel: string) {
       if (pending.length > MAX_STREAM_LINE_CHARS) pending = "";
       for (const raw of lines) take(raw);
     },
-    finish: (): T.UsageByModel | null => {
+    finish: (): UsageByModel | null => {
       take(pending + decoder.decode());
       return frames.size === 0 ? null : sumFrames(frames.values());
     },

@@ -7,176 +7,26 @@ import {
   type ReportInputError,
   type ReportStats,
 } from "../src/report/stats.ts";
-import type * as T from "../src/types.ts";
-import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
-import type { RunConfigSnapshot } from "../src/types/run.ts";
-import { isRunId, isTaskId } from "../src/types.ts";
-
-function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
-  if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
-  return raw;
-}
-
-const RUN = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
-const EMPTY: T.CanonicalTable = { columns: [], rows: [] };
-const VERIFIED: T.Correctness = { stage: "verified_ex" };
-const COINCIDENTAL: T.Correctness = {
-  stage: "strict_ex",
-  error: "coincidental_fp",
-  witness: { instance: [], gold: EMPTY, candidate: { ok: true, value: EMPTY } },
-};
-const HARDCODED: T.Correctness = { stage: "strict_ex", error: "hardcoded_literal" };
-const RELAXED: T.Correctness = { stage: "exec_valid", error: "column_mismatch", relaxedEx: true };
-const DUPLICATES: T.Correctness = {
-  stage: "exec_valid",
-  error: "duplicate_rows",
-  relaxedEx: false,
-};
-const EXEC_ERROR: T.Correctness = { stage: "submitted", error: "exec_error" };
-const NO_SUBMISSION: T.Correctness = { stage: "none", error: "no_submission" };
-
-type Profiled = Extract<T.EfficiencyGrade, { readonly kind: "profiled" }>;
-
-interface Spec {
-  readonly agent: string;
-  readonly aug: string;
-  readonly task: string;
-  readonly track: T.TrackId;
-  readonly tags: readonly T.SqlFeatureTag[];
-  readonly correctness: T.Correctness;
-  readonly efficiency: T.EfficiencyGrade;
-  readonly cost: T.TrialCost;
-  readonly ttfqMs: number;
-  readonly ttfsMs: number | null;
-  readonly provenance: T.StatsProvenance;
-  readonly sql: string;
-  readonly detail: string | null;
-  readonly taint: readonly T.TaintReason[];
-}
-
-const DEFAULTS: Spec = {
-  agent: "claude",
-  aug: "raw",
-  task: "t1",
-  track: "functional",
-  tags: [],
-  correctness: VERIFIED,
-  efficiency: { kind: "ineligible" },
-  cost: { kind: "priced", usd: 0.01 },
-  ttfqMs: 1_000,
-  ttfsMs: 500,
-  provenance: "wire_verified",
-  sql: "SELECT 1",
-  detail: null,
-  taint: [],
-};
-
-function graded(overrides: Partial<Spec>): GradedTrial {
-  const spec = { ...DEFAULTS, ...overrides };
-  const taskId = brand(isTaskId, spec.task);
-  const key = { runId: RUN, taskId, agent: spec.agent, augmentation: spec.aug };
-  const ledger: T.TrialLedger = {
-    usageByModel: {},
-    trajectory: [],
-    ttfsMs: spec.ttfsMs,
-    ttfqMs: spec.ttfqMs,
-    llmNetworkMs: 400,
-    dbExecMs: 100,
-    submission: { kind: "sealed", sql: spec.sql },
-    taintReasons: spec.taint,
-  };
-  const exit: T.HarnessExitInfo = {
-    outcome: { kind: "exited", exitCode: 0 },
-    cliReportedUsage: null,
-  };
-  const startedAtIso = "2026-12-11T10:00:00Z";
-  const { provenance: statsProvenance, cost, track, tags: featureTags, correctness } = spec;
-  const { detail, efficiency } = spec;
-  return {
-    trial: { ...key, statsProvenance, startedAtIso, exit, ledger, cost },
-    grade: { ...key, track, difficulty: "simple", featureTags, correctness, detail, efficiency },
-  };
-}
-
-function work(logicalWork: number): T.WorkMetrics {
-  return { logicalWork, workUnit: "pages_8kb", execMs: 1, diskSpill: false, planWarnings: [] };
-}
-
-function profiled(pages: number, score: number, extra: Partial<Profiled> = {}): Profiled {
-  const base: Profiled = {
-    kind: "profiled",
-    work: work(pages),
-    goldWork: work(20),
-    baselineWork: null,
-    poolBestLogicalWork: 10,
-    poolBestExecMs: 1,
-    bufferScore: score,
-    timeScore: score,
-    mostEfficient: false,
-  };
-  return { ...base, ...extra };
-}
-
-function preset(name: string, model: string, harness: HarnessSpec): AgentPreset {
-  return { name, provider: "anthropic", model, allowedModels: [model], harness };
-}
-
-const API = { kind: "api-agent", apiStyle: "anthropic-messages" } as const;
-const CONFIG: RunConfigSnapshot = {
-  runId: RUN,
-  startedAtIso: "2026-12-11T10:00:00Z",
-  executionProfile: "smoke",
-  accessMode: "live-db",
-  augmentation: { profile: "raw", digestSha256: "a".repeat(64) },
-  agents: [
-    preset("claude-code", "sonnet", { kind: "cli", id: "claude-code" }),
-    preset("claude", "sonnet", { ...API, maxTurns: 30 }),
-    preset("claude-oneshot", "sonnet", { ...API, maxTurns: 1 }),
-    preset("codex", "gpt", { kind: "cli", id: "codex" }),
-  ],
-  manifestSha256: "b".repeat(64),
-  pricingSha256: "c".repeat(64),
-  sbxVersion: "0.9.0",
-  templateDigest: "sha256:dd",
-  harnessVersions: { "claude-code": "2.0.0" },
-  dbSettings: { jit: "off" },
-  anthropicCredential: "api_key",
-};
-
-function joined(trials: readonly T.TrialRecord[], grades: readonly T.GradeRecord[]): ReportStats {
-  const result = buildReportStats(CONFIG, trials, grades);
-  if (!result.ok) throw new Error(`unexpected input error: ${result.error.kind}`);
-  return result.value;
-}
-
-function report(rows: readonly GradedTrial[]): ReportStats {
-  return joined(
-    rows.map((row) => row.trial),
-    rows.map((row) => row.grade),
-  );
-}
-
-function summaryOf(rows: readonly GradedTrial[], label = "claude@raw") {
-  const stats = report(rows);
-  const entry = [...stats.leaderboard, ...stats.unverified].find((e) => e.label === label);
-  if (entry === undefined) throw new Error(`no entry ${label}`);
-  return entry.summary;
-}
-
-function section(markdown: string, title: string): string {
-  const start = markdown.indexOf(`## ${title}\n`);
-  if (start < 0) throw new Error(`missing section ${title}`);
-  const end = markdown.indexOf("\n## ", start + 1);
-  return markdown.slice(start, end < 0 ? undefined : end);
-}
-
-function cell(markdown: string, title: string, rowLabel: string, column: string): string {
-  const lines = section(markdown, title).split("\n");
-  const split = (line: string | undefined): string[] => (line ?? "").slice(2, -2).split(" | ");
-  const header = split(lines.find((line) => line.startsWith("| ")));
-  const row = split(lines.find((line) => line.startsWith(`| ${rowLabel} |`)));
-  return row[header.indexOf(column)] ?? `no cell ${rowLabel}/${column}`;
-}
+import {
+  COINCIDENTAL,
+  CONFIG,
+  DUPLICATES,
+  EXEC_ERROR,
+  HARDCODED,
+  NO_SUBMISSION,
+  RELAXED,
+  VERIFIED,
+  cell,
+  graded,
+  joined,
+  profiled,
+  report,
+  section,
+  summaryOf,
+  work,
+} from "./report-fixtures.ts";
+import type { EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
+import type { TrialCost, TrialRecord } from "../src/types/trial.ts";
 
 describe("stats", () => {
   test("funnel rates share the all-trials denominator", () => {
@@ -190,7 +40,7 @@ describe("stats", () => {
   });
 
   test("efficiency rollups average every eligible trial and score failures as 0", () => {
-    const efficiencies: readonly T.EfficiencyGrade[] = [
+    const efficiencies: readonly EfficiencyGrade[] = [
       profiled(10, 100, { mostEfficient: true }),
       profiled(40, 50),
       { kind: "unverified" },
@@ -232,7 +82,7 @@ describe("stats", () => {
   test("join rejects trials and grades that do not pair one to one", () => {
     const one = graded({ task: "t1" });
     const two = graded({ task: "t2" });
-    type Case = [T.TrialRecord[], T.GradeRecord[], ReportInputError["kind"], GradedTrial];
+    type Case = [TrialRecord[], GradeRecord[], ReportInputError["kind"], GradedTrial];
     const cases: readonly Case[] = [
       [[one.trial, two.trial], [one.grade], "ungraded_trial", two],
       [[one.trial], [one.grade, two.grade], "orphan_grade", two],
@@ -240,7 +90,7 @@ describe("stats", () => {
       [[one.trial], [one.grade, one.grade], "duplicate_grade", one],
     ];
     for (const [trials, grades, kind, culprit] of cases) {
-      const result = buildReportStats(CONFIG, trials, grades);
+      const result = buildReportStats([CONFIG], trials, grades);
       const error = result.ok ? null : [result.error.kind, result.error.key.taskId];
       expect(error).toEqual([kind, culprit.trial.taskId]);
     }
@@ -269,7 +119,7 @@ describe("leaderboards and deltas", () => {
   });
 
   test("an unpriced trial blanks its entry cost and is listed by model", () => {
-    const unpriced: T.TrialCost = { kind: "unpriced", models: ["mystery-model"] };
+    const unpriced: TrialCost = { kind: "unpriced", models: ["mystery-model"] };
     const markdown = renderMarkdown(report([graded({}), graded({ task: "t2", cost: unpriced })]));
     const leaderboard = "Main leaderboard (wire_verified)";
     expect(cell(markdown, leaderboard, "claude@raw", "Mean Cost ($)")).toBe("unpriced (1)");
@@ -360,6 +210,27 @@ describe("leaderboards and deltas", () => {
   });
 });
 
+describe("runs", () => {
+  const LEADERBOARD = "Main leaderboard (wire_verified)";
+  const ESTIMATE = "estimates at API prices, not money spent";
+
+  // A live run on a subscription token reported $0.0094 as if it had been charged.
+  test.each([
+    ["api_key", "api_key", false],
+    ["subscription", "subscription", true],
+    [null, "none", false],
+  ] as const)(
+    "a run on credential %p shows %p, and its costs read as estimates: %p",
+    (kind, shown, estimated) => {
+      const markdown = renderMarkdown(
+        report([graded({})], { ...CONFIG, anthropicCredential: kind }),
+      );
+      expect(cell(markdown, "Run", "Anthropic credential", "Value")).toBe(shown);
+      expect(section(markdown, LEADERBOARD).includes(ESTIMATE)).toBe(estimated);
+    },
+  );
+});
+
 describe("rendering", () => {
   const hostile = "<script>alert(1)</script>";
   const rows = [
@@ -387,7 +258,7 @@ describe("rendering", () => {
   });
 
   test("the Pareto chart marks only entries no other entry dominates", () => {
-    const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
+    const priced = (usd: number): TrialCost => ({ kind: "priced", usd });
     const points = [
       graded({ agent: "accurate", cost: priced(0.01) }),
       graded({ agent: "dominated", cost: priced(0.02), correctness: EXEC_ERROR }),

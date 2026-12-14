@@ -2,10 +2,12 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { readGradeRecords } from "../src/grader/grade-records.ts";
+import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { gradeRun } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import * as T from "../src/types.ts";
+import type { GradeRecord } from "../src/types/grade.ts";
+import type { TrialRecord } from "../src/types/trial.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -46,13 +48,13 @@ function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.Dialect
     parseAndValidateSelect: () => Promise.resolve({ ok: true, value: ast }),
     introspectSchema: () => Promise.resolve({ dbId: DB, ddl: "", tables: [TABLE] }),
     executeReadOnly: async (_dbId, sql) => {
-      executed.push(`${sql}:${(await readGradeRecords(GRADES))?.length ?? 0}`);
+      executed.push(`${sql}:${(await gradesOnDisk()).length}`);
       if (faults.has(sql)) throw new Error("PostgreSQL failed outside the query");
       return { ok: true, value: { table: ALICE, truncated: false, execMs: 1 } };
     },
     explainOnly: unused,
     profileEfficiency: unused,
-    evalOnSyntheticInstance: (_instance, sqls) =>
+    evalOnSyntheticInstance: (_dbId, _instance, sqls) =>
       Promise.resolve({ ok: true, value: sqls.map(() => ({ ok: true as const, value: ALICE })) }),
     close: () => Promise.resolve(),
   };
@@ -76,7 +78,7 @@ function task(id: string, gold: string): T.TaskSpec {
   };
 }
 
-function trial(agent: string, taskId: string, sql: string): T.TrialRecord {
+function trial(agent: string, taskId: string, sql: string): TrialRecord {
   return {
     runId: RUN,
     taskId: brand(T.isTaskId, taskId),
@@ -99,10 +101,7 @@ function trial(agent: string, taskId: string, sql: string): T.TrialRecord {
   };
 }
 
-const MANIFEST: T.TaskManifest = {
-  digestSha256: "a".repeat(64),
-  tasks: [task("t1", "gold"), task("t2", "gold2"), task("t3", "gold3")],
-};
+const TASKS = [task("t1", "gold"), task("t2", "gold2"), task("t3", "gold3")];
 const TRIALS = [
   trial("a", "t1", "good"),
   trial("b", "t1", "fault"),
@@ -110,8 +109,12 @@ const TRIALS = [
   trial("d", "t3", "more"),
 ];
 const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-3d-resume-"));
-const GRADES = path.join(root, RunFiles.RUN_FILES.grades);
 afterAll(() => rm(root, { recursive: true, force: true }));
+
+async function gradesOnDisk(): Promise<readonly GradeRecord[]> {
+  const read = await RunFiles.readRunFile(root, "grades");
+  return read.ok ? read.value : [];
+}
 
 async function grade(faults: readonly string[]) {
   const executed: string[] = [];
@@ -119,15 +122,15 @@ async function grade(faults: readonly string[]) {
     adapter: fakeAdapter(new Set(faults), executed),
     clock: { nowNs: () => 0n },
     compareRunDirs: [],
-    readManifest: () => Promise.resolve({ ok: true, value: MANIFEST }),
-    readTrials: () => Promise.resolve(TRIALS),
   });
-  const written = await readGradeRecords(GRADES);
-  const graded = (written ?? []).map(({ agent, taskId }) => `${agent}@${taskId}`);
+  const graded = (await gradesOnDisk()).map(({ agent, taskId }) => `${agent}@${taskId}`);
   return { refusal: result.ok ? null : result.error.message, executed, graded };
 }
 
 test("a throw costs one trial its grade, and grading again retries only unfinished tasks", async () => {
+  const manifest = await writeTaskManifest(path.join(root, RunFiles.RUN_FILES.tasks), TASKS);
+  const trialLines = TRIALS.map((trial) => `${JSON.stringify(trial)}\n`).join("");
+  await Bun.write(path.join(root, RunFiles.RUN_FILES.trials), trialLines);
   await RunFiles.writeRunConfig(path.join(root, RunFiles.RUN_FILES.config), {
     runId: RUN,
     startedAtIso: "2026-12-11T10:00:00Z",
@@ -135,7 +138,7 @@ test("a throw costs one trial its grade, and grading again retries only unfinish
     accessMode: "live-db",
     augmentation: { profile: "raw", digestSha256: "0".repeat(64) },
     agents: [],
-    manifestSha256: "a".repeat(64),
+    manifestSha256: manifest.digestSha256,
     pricingSha256: "1".repeat(64),
     sbxVersion: "not used",
     templateDigest: "not used",

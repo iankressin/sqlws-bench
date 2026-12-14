@@ -6,6 +6,8 @@ import { ensureMitmCa } from "../src/gateway/mitm-ca.ts";
 import { type GatewayServer, startGatewayServer, UPSTREAM_BASES } from "../src/gateway/server.ts";
 import type * as T from "../src/types.ts";
 import { isDbId, isTrialToken } from "../src/types.ts";
+import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
+import type { UsageByModel } from "../src/types/usage.ts";
 
 const CACHE_DIR = path.join(import.meta.dir, "..", ".cache", `test-1b-gateway-${process.pid}`);
 const SSE = "text/event-stream";
@@ -38,15 +40,15 @@ const A_JSON = `{"type":"message","model":"${HAIKU}","content":[{"type":"text","
 
 type Reply = { readonly status: number; readonly body: unknown };
 type Init = Pick<RequestInit, "body"> & { method: string; headers?: Record<string, string> };
-type Call = readonly [string, Init, number, T.TaintReason | null, answered?: string, sent?: string];
+type Call = readonly [string, Init, number, TaintReason | null, answered?: string, sent?: string];
 
 const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 const TEXT: unknown = expect.any(String);
 const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
 const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
 const denied = (status: number, code: string) => ({ status, body: err({ code, message: TEXT }) });
-const blocked = (detail: string): T.TaintReason => ({ kind: "blocked_egress", detail });
-const forged = (detail: string): T.TaintReason => ({ kind: "unauthorized_model", detail });
+const blocked = (detail: string): TaintReason => ({ kind: "blocked_egress", detail });
+const forged = (detail: string): TaintReason => ({ kind: "unauthorized_model", detail });
 const POST = { method: "POST", headers: { "content-type": JSON_BODY } };
 const GET = { method: "GET" };
 const say = (body: unknown): Init => ({ ...POST, body: JSON.stringify(body) });
@@ -67,7 +69,7 @@ const anthropicJson = (model: string): Response =>
   new Response(A_JSON.replace(HAIKU, model), { headers: { "content-type": JSON_BODY } });
 const unused = (): Promise<never> => Promise.reject(new Error("the gateway must not call this"));
 
-function usageRows(byModel: T.UsageByModel): readonly (readonly (string | number)[])[] {
+function usageRows(byModel: UsageByModel): readonly (readonly (string | number)[])[] {
   return Object.entries(byModel).map(([model, usage]) => {
     const { uncachedInputTokens: fresh, cacheReadTokens: read, cacheWriteTokens: written } = usage;
     const { reasoningTokens: thought, outputTokens: out, requestCount: calls } = usage;
@@ -75,7 +77,7 @@ function usageRows(byModel: T.UsageByModel): readonly (readonly (string | number
   });
 }
 
-function calls(ledger: T.TrialLedger): readonly unknown[] {
+function calls(ledger: TrialLedger): readonly unknown[] {
   return ledger.trajectory.map(({ offsetMs, endpoint, sql, execMs, rowCount, error }) => {
     return [offsetMs, endpoint, sql, execMs, rowCount, error?.code];
   });
@@ -177,7 +179,7 @@ async function rig(budget = 25, mode: T.AccessMode = "live-db", caDir: string | 
     send(`/db/${token}/${endpoint}`, say({ sql: text })).then(reply);
   const llm = (model: string, path = "/v1/messages") =>
     send(`/llm/${token}/anthropic${path}`, ask(model));
-  const ledger = (answerFileSql: string | null = null): Promise<T.TrialLedger> =>
+  const ledger = (answerFileSql: string | null = null): Promise<TrialLedger> =>
     gateway.finalizeTrial(token, { exitedAtNs: clock.nowNs(), answerFileSql });
   return { gateway, token, clock, db, seen, upstream, sealed, send, sql, llm, ledger, register };
 }

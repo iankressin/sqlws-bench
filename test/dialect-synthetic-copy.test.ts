@@ -14,10 +14,9 @@ const BUSY_EVALUATIONS = 6;
 const IDLE_SESSIONS_KEPT = 4;
 const SETTLE_POLL_MS = 20;
 const SETTLE_POLLS = 100;
-// Tables no adapter introspected run in the copy of the read-only URL's own database.
-const OPEN_SESSIONS_SQL = `SELECT count(*)::int FROM pg_stat_activity
-  WHERE datname = 'bench_synth_postgres' AND usename = 'bench_ro'`;
 const [DB, OTHER] = [dbId("bench_shop"), dbId("bench_other")];
+const OPEN_SESSIONS_SQL = `SELECT count(*)::int FROM pg_stat_activity
+  WHERE datname = 'bench_synth_${DB}' AND usename = 'bench_ro'`;
 
 // percent is made before the function its CHECK calls, so one pass in creation order cannot
 // copy it. The rows are there to show that none of them reaches a synthetic session.
@@ -137,7 +136,7 @@ describe("the synthetic copy of a task database on postgres:17", () => {
     try {
       const item = table((await fresh.introspectSchema(OTHER)).tables, "item");
       const instance = [{ table: item, rows: [[int(1), { kind: "null" as const }]] }];
-      const ran = await fresh.evalOnSyntheticInstance(instance, [sql], QUERY_TIMEOUT_MS);
+      const ran = await fresh.evalOnSyntheticInstance(OTHER, instance, [sql], QUERY_TIMEOUT_MS);
       if (!ran.ok) return ran.error;
       const [result] = ran.value;
       return result?.ok === true ? result.value.rows[0]?.[0] : result?.error;
@@ -179,7 +178,7 @@ describe("the synthetic copy of a task database on postgres:17", () => {
     });
     expect(real).toMatchObject({ ok: true, value: { table: { rows: [[int(2)], [int(3)]] } } });
     const instance = tables.map((entry) => ({ table: entry, rows: [] }));
-    const synthetic = await live().evalOnSyntheticInstance(instance, counts, QUERY_TIMEOUT_MS);
+    const synthetic = await live().evalOnSyntheticInstance(DB, instance, counts, QUERY_TIMEOUT_MS);
     const empty = { ok: true, value: { rows: [[int(0)]] } };
     expect(synthetic).toMatchObject({ ok: true, value: [empty, empty] });
     await using copy = admin(`bench_synth_${DB}`);
@@ -224,8 +223,8 @@ describe("the synthetic copy of a task database on postgres:17", () => {
       };
       const sqls = ["SELECT count(*) FROM notes, tags"];
       const both = await Promise.all([
-        live().evalOnSyntheticInstance([slow("notes"), quick("tags")], sqls, QUERY_TIMEOUT_MS),
-        second.evalOnSyntheticInstance([slow("tags"), quick("notes")], sqls, QUERY_TIMEOUT_MS),
+        live().evalOnSyntheticInstance(DB, [slow("notes"), quick("tags")], sqls, QUERY_TIMEOUT_MS),
+        second.evalOnSyntheticInstance(DB, [slow("tags"), quick("notes")], sqls, QUERY_TIMEOUT_MS),
       ]);
       expect(both).toMatchObject([{ ok: true }, { ok: true }]);
     } finally {
@@ -251,6 +250,7 @@ describe("the synthetic copy of a task database on postgres:17", () => {
         "SELECT DATE '2020-01-02', INTERVAL '26 hours', 0.1::float8 + 0.2",
       ];
       const ran = await fresh.evalOnSyntheticInstance(
+        DB,
         [{ table: notes, rows }],
         sqls,
         QUERY_TIMEOUT_MS,
@@ -288,6 +288,7 @@ describe("the synthetic copy of a task database on postgres:17", () => {
         };
         const sqls = [`SELECT count(*) FROM room_${at}.notes`];
         return fresh.evalOnSyntheticInstance(
+          DB,
           [{ table: elsewhere, rows: [] }],
           sqls,
           QUERY_TIMEOUT_MS,
@@ -312,7 +313,9 @@ describe("the synthetic copy of a task database on postgres:17", () => {
     try {
       const notes = table((await fresh.introspectSchema(DB)).tables, "notes");
       const instance = [{ table: notes, rows: [] }];
-      expect((await fresh.evalOnSyntheticInstance(instance, [], QUERY_TIMEOUT_MS)).ok).toBe(true);
+      expect((await fresh.evalOnSyntheticInstance(DB, instance, [], QUERY_TIMEOUT_MS)).ok).toBe(
+        true,
+      );
     } finally {
       await fresh.close();
     }

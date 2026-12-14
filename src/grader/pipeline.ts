@@ -1,19 +1,15 @@
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { ScorerCase } from "../types/scorer.ts";
+import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
 import { efficiencyGrader } from "./efficiency.ts";
-import { appendGradeRecords, readGradeRecords, writeGradeRecords } from "./grade-records.ts";
-import { RUN_FILES } from "./run-files.ts";
-import {
-  isTainted,
-  keyOf,
-  loadRun,
-  type GradeConfig,
-  type GradeRunError,
-  type TaskGroup,
-} from "./run-loader.ts";
+import { appendGradeRecords, readRunFile, RUN_FILES, writeGradeRecords } from "./run-files.ts";
+import { loadRun, type GradeConfig, type GradeRunError, type TaskGroup } from "./run-loader.ts";
+import type { EfficiencyGrade, GradeRecord } from "../types/grade.ts";
+import type { Submission } from "../types/ledger.ts";
 
 const NS_PER_MS = 1_000_000;
 const SUBMISSION_EXEC_TIMEOUT_MS = 30_000;
@@ -45,13 +41,13 @@ interface TrialTiming {
 }
 
 interface TimedGrade {
-  readonly grade: T.GradeRecord;
+  readonly grade: GradeRecord;
   readonly timing: TrialTiming;
 }
 
 // kept holds the grades an interrupted earlier pass wrote, which carry no timing.
 interface GradeRunReport {
-  readonly kept: readonly T.GradeRecord[];
+  readonly kept: readonly GradeRecord[];
   readonly graded: readonly TimedGrade[];
 }
 
@@ -73,13 +69,13 @@ interface Reference {
 }
 
 interface Judged {
-  readonly trial: T.TrialRecord;
+  readonly trial: TrialRecord;
   readonly verdict: Settled;
   readonly funnelMs: number;
 }
 
 interface Measured extends Judged {
-  readonly efficiency: T.EfficiencyGrade;
+  readonly efficiency: EfficiencyGrade;
   readonly profileMs: number;
 }
 
@@ -93,7 +89,7 @@ function elapsedMs(clock: T.Clock, startNs: bigint): number {
   return Number(clock.nowNs() - startNs) / NS_PER_MS;
 }
 
-function failureOf(trial: T.TrialRecord, error: unknown): string {
+function failureOf(trial: TrialRecord, error: unknown): string {
   const label = `${trial.agent}@${trial.augmentation} on ${trial.taskId}`;
   if (!(error instanceof Error)) return `${label}: ${String(error)}`;
   return `${label}: ${error.message}${error.cause instanceof Error ? `: ${error.cause.message}` : ""}`;
@@ -128,7 +124,7 @@ async function runFunnel(
   adapter: T.DialectAdapter,
   task: T.TaskSpec,
   reference: Reference,
-  submitted: T.Submission,
+  submitted: Submission,
 ): Promise<Settled> {
   if (submitted.kind === "none") return settled(gradeCorrectness({ reached: "no_submission" }));
   const { sql } = submitted;
@@ -241,12 +237,12 @@ async function gradeTask(
 // others on its task. A complete file means a fresh regrade, a partial one a resumed grade.
 function resumableGrades(
   groups: readonly TaskGroup[],
-  existing: readonly T.GradeRecord[],
-): T.GradeRecord[] {
-  const byKey = new Map(existing.map((grade) => [keyOf(grade), grade]));
+  existing: readonly GradeRecord[],
+): GradeRecord[] {
+  const byKey = new Map(existing.map((grade) => [trialKeyText(grade), grade]));
   const finished = groups.flatMap(({ trials }) => {
-    const grades = trials.map((trial) => byKey.get(keyOf(trial)));
-    return grades.every((grade): grade is T.GradeRecord => grade !== undefined) ? [grades] : [];
+    const grades = trials.map((trial) => byKey.get(trialKeyText(trial)));
+    return grades.every((grade): grade is GradeRecord => grade !== undefined) ? [grades] : [];
   });
   return finished.length === groups.length ? [] : finished.flat();
 }
@@ -261,7 +257,10 @@ export async function gradeRun(
   if (!loaded.ok) return loaded;
   const { groups, compareWorks } = loaded.value;
   const file = path.join(runDir, RUN_FILES.grades);
-  const kept = resumableGrades(groups, (await readGradeRecords(file)) ?? []);
+  // An ungraded run has no grades.jsonl yet, so there is nothing to keep.
+  const existing = await readRunFile(runDir, "grades");
+  if (!existing.ok && existing.error.kind === "invalid_file") return existing;
+  const kept = resumableGrades(groups, existing.ok ? existing.value : []);
   await writeGradeRecords(file, kept);
   const finished = new Set(kept.map((grade) => grade.taskId));
   const ctx: GradeContext = { adapter: config.adapter, clock: config.clock, catalogs: new Map() };
@@ -285,17 +284,6 @@ export async function gradeRun(
     ok: false,
     error: { kind: "trials_ungraded", message: `${retry}: ${failures.join("; ")}` },
   };
-}
-
-// seedDb names a loaded database on which both queries can also run, as FLEX pairs need.
-export interface ScorerCase {
-  readonly dataset: string;
-  readonly id: string;
-  readonly catalog: T.SchemaCatalog;
-  readonly seedDb: T.DbId | null;
-  readonly referenceSql: string;
-  readonly candidateSql: string;
-  readonly equivalent: boolean;
 }
 
 type CaseVerdict = "different" | "same" | "skipped";
@@ -361,6 +349,7 @@ export async function verifyScorerAgainstCorpus(
     const keptDifferent = pick(false, "same").length;
     return {
       dataset,
+      proven: own.some(({ scored }) => scored.proven),
       refutedEquivalent,
       keptEquivalent: pick(true, "same").length,
       refutedDifferent,

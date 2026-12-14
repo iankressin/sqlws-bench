@@ -1,5 +1,6 @@
-import type { AccessMode, HarnessExitInfo, ProviderId, TrialToken } from "../types.ts";
+import type { AccessMode, ProviderId, TrialToken } from "../types.ts";
 import type { SandboxHandle, StagedFile } from "./sandbox.ts";
+import type { HarnessExitInfo } from "./trial.ts";
 
 export type CliHarnessId =
   "claude-code" | "codex" | "gemini-cli" | "grok-cli" | "pi" | "agy" | "hermes";

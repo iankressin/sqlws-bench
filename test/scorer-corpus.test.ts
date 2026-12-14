@@ -10,6 +10,7 @@ import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/post
 import { compareTables } from "../src/grader/compare.ts";
 import { findCounterexample } from "../src/grader/counterexample.ts";
 import * as T from "../src/types.ts";
+import type { CounterexampleWitness } from "../src/types/grade.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const CONTAINER = `sqlbench-test-2b-${process.pid}`;
@@ -77,7 +78,7 @@ type Verdict =
   | { readonly kind: "comparator"; readonly detail: string }
   | { readonly kind: "refuted"; readonly floor: boolean; readonly witness: Witness }
   | { readonly kind: "accepted" };
-type Witness = T.CounterexampleWitness;
+type Witness = CounterexampleWitness;
 type Judged<L> = { readonly audit: AuditCase<L>; readonly verdict: Verdict };
 
 interface Lab {
@@ -151,7 +152,12 @@ async function onEmptyTables(
 ): Promise<T.Result<readonly [T.CanonicalTable, T.CanonicalTable], string>> {
   const instance = namedTables(catalog, queries).map((table) => ({ table, rows: [] }));
   const sqls = queries.map((query) => query.sql);
-  const run = await adapter.evalOnSyntheticInstance(instance, sqls, BASE_EVAL_TIMEOUT_MS);
+  const run = await adapter.evalOnSyntheticInstance(
+    catalog.dbId,
+    instance,
+    sqls,
+    BASE_EVAL_TIMEOUT_MS,
+  );
   if (!run.ok) return { ok: false, error: `tables did not load: ${run.error.message}` };
   const [gold, candidate] = run.value;
   if (gold?.ok !== true) return { ok: false, error: `gold: ${gold?.error.message}` };

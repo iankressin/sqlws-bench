@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
-import type * as T from "../src/types.ts";
 import type { GateQueryData } from "../src/types/gateway.ts";
+import type { GateError } from "../src/types/ledger.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -46,7 +46,7 @@ test("query renders an aligned table that tells SQL NULL apart from the text NUL
   expect(result.requests).toEqual([{ url: `${GATE}/db/${TOKEN}/query`, body }]);
 });
 
-const STATUS_BY_CODE: Readonly<Record<T.GateError["code"], number>> = {
+const STATUS_BY_CODE: Readonly<Record<GateError["code"], number>> = {
   unknown_trial: 404,
   trial_sealed: 409,
   budget_exhausted: 429,

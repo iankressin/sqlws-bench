@@ -1,4 +1,5 @@
-import type { CanonicalTable, CanonicalValue, MismatchCategory, OrderByKey } from "../types.ts";
+import type { CanonicalTable, CanonicalValue, OrderByKey } from "../types.ts";
+import type { MismatchCategory } from "../types/grade.ts";
 
 const RELATIVE_TOLERANCE = 1e-5;
 const ABSOLUTE_TOLERANCE = 1e-6;

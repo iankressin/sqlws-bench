@@ -1,5 +1,6 @@
 import type { ColumnSchema, ForeignKey, TableSchema } from "../../types.ts";
-import { field, isList } from "./parser.ts";
+import { isJsonList } from "../../types/json.ts";
+import { field } from "./parser.ts";
 import { TABLE_RULES_SQL } from "./rules.ts";
 import { kindForOid } from "./wire-values.ts";
 
@@ -84,7 +85,7 @@ function expectValue<T>(value: unknown, guard: (raw: unknown) => raw is T, what:
 const isString = (raw: unknown): raw is string => typeof raw === "string";
 const asString = (raw: unknown): string => expectValue(raw, isString, "a string");
 const asNullableString = (raw: unknown): string | null => (raw === null ? null : asString(raw));
-const asList = (raw: unknown): readonly unknown[] => expectValue(raw, isList, "an array");
+const asList = (raw: unknown): readonly unknown[] => expectValue(raw, isJsonList, "an array");
 const asStrings = (raw: unknown): string[] => asList(raw).map(asString);
 
 function decodeColumn(raw: unknown): ColumnSchema {

@@ -2,13 +2,12 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { type CliPorts, hostPorts, runCli } from "../src/cli.ts";
+import { hostPorts, runCli } from "../src/cli.ts";
+import type { CliPorts } from "../src/cli/context.ts";
 import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { createPostgresAdmin } from "../src/dialects/postgres/index.ts";
 import { UPSTREAM_BASES } from "../src/gateway/server.ts";
-import { readGradeRecords } from "../src/grader/grade-records.ts";
-import { readRunConfig, RUN_FILES } from "../src/grader/run-files.ts";
-import { readTrialRecords } from "../src/harnesses/trial-runner.ts";
+import { readRunFile, RUN_FILES } from "../src/grader/run-files.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
 import * as T from "../src/types.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
@@ -112,6 +111,12 @@ const EXTRA_TASKS = [1, 2, 3, 4, 5, 6, 7].map((n): T.TaskSpec => {
   const [id, dbId] = [brand(T.isTaskId, `e2e:extra:${n}`), brand(T.isDbId, `e2e_extra_${n}`)];
   return { ...TASK, id, dbId, goldSql: ["SELECT 1 AS one"], profiles: ["core"] };
 });
+
+async function stored<K extends Parameters<typeof readRunFile>[1]>(dir: string, kind: K) {
+  const read = await readRunFile(dir, kind);
+  if (!read.ok) throw new Error(read.error.message);
+  return read.value;
+}
 
 function sh(argv: readonly string[]): string {
   const { stdout, stderr, exitCode } = Bun.spawnSync([...argv], { stderr: "pipe" });
@@ -257,7 +262,7 @@ describe("run, grade and report against postgres:17", () => {
     const [runDir = ""] = await runDirs();
     const file = (name: string): string => path.join(runDir, name);
 
-    const trials = await readTrialRecords(file(RUN_FILES.trials));
+    const trials = await stored(runDir, "trials");
     const byAgent = new Map(trials.map((trial) => [trial.agent, trial]));
     expect(trials.map((trial) => trial.statsProvenance)).toEqual(
       new Array<T.StatsProvenance>(5).fill("wire_verified"),
@@ -281,7 +286,7 @@ describe("run, grade and report against postgres:17", () => {
     expect(guest.staged).toBeGreaterThan(0);
     expect(guest.destroyed).toBe(2);
 
-    const config = await readRunConfig(file(RUN_FILES.config));
+    const config = await stored(runDir, "config");
     const pricingSha256 = new Bun.CryptoHasher("sha256").update(PRICING_TOML).digest("hex");
     expect(config).toMatchObject({
       pricingSha256,
@@ -298,7 +303,7 @@ describe("run, grade and report against postgres:17", () => {
     const timed = output.filter((line) => /: funnel \d+\.\d ms, profile \d+\.\d ms$/.test(line));
     const timedTrials = timed.map((line) => line.split(" ")[1] ?? "").sort();
     expect(timedTrials).toEqual(["a@raw", "b@raw", "c@raw", "d@raw", "e@raw"]);
-    const grades = (await readGradeRecords(file(RUN_FILES.grades))) ?? [];
+    const grades = await stored(runDir, "grades");
     const verdicts = Object.fromEntries(
       grades.map(({ agent, correctness, efficiency }) => {
         const error = correctness.stage === "verified_ex" ? null : correctness.error;
@@ -351,7 +356,7 @@ describe("run, grade and report against postgres:17", () => {
     await writeFile(path.join(alone, RUN_FILES.trials), `${lineB.join("\n")}\n`);
     const scoreOfB = async (...flags: string[]): Promise<number> => {
       expect(await cli("grade", "--run", alone, ...flags)).toBe(0);
-      const [only] = (await readGradeRecords(path.join(alone, RUN_FILES.grades))) ?? [];
+      const [only] = await stored(alone, "grades");
       return only?.efficiency.kind === "profiled" ? only.efficiency.bufferScore : Number.NaN;
     };
     expect(await scoreOfB()).toBeGreaterThan(scoreB);
@@ -362,7 +367,7 @@ describe("run, grade and report against postgres:17", () => {
     expect(output.at(-1)).toStartWith("ran 0 of 5 trials");
     expect(await cli("run", "--agents", "a", "--resume", runDir)).toBe(2);
     expect(output.at(-1)).toContain("argv: --resume: the flags, manifest or environment differ");
-    expect(await readTrialRecords(file(RUN_FILES.trials))).toHaveLength(5);
+    expect(await stored(runDir, "trials")).toHaveLength(5);
   });
 
   test("run reads the schema of more databases than the server could hold pooled at once", async () => {
@@ -390,7 +395,7 @@ describe("run, grade and report against postgres:17", () => {
     const subscribed = { ...ports, env, sandbox: watched };
     expect(await runCli(["run", "--agents", "e"], (line) => output.push(line), subscribed)).toBe(0);
     const runDir = (await runDirs()).find((dir) => !before.has(dir)) ?? "";
-    const config = await readRunConfig(path.join(runDir, RUN_FILES.config));
+    const config = await stored(runDir, "config");
     const names = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: runDir }));
     const kept = await Promise.all(names.map((name) => Bun.file(path.join(runDir, name)).text()));
     expect([config.anthropicCredential, crossed.length, names.length > 2]).toEqual([

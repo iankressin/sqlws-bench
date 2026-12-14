@@ -9,6 +9,7 @@ import type {
   McpServerSpec,
 } from "./types/harness.ts";
 import { isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
+import { SNAPSHOT_SUFFIX, type ModelTokenUsage, type UsageByModel } from "./types/usage.ts";
 import {
   ACCESS_MODES,
   API_STYLES,
@@ -16,6 +17,7 @@ import {
   EXECUTION_PROFILES,
   PROVIDER_IDS,
 } from "./types/members.ts";
+import type { TrialCost } from "./types/trial.ts";
 
 const AGENTS_FILE = "agents.toml";
 const PROFILES_FILE = "profiles.toml";
@@ -30,14 +32,12 @@ const MAX_AGENT_TURNS = 200;
 const MAX_USD_PER_MTOK = 10_000;
 const TOKENS_PER_MTOK = 1_000_000;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-// Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
-const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
 const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
 
-type Rates = Readonly<Record<Exclude<keyof T.ModelTokenUsage, "requestCount">, number>>;
+type Rates = Readonly<Record<Exclude<keyof ModelTokenUsage, "requestCount">, number>>;
 export type PricingTable = ReadonlyMap<string, Rates>;
 
 export interface AgentsConfig {
@@ -62,7 +62,11 @@ export type CliCommand =
       readonly allowUnproxiedOauth: boolean;
     }
   | { readonly kind: "grade"; readonly runDir: string; readonly compareRunDirs: readonly string[] }
-  | { readonly kind: "report"; readonly runDir: string };
+  | {
+      readonly kind: "report";
+      readonly runDir: string;
+      readonly compareRunDirs: readonly string[];
+    };
 
 // A Node is one TOML table or the parsed argv flags. seen records the keys a parser read, so
 // finish can reject a misspelled key instead of ignoring it.
@@ -298,7 +302,7 @@ export function parsePricingToml(text: string): PricingTable {
   return finish(root, table);
 }
 
-export function computeCostUsd(usageByModel: T.UsageByModel, pricing: PricingTable): T.TrialCost {
+export function computeCostUsd(usageByModel: UsageByModel, pricing: PricingTable): TrialCost {
   const unpriced: string[] = [];
   let usdTimesMTok = 0;
   // Float addition is order-sensitive, so models are summed in sorted order.
@@ -363,7 +367,11 @@ const COMMANDS: Readonly<Record<Exclude<CliCommand["kind"], "help">, CommandPars
     runDir: str(flags, "run"),
     compareRunDirs: csv(flags, "compare-runs") ?? [],
   }),
-  report: (flags) => ({ kind: "report", runDir: str(flags, "run") }),
+  report: (flags) => ({
+    kind: "report",
+    runDir: str(flags, "run"),
+    compareRunDirs: csv(flags, "compare-runs") ?? [],
+  }),
 };
 
 function parseFlags(args: readonly string[]): Node {

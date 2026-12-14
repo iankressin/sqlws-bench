@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import * as config from "../src/config.ts";
-import type * as T from "../src/types.ts";
 import type {
   AugmentationProfile,
   CliHarnessId,
   HarnessId,
   McpServerSpec,
 } from "../src/types/harness.ts";
+import type { TrialCost } from "../src/types/trial.ts";
+import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const ROOTS = { baseDir: "/bench", homeDir: "/h" };
@@ -22,12 +23,12 @@ function messageOf(run: () => unknown): string {
   return "did not throw";
 }
 
-const tokens = (parts: Partial<T.ModelTokenUsage>): T.ModelTokenUsage => {
+const tokens = (parts: Partial<ModelTokenUsage>): ModelTokenUsage => {
   const none = { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   const zero = { ...none, cacheWrite1hTokens: 0, reasoningTokens: 0, outputTokens: 0 };
   return { ...zero, requestCount: 1, ...parts };
 };
-const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
+const priced = (usd: number): TrialCost => ({ kind: "priced", usd });
 const AGENT_TOML =
   'trial_timeout_ms = 1000\nquery_budget = 25\n[agents.a]\nkind = "cli"\nharness = "codex"\nprovider = "openai"\nmodel = "m"\n';
 const PRICE_TOML =
@@ -104,7 +105,7 @@ describe("config", () => {
   });
 
   test("computeCostUsd prices each token bucket at its own rate", () => {
-    const cost = (usage: T.UsageByModel): T.TrialCost => config.computeCostUsd(usage, PRICES);
+    const cost = (usage: UsageByModel): TrialCost => config.computeCostUsd(usage, PRICES);
     const million = 1_000_000;
     expect(cost({ m: tokens({ uncachedInputTokens: million }) })).toEqual(priced(1));
     expect(cost({ m: tokens({ cacheReadTokens: million }) })).toEqual(priced(2));
@@ -136,7 +137,7 @@ describe("config", () => {
     ["setup-sandboxes", { kind: "setup-sandboxes", agents: null }],
     ["verify-scorer --corpus-dir /c", { kind: "verify-scorer", corpusDir: "/c" }],
     ["grade --run r1 --compare-runs r2,r3", { runDir: "r1", compareRunDirs: ["r2", "r3"] }],
-    ["report --run r1", { kind: "report", runDir: "r1" }],
+    ["report --run r1 --compare-runs r2", { runDir: "r1", compareRunDirs: ["r2"] }],
   ];
   test.each(commands)("parseCliArgs reads %p", (argv, expected) => {
     const command: config.CliCommand = config.parseCliArgs(argv.split(" "));

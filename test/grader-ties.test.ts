@@ -166,7 +166,7 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
 function fakeAdapter(refuses: (db: Db) => boolean = () => false) {
   const adapter = {
     calls: 0,
-    evalOnSyntheticInstance: (db: Db, sqls: readonly string[]) => {
+    evalOnSyntheticInstance: (_dbId: T.DbId, db: Db, sqls: readonly string[]) => {
       adapter.calls += 1;
       const results = sqls.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
       return Promise.resolve(refuses(db) ? fail("runtime") : ok(results));
@@ -285,7 +285,7 @@ test("findCounterexample stores the rows the loader kept in the witness", async 
     return entry === undefined ? undefined : ok({ columns: entry.table.columns, rows: entry.rows });
   };
   const adapter: Parameters<typeof counterexample.findCounterexample>[0] = {
-    evalOnSyntheticInstance: (db, sqls) => {
+    evalOnSyntheticInstance: (_dbId, db, sqls) => {
       const loaded = kept(db);
       const run = (sql: string): Evaluated =>
         readBack(loaded, sql) ?? QUERIES[sql]?.(loaded) ?? fail("catalog");
@@ -305,7 +305,7 @@ test("a witness with an infinite float reads back from JSON unchanged", async ()
     down: float(Number.NEGATIVE_INFINITY),
   };
   const adapter: Parameters<typeof counterexample.findCounterexample>[0] = {
-    evalOnSyntheticInstance: (_db, sqls) =>
+    evalOnSyntheticInstance: (_dbId, _db, sqls) =>
       Promise.resolve(ok(sqls.map((sql) => results[sql] ?? fail("catalog")))),
   };
   const outcome = await counterexample.findCounterexample(adapter, ask("up", "down"));

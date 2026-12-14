@@ -1,20 +1,17 @@
-import type {
-  Clock,
-  FetchFn,
-  ModelTokenUsage,
-  ProviderId,
-  Result,
-  TaintReason,
-  TrialLedger,
-} from "../types.ts";
+import type { Clock, FetchFn, ProviderId, Result } from "../types.ts";
 import type { ProviderKeys } from "../types/gateway.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
+import {
+  addTokenBuckets,
+  NO_USAGE,
+  SNAPSHOT_SUFFIX,
+  type ModelTokenUsage,
+} from "../types/usage.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
 import { upstreamAuth } from "./upstream-auth.ts";
+import type { TaintReason, TrialLedger } from "../types/ledger.ts";
 
-// Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
-const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 const GEMINI_MODEL_PREFIX = /^models\//;
 const JSON_MEDIA_TYPE = /^application\/json\s*(?:;|$)/i;
 const IDENTITY_ENCODING = "identity";
@@ -208,20 +205,7 @@ export function readWireMeter(
 }
 
 function addUsage(meter: WireMeter, { model, usage }: UsageReading): void {
-  const prior = meter.usage.get(model);
-  if (prior === undefined) {
-    meter.usage.set(model, usage);
-    return;
-  }
-  meter.usage.set(model, {
-    uncachedInputTokens: prior.uncachedInputTokens + usage.uncachedInputTokens,
-    cacheReadTokens: prior.cacheReadTokens + usage.cacheReadTokens,
-    cacheWriteTokens: prior.cacheWriteTokens + usage.cacheWriteTokens,
-    cacheWrite1hTokens: prior.cacheWrite1hTokens + usage.cacheWrite1hTokens,
-    reasoningTokens: prior.reasoningTokens + usage.reasoningTokens,
-    outputTokens: prior.outputTokens + usage.outputTokens,
-    requestCount: prior.requestCount + usage.requestCount,
-  });
+  meter.usage.set(model, addTokenBuckets(meter.usage.get(model) ?? NO_USAGE, usage));
 }
 
 function isAllowedModel(allowed: readonly string[], model: string): boolean {
