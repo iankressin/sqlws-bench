@@ -1,4 +1,11 @@
 import type * as T from "../types.ts";
+import type {
+  AgentHarness,
+  AgentPreset,
+  CliHarnessId,
+  HarnessSpec,
+  TrialContext,
+} from "../types/harness.ts";
 import type { SandboxHandle, SandboxRunner, SandboxSpec } from "../types/sandbox.ts";
 import {
   claudeFrames,
@@ -75,7 +82,7 @@ interface CliPreset {
 
 const SEMVER_LINE = /^v?(\d+\.\d+\.\d+)\s*$/m;
 
-const CLI_PRESETS: Readonly<Record<T.CliHarnessId, CliPreset>> = {
+const CLI_PRESETS: Readonly<Record<CliHarnessId, CliPreset>> = {
   "claude-code": {
     binary: "claude",
     args: (c) => [
@@ -182,7 +189,7 @@ function renderTemplate(template: readonly string[], call: PresetCall): readonly
   );
 }
 
-function presetArgv(harness: T.HarnessSpec, call: PresetCall): readonly string[] {
+function presetArgv(harness: HarnessSpec, call: PresetCall): readonly string[] {
   switch (harness.kind) {
     case "cli": {
       const preset = CLI_PRESETS[harness.id];
@@ -195,7 +202,7 @@ function presetArgv(harness: T.HarnessSpec, call: PresetCall): readonly string[]
   }
 }
 
-function buildInvocation(input: T.TrialContext) {
+function buildInvocation(input: TrialContext) {
   const { preset, token, augmentation } = input;
   const gateUrl = `${GUEST_GATEWAY_ORIGIN}:${input.gatewayPort}`;
   // The gateway reads the proxy user to learn which trial a refused CONNECT belongs to.
@@ -216,7 +223,7 @@ function buildInvocation(input: T.TrialContext) {
   };
 }
 
-export function createCliHarness(runner: SandboxRunner): T.AgentHarness {
+export function createCliHarness(runner: SandboxRunner): AgentHarness {
   return {
     async runTrial(ctx) {
       const { argv, env } = buildInvocation(ctx);
@@ -240,7 +247,7 @@ export function createCliHarness(runner: SandboxRunner): T.AgentHarness {
 export async function checkHarnessVersion(
   runner: SandboxRunner,
   sandbox: SandboxHandle,
-  id: T.CliHarnessId,
+  id: CliHarnessId,
 ): Promise<T.Result<string, string>> {
   const preset = CLI_PRESETS[id];
   const decoder = new TextDecoder();
@@ -266,7 +273,7 @@ export async function checkHarnessVersion(
 // One sandbox answers for every CLI harness the presets use. None is created when they use none.
 export async function probeHarnessVersions(
   runner: SandboxRunner,
-  presets: readonly T.AgentPreset[],
+  presets: readonly AgentPreset[],
   spec: SandboxSpec,
 ): Promise<T.Result<Readonly<Record<string, string>>, string>> {
   const ids = presets.flatMap(({ harness }) => (harness.kind === "cli" ? [harness.id] : []));

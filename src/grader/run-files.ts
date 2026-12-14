@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isRunId } from "../types.ts";
 import {
@@ -32,13 +33,13 @@ export const RUN_FILES = {
   grades: "grades.jsonl",
 } as const;
 
-const HARNESS_KINDS: Choices<T.HarnessSpec["kind"]> = { cli: true, "api-agent": true, cmd: true };
+const HARNESS_KINDS: Choices<HarnessSpec["kind"]> = { cli: true, "api-agent": true, cmd: true };
 
 function stringMap(n: Node): Readonly<Record<string, string>> {
   return Object.fromEntries(Object.keys(n.value).map((key) => [key, str(n, key)]));
 }
 
-function harnessSpec(n: Node): T.HarnessSpec {
+function harnessSpec(n: Node): HarnessSpec {
   const kind = oneOf(n, "kind", HARNESS_KINDS);
   switch (kind) {
     case "cli":
@@ -57,7 +58,7 @@ function harnessSpec(n: Node): T.HarnessSpec {
   }
 }
 
-function agentPreset(value: unknown, where: string): T.AgentPreset {
+function agentPreset(value: unknown, where: string): AgentPreset {
   const n = node(value, where);
   return {
     name: str(n, "name"),

@@ -1,5 +1,12 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
+import type {
+  AgentHarness,
+  AgentPreset,
+  AugmentationMaterializer,
+  AugmentationProfile,
+  MaterializedAugmentation,
+} from "../types/harness.ts";
 import type { CostFn } from "../types/run.ts";
 import type { ExecOutcome, SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
@@ -29,16 +36,16 @@ const DIALECT_NAMES: Readonly<Record<T.DialectId, string>> = { postgres: "Postgr
 
 export interface TrialJob {
   readonly task: T.TaskSpec;
-  readonly preset: T.AgentPreset;
-  readonly profile: T.AugmentationProfile;
+  readonly preset: AgentPreset;
+  readonly profile: AugmentationProfile;
   readonly ddl: string;
 }
 
 export interface TrialPorts {
   readonly sandbox: SandboxRunner;
-  readonly materialize: T.AugmentationMaterializer;
+  readonly materialize: AugmentationMaterializer;
   readonly gateway: T.TrialGatewayPort;
-  readonly harness: T.AgentHarness;
+  readonly harness: AgentHarness;
   readonly clock: T.Clock;
   readonly costOf: CostFn;
   readonly append: (record: T.TrialRecord) => Promise<void>;
@@ -57,7 +64,7 @@ export interface TrialSettings {
   readonly signal: AbortSignal;
 }
 
-export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): T.AgentHarness {
+export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): AgentHarness {
   const cli = createCliHarness(sandbox);
   const api = createApiAgent(fetch);
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
@@ -70,7 +77,7 @@ function newTrialToken(): T.TrialToken {
   return token;
 }
 
-function isOneshot(preset: T.AgentPreset): boolean {
+function isOneshot(preset: AgentPreset): boolean {
   return preset.harness.kind === "api-agent" && preset.harness.maxTurns === 1;
 }
 
@@ -108,7 +115,7 @@ interface Trial {
 }
 
 interface StagedTrial extends Trial {
-  readonly augmentation: T.MaterializedAugmentation;
+  readonly augmentation: MaterializedAugmentation;
   readonly prompt: string;
 }
 

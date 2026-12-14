@@ -2,6 +2,16 @@ import { describe, expect, expectTypeOf, test } from "bun:test";
 import * as config from "../src/config.ts";
 import { createDialect, type DialectFactories } from "../src/dialects/registry.ts";
 import type * as T from "../src/types.ts";
+import type {
+  AgentHarness,
+  AgentPreset,
+  ApiStyle,
+  AugmentationMaterializer,
+  AugmentationRequest,
+  HarnessSpec,
+  MaterializedAugmentation,
+  TrialContext,
+} from "../src/types/harness.ts";
 import type { CostFn, RunConfigSnapshot } from "../src/types/run.ts";
 import type {
   ExecOutcome,
@@ -121,9 +131,9 @@ const LEDGER: T.TrialLedger = {
   submission: SEALED,
   taintReasons: [TAINT],
 };
-const STYLE: T.ApiStyle = "anthropic-messages";
-const LOOP: T.HarnessSpec = { kind: "api-agent", apiStyle: STYLE, maxTurns: 30 };
-const PRESET: T.AgentPreset = {
+const STYLE: ApiStyle = "anthropic-messages";
+const LOOP: HarnessSpec = { kind: "api-agent", apiStyle: STYLE, maxTurns: 30 };
+const PRESET: AgentPreset = {
   name: "claude",
   provider: PROVIDER,
   model: "m",
@@ -239,18 +249,18 @@ describe("contracts", () => {
     expect(price(USAGE)).toEqual(priced(1));
     type Gate = T.TrialGatewayPort;
     type Box = SandboxRunner;
-    type Materialized = Promise<T.MaterializedAugmentation>;
+    type Materialized = Promise<MaterializedAugmentation>;
     expectTypeOf<Parameters<Gate["registerTrial"]>[0]>().toEqualTypeOf<T.TrialRegistration>();
     expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[T.TrialToken, T.TrialExit]>();
     expectTypeOf<Parameters<Box["create"]>>().toEqualTypeOf<[SandboxSpec]>();
     expectTypeOf<Parameters<Box["copyIn"]>[1]>().toEqualTypeOf<readonly StagedFile[]>();
     expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[SandboxHandle, SandboxCommand]>();
     expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<ExecOutcome>>();
-    expectTypeOf<Parameters<T.AgentHarness["runTrial"]>>().toEqualTypeOf<[T.TrialContext]>();
+    expectTypeOf<Parameters<AgentHarness["runTrial"]>>().toEqualTypeOf<[TrialContext]>();
     expectTypeOf<Parameters<T.DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
       [T.DbId, readonly string[], number]
     >();
-    expectTypeOf<T.AugmentationMaterializer>().parameters.toEqualTypeOf<[T.AugmentationRequest]>();
-    expectTypeOf<T.AugmentationMaterializer>().returns.toEqualTypeOf<Materialized>();
+    expectTypeOf<AugmentationMaterializer>().parameters.toEqualTypeOf<[AugmentationRequest]>();
+    expectTypeOf<AugmentationMaterializer>().returns.toEqualTypeOf<Materialized>();
   });
 });

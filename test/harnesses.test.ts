@@ -6,6 +6,13 @@ import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import type * as T from "../src/types.ts";
+import type {
+  AgentPreset,
+  CliHarnessId,
+  HarnessSpec,
+  MaterializedAugmentation,
+  TrialContext,
+} from "../src/types/harness.ts";
 import type { SandboxCommand, SandboxRunner, SandboxSpec } from "../src/types/sandbox.ts";
 import { isJsonObject } from "../src/types/json.ts";
 import { isTrialToken } from "../src/types.ts";
@@ -105,14 +112,14 @@ const GUEST = `http://host.docker.internal:${PORT}`;
 const TOKEN = brand(isTrialToken, `trial_${"ab".repeat(16)}`);
 const PROMPT = "Solve the SQL task in /workspace/TASK.md.";
 const NONE = { extraArgs: [], extraEnv: {}, skillDirs: [], mcpServers: {}, instructions: null };
-const RAW: T.MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
+const RAW: MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
 const AUGMENTED = { ...RAW, extraArgs: ["--strict-mcp-config"], extraEnv: { HOME: "/tmp/clean" } };
 
-function preset(name: string, provider: T.ProviderId, harness: T.HarnessSpec): T.AgentPreset {
+function preset(name: string, provider: T.ProviderId, harness: HarnessSpec): AgentPreset {
   return { name, provider, model: "m-1", allowedModels: ["m-1"], harness };
 }
 
-function context(agent: T.AgentPreset, extra: Partial<T.TrialContext> = {}): T.TrialContext {
+function context(agent: AgentPreset, extra: Partial<TrialContext> = {}): TrialContext {
   const trial = { token: TOKEN, prompt: PROMPT, accessMode: "live-db", augmentation: RAW } as const;
   const where = { sandbox: { name: "s" }, gatewayPort: PORT, timeoutMs: 9_000 };
   return { ...trial, ...where, preset: agent, signal: new AbortController().signal, ...extra };
@@ -213,15 +220,15 @@ const STREAMS: Readonly<Record<string, readonly [string, T.UsageByModel]>> = {
 
 const CMD_ARGS = ["--prompt", "{prompt}", "--model", "{model}", "--base={llm_base_url}"];
 const CMD_EXTRAS = { rawEnv: {}, skillDir: null, mcpConfigTemplate: null };
-const CMD: T.HarnessSpec = { ...CMD_EXTRAS, kind: "cmd", binary: "my-cli", argsTemplate: CMD_ARGS };
-const cli = (id: T.CliHarnessId): T.HarnessSpec => ({ kind: "cli", id });
+const CMD: HarnessSpec = { ...CMD_EXTRAS, kind: "cmd", binary: "my-cli", argsTemplate: CMD_ARGS };
+const cli = (id: CliHarnessId): HarnessSpec => ({ kind: "cli", id });
 const CLAUDE = preset("claude-code", "anthropic", cli("claude-code"));
 const SKIP = "--dangerously-skip-permissions";
 const STREAM_JSON = "--output-format stream-json";
 const BYPASS = "--dangerously-bypass-approvals-and-sandbox";
 const [LLM, PROXY] = [`${GUEST}/llm/${TOKEN}`, GUEST.replace("//", `//${TOKEN}:x@`)];
 const CODEX_URL = `openai_base_url="${LLM}/openai/v1"`;
-const CLI_CASES: readonly (readonly [T.HarnessSpec, T.ProviderId, string])[] = [
+const CLI_CASES: readonly (readonly [HarnessSpec, T.ProviderId, string])[] = [
   [cli("claude-code"), "anthropic", `claude -p ${SKIP} ${STREAM_JSON} --verbose --model m-1 @P`],
   [cli("codex"), "openai", `codex exec --json --skip-git-repo-check ${BYPASS} -c @URL -m m-1 @P`],
   [cli("gemini-cli"), "gemini", `gemini -p @P --yolo ${STREAM_JSON} -m m-1`],

@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { charged, isTainted, TAINTED } from "./taint.ts";
 
@@ -313,7 +314,7 @@ function augmentationDeltas(entries: readonly Entry[]): readonly DeltaRow[] {
 
 type HarnessClass = "cli" | "api-agent" | "oneshot";
 
-function harnessClass(harness: T.HarnessSpec): HarnessClass {
+function harnessClass(harness: HarnessSpec): HarnessClass {
   switch (harness.kind) {
     case "cli":
     case "cmd":
@@ -325,7 +326,7 @@ function harnessClass(harness: T.HarnessSpec): HarnessClass {
 
 function harnessDeltas(
   entries: readonly Entry[],
-  presets: readonly T.AgentPreset[],
+  presets: readonly AgentPreset[],
 ): readonly DeltaRow[] {
   const presetByName = new Map(presets.map((preset) => [preset.name, preset]));
   const classified = entries.flatMap((entry) => {

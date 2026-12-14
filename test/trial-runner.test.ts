@@ -5,6 +5,13 @@ import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import type * as T from "../src/types.ts";
+import type {
+  AgentPreset,
+  CliHarnessId,
+  HarnessSpec,
+  MaterializedAugmentation,
+  TrialContext,
+} from "../src/types/harness.ts";
 import type { SandboxRunner, StagedFile } from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 
@@ -32,15 +39,15 @@ const ORIGIN = { profiles: ["smoke"], source: { repo: "r", path: "p", id: "1" } 
 const PROSE = { question: "How many orders?", evidence: null, featureTags: [] };
 const TASK: T.TaskSpec = { ...IDS, ...KIND, ...GRADING, ...ORIGIN, ...PROSE };
 const NONE = { extraArgs: [], extraEnv: {}, skillDirs: [], mcpServers: {}, instructions: null };
-const RAW: T.MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
+const RAW: MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
 const NO_EXTRAS = { skills: [], mcpServers: {}, plugins: {}, extraBinaries: [] };
 const PROFILE = { ...NO_EXTRAS, name: "raw", description: "", instructionsFile: null };
 
-function preset(name: string, provider: T.ProviderId, harness: T.HarnessSpec): T.AgentPreset {
+function preset(name: string, provider: T.ProviderId, harness: HarnessSpec): AgentPreset {
   return { name, provider, model: "m-1", allowedModels: ["m-1"], harness };
 }
 
-const cli = (id: T.CliHarnessId): T.HarnessSpec => ({ kind: "cli", id });
+const cli = (id: CliHarnessId): HarnessSpec => ({ kind: "cli", id });
 const API = preset("api", "openai", { kind: "api-agent", apiStyle: "openai-chat", maxTurns: 30 });
 const CLAUDE_USAGE = { "claude-x": usage(10, 5, 2, 0, 3, 1, 5), h: usage(1) };
 
@@ -57,9 +64,9 @@ const LEDGER: T.TrialLedger = {
 };
 const COST = { kind: "unpriced", models: ["m-1"] } as const;
 
-function lifecycle(onRun: (ctx: T.TrialContext) => Promise<void> = () => Bun.sleep(2)) {
+function lifecycle(onRun: (ctx: TrialContext) => Promise<void> = () => Bun.sleep(2)) {
   const log: string[] = [];
-  const contexts: T.TrialContext[] = [];
+  const contexts: TrialContext[] = [];
   const staged: (readonly StagedFile[])[] = [];
   const live = { now: 0, peak: 0, seal: (): void => undefined, tokens: new Set<string>() };
   const note = <V>(entry: string, value: V): Promise<V> => {

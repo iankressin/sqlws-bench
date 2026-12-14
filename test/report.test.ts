@@ -8,6 +8,7 @@ import {
   type ReportStats,
 } from "../src/report/stats.ts";
 import type * as T from "../src/types.ts";
+import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isRunId, isTaskId } from "../src/types.ts";
 
@@ -116,7 +117,7 @@ function profiled(pages: number, score: number, extra: Partial<Profiled> = {}): 
   return { ...base, ...extra };
 }
 
-function preset(name: string, model: string, harness: T.HarnessSpec): T.AgentPreset {
+function preset(name: string, model: string, harness: HarnessSpec): AgentPreset {
   return { name, provider: "anthropic", model, allowedModels: [model], harness };
 }
 

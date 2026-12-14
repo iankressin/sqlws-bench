@@ -1,6 +1,13 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type * as T from "./types.ts";
+import type {
+  AgentPreset,
+  AugmentationProfile,
+  HarnessId,
+  HarnessSpec,
+  McpServerSpec,
+} from "./types/harness.ts";
 import { isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
 import {
   ACCESS_MODES,
@@ -37,7 +44,7 @@ export type PricingTable = ReadonlyMap<string, Rates>;
 export interface AgentsConfig {
   readonly trialTimeoutMs: number;
   readonly queryBudget: number;
-  readonly agents: readonly T.AgentPreset[];
+  readonly agents: readonly AgentPreset[];
 }
 
 export interface HostEnv {
@@ -172,7 +179,7 @@ function parseToml(file: string, text: string): Node {
   return { file, prefix: "", table: root, seen: new Set() };
 }
 
-const HARNESS_PARSERS: Readonly<Record<T.HarnessSpec["kind"], (node: Node) => T.HarnessSpec>> = {
+const HARNESS_PARSERS: Readonly<Record<HarnessSpec["kind"], (node: Node) => HarnessSpec>> = {
   cli: (node) => ({ kind: "cli", id: keyOf(CLI_HARNESS_IDS, node, "harness") }),
   "api-agent": (node) => ({
     kind: "api-agent",
@@ -189,7 +196,7 @@ const HARNESS_PARSERS: Readonly<Record<T.HarnessSpec["kind"], (node: Node) => T.
   }),
 };
 
-function parseAgent(name: string, node: Node): T.AgentPreset {
+function parseAgent(name: string, node: Node): AgentPreset {
   const model = str(node, "model");
   const listed = strList(node, "allowed_models");
   const allowedModels = listed.length === 0 ? [model] : listed;
@@ -211,19 +218,18 @@ export function parseAgentsToml(text: string): AgentsConfig {
   return finish(root, { trialTimeoutMs, queryBudget, agents });
 }
 
-const MCP_PARSERS: Readonly<Record<T.McpServerSpec["transport"], (node: Node) => T.McpServerSpec>> =
-  {
-    http: (node) =>
-      fail(node, "transport", 'expected "stdio": the gateway has no /mcp/<trial_token>/ route'),
-    stdio: (node) => ({
-      transport: "stdio",
-      command: str(node, "command"),
-      args: strList(node, "args"),
-      env: strMap(node, "env"),
-    }),
-  };
+const MCP_PARSERS: Readonly<Record<McpServerSpec["transport"], (node: Node) => McpServerSpec>> = {
+  http: (node) =>
+    fail(node, "transport", 'expected "stdio": the gateway has no /mcp/<trial_token>/ route'),
+  stdio: (node) => ({
+    transport: "stdio",
+    command: str(node, "command"),
+    args: strList(node, "args"),
+    env: strMap(node, "env"),
+  }),
+};
 
-function isHarnessId(value: string): value is T.HarnessId {
+function isHarnessId(value: string): value is HarnessId {
   return value === "api-agent" || value.startsWith("cmd:") || Object.hasOwn(CLI_HARNESS_IDS, value);
 }
 
@@ -232,13 +238,13 @@ interface PathRoots {
   readonly homeDir: string;
 }
 
-function parseProfile(name: string, node: Node, roots: PathRoots): T.AugmentationProfile {
+function parseProfile(name: string, node: Node, roots: PathRoots): AugmentationProfile {
   const resolve = (raw: string): string =>
     raw.startsWith("~/")
       ? path.join(roots.homeDir, raw.slice(2))
       : path.resolve(roots.baseDir, raw);
   const pluginNode = child(node, "plugins");
-  const plugins: Partial<Record<T.HarnessId, readonly string[]>> = {};
+  const plugins: Partial<Record<HarnessId, readonly string[]>> = {};
   for (const harness of Object.keys(pluginNode.table)) {
     if (!isHarnessId(harness)) fail(pluginNode, harness, "expected a harness id as the key");
     plugins[harness] = strList(pluginNode, harness).map(resolve);
@@ -248,7 +254,7 @@ function parseProfile(name: string, node: Node, roots: PathRoots): T.Augmentatio
     return [server, finish(spec, parsed)] as const;
   });
   const instructions = optStr(node, "instructions_file");
-  const profile: T.AugmentationProfile = {
+  const profile: AugmentationProfile = {
     name,
     description: str(node, "description"),
     skills: strList(node, "skills").map(resolve),
@@ -265,10 +271,7 @@ function parseProfile(name: string, node: Node, roots: PathRoots): T.Augmentatio
   return finish(node, profile);
 }
 
-export function parseProfilesToml(
-  text: string,
-  roots: PathRoots,
-): readonly T.AugmentationProfile[] {
+export function parseProfilesToml(text: string, roots: PathRoots): readonly AugmentationProfile[] {
   const root = parseToml(PROFILES_FILE, text);
   const nodes = namedChildren(root, "profiles");
   const profiles = nodes.map(([name, node]) => parseProfile(name, node, roots));

@@ -1,7 +1,5 @@
 import type {
   AccessMode,
-  ApiStyle,
-  CliHarnessId,
   Difficulty,
   ExecutionProfile,
   GateEndpoint,
@@ -10,6 +8,7 @@ import type {
   SqlFeatureTag,
   TrackId,
 } from "../types.ts";
+import type { ApiStyle, CliHarnessId } from "./harness.ts";
 import type { Choices } from "./json.ts";
 
 export const TRACK_IDS: Choices<TrackId> = {

@@ -5,6 +5,12 @@ import path from "node:path";
 import * as aug from "../src/sandbox/augmentation.ts";
 import * as sbx from "../src/sandbox/sbx.ts";
 import type * as T from "../src/types.ts";
+import type {
+  AgentPreset,
+  AugmentationProfile,
+  CliHarnessId,
+  HarnessSpec,
+} from "../src/types/harness.ts";
 import type { SandboxCommand, SandboxHandle, SandboxSpec } from "../src/types/sandbox.ts";
 import { isTrialToken } from "../src/types.ts";
 
@@ -47,9 +53,9 @@ const BUNDLE: Files = {
 };
 
 const NONE = { skills: [], mcpServers: {}, instructionsFile: null, plugins: {}, extraBinaries: [] };
-const RAW: T.AugmentationProfile = { ...NONE, name: "raw", description: "Baseline" };
+const RAW: AugmentationProfile = { ...NONE, name: "raw", description: "Baseline" };
 
-const AUG: T.AugmentationProfile = {
+const AUG: AugmentationProfile = {
   name: "sqlws",
   description: "Skill, MCP servers, instructions, plugins, and a binary",
   skills: ["/h/skills/pg-tuning"],
@@ -62,19 +68,19 @@ const AUG: T.AugmentationProfile = {
   extraBinaries: ["/h/bin/sqlws"],
 };
 
-const API: T.HarnessSpec = { kind: "api-agent", apiStyle: "anthropic-messages", maxTurns: 30 };
+const API: HarnessSpec = { kind: "api-agent", apiStyle: "anthropic-messages", maxTurns: 30 };
 const TRIAL = { token: TOKEN, port: 4100 };
 const PRESET = { name: "p", provider: "xai", model: "m", allowedModels: [] } as const;
 
-function request(profile: T.AugmentationProfile, harness: T.HarnessSpec, trial = TRIAL) {
-  const preset: T.AgentPreset = { ...PRESET, harness };
+function request(profile: AugmentationProfile, harness: HarnessSpec, trial = TRIAL) {
+  const preset: AgentPreset = { ...PRESET, harness };
   return { profile, preset, token: trial.token, gatewayPort: trial.port };
 }
 
 const materialize = aug.createAugmentationMaterializer(memoryReader(BUNDLE));
 // One row per harness: env | MCP config path | raw args | augmented args | other staged files |
 // MCP URL key. Words split on spaces, ~ stands for /tmp/clean, and a trailing /@ is the skill.
-const LAYOUTS: Readonly<Record<T.CliHarnessId, string>> = {
+const LAYOUTS: Readonly<Record<CliHarnessId, string>> = {
   "claude-code":
     'HOME=~ CLAUDE_CONFIG_DIR=~/.claude | ~/.claude/mcp.json | --bare --strict-mcp-config --mcp-config ~/.claude/mcp.json | --strict-mcp-config --mcp-config ~/.claude/mcp.json --plugin-dir ~/.claude/plugins/sql-checker | ~/.claude/CLAUDE.md ~/.claude/skills/@ ~/.claude/plugins/sql-checker/plugin.json | "type": "http"',
   codex:
@@ -90,7 +96,7 @@ const LAYOUTS: Readonly<Record<T.CliHarnessId, string>> = {
 };
 
 const EMPTY = '{\n  "mcpServers": {}\n}\n';
-const EMPTY_CONFIGS: Readonly<Record<T.CliHarnessId, string>> = {
+const EMPTY_CONFIGS: Readonly<Record<CliHarnessId, string>> = {
   "claude-code": EMPTY,
   codex: "[mcp_servers]\n",
   "gemini-cli": '{\n  "mcpServers": {},\n  "contextFileName": []\n}\n',
@@ -100,7 +106,7 @@ const EMPTY_CONFIGS: Readonly<Record<T.CliHarnessId, string>> = {
   hermes: '{\n  "mcp_servers": {}\n}\n',
 };
 
-const isCli = (id: string): id is T.CliHarnessId => Object.hasOwn(LAYOUTS, id);
+const isCli = (id: string): id is CliHarnessId => Object.hasOwn(LAYOUTS, id);
 const CLI_IDS = Object.keys(LAYOUTS).filter(isCli);
 const BIN = `${C}/bin/sqlws`;
 const skillFiles = (word: string): string[] =>
@@ -108,7 +114,7 @@ const skillFiles = (word: string): string[] =>
     ? ["SKILL.md", "ref/notes.md"].map((file) => word.replace("@", `pg-tuning/${file}`))
     : [word];
 
-function layout(id: T.CliHarnessId) {
+function layout(id: CliHarnessId) {
   const [env = "", config = "", raw = "", augmented = "", files = "", urlKey = ""] = LAYOUTS[id]
     .split("|")
     .map((field) => field.trim());
@@ -161,7 +167,7 @@ test("api-agent gets host skill paths, host-reachable MCP URLs, and instruction 
 
 test("cmd stages under its own paths and every harness refuses items it cannot load", async () => {
   const dirs = { skillDir: ".my-cli/skills", mcpConfigTemplate: ".my-cli/mcp.json" };
-  const cmd: T.HarnessSpec = { kind: "cmd", binary: "cli", argsTemplate: [], rawEnv: {}, ...dirs };
+  const cmd: HarnessSpec = { kind: "cmd", binary: "cli", argsTemplate: [], rawEnv: {}, ...dirs };
   const out = await materialize(request({ ...AUG, instructionsFile: null }, cmd));
   const paths = words("~/.my-cli/mcp.json ~/.my-cli/skills/@").flatMap(skillFiles);
   expect(out.files.map((file) => file.guestPath)).toEqual([...paths, BIN]);

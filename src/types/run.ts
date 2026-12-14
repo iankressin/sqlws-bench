@@ -1,11 +1,5 @@
-import type {
-  AccessMode,
-  AgentPreset,
-  ExecutionProfile,
-  RunId,
-  TrialCost,
-  UsageByModel,
-} from "../types.ts";
+import type { AccessMode, ExecutionProfile, RunId, TrialCost, UsageByModel } from "../types.ts";
+import type { AgentPreset } from "./harness.ts";
 
 export type CostFn = (usageByModel: UsageByModel) => TrialCost;
 

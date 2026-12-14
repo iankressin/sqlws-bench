@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import * as config from "../src/config.ts";
 import type * as T from "../src/types.ts";
+import type {
+  AugmentationProfile,
+  CliHarnessId,
+  HarnessId,
+  McpServerSpec,
+} from "../src/types/harness.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const ROOTS = { baseDir: "/bench", homeDir: "/h" };
@@ -48,7 +54,7 @@ describe("config", () => {
   test("agents.toml covers the 7 CLIs, the api-agent presets, and prices every model", async () => {
     const parsed: config.AgentsConfig = config.parseAgentsToml(await read("agents.toml"));
     const pricing = config.parsePricingToml(await read("pricing.toml"));
-    const clis = parsed.agents.flatMap((a): T.CliHarnessId[] => {
+    const clis = parsed.agents.flatMap((a): CliHarnessId[] => {
       return a.harness.kind === "cli" ? [a.harness.id] : [];
     });
     const loops = parsed.agents.flatMap((a) => {
@@ -70,9 +76,9 @@ describe("config", () => {
     const custom = config.parseAgentsToml(agents).agents.find((agent) => agent.name === "my-cli");
     expect(custom?.harness).toMatchObject({ kind: "cmd", binary: "my-cli" });
     const text = uncomment(await read("profiles.toml"), "# [profiles.sqlws-verified]");
-    const [raw, extra]: readonly T.AugmentationProfile[] = config.parseProfilesToml(text, ROOTS);
-    const lint: T.McpServerSpec | undefined = extra?.mcpServers["local_lint"];
-    const pluginKeys: T.HarnessId[] = ["pi", "claude-code"];
+    const [raw, extra]: readonly AugmentationProfile[] = config.parseProfilesToml(text, ROOTS);
+    const lint: McpServerSpec | undefined = extra?.mcpServers["local_lint"];
+    const pluginKeys: HarnessId[] = ["pi", "claude-code"];
     expect(raw).toMatchObject({ name: "raw", skills: [], mcpServers: {}, instructionsFile: null });
     expect(extra?.skills).toEqual(["/skills/pg-query-tuning", "/h/.pi/agent/skills/sqlws-schema"]);
     expect(extra?.instructionsFile).toBe("/bench/augmentations/sql-guidelines.md");
