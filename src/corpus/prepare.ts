@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import { ingestBird } from "./bird.ts";
 import { ingestDefog } from "./defog.ts";
 import {
@@ -18,6 +19,8 @@ import { ingestTrack4 } from "./track4.ts";
 
 const BUILD_DATABASE_TIMEOUT_MS = 2 * 60 * 60_000;
 const GOLD_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 100_000, maxBytes: 64 << 20 };
+// goldSql[0] is the fastest gold. If the grader would cancel it, no submission can pass the task.
+const FASTEST_GOLD_CAPS: T.ExecCaps = { ...GOLD_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
 const COUNT_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 1, maxBytes: 1 << 10 };
 const HEADROOM_PROFILE: T.ProfileOptions = {
   warmupRuns: 1,
@@ -155,7 +158,12 @@ async function runGold(
   for (const [i, sql] of draft.goldSql.entries()) {
     const parsed = await adapter.parseAndValidateSelect(sql);
     if (!parsed.ok) return { ok: false, error: `gold ${i + 1} rejected: ${parsed.error.message}` };
-    const run = await adapter.executeReadOnly(draft.dbId, sql, GOLD_CAPS);
+    const caps = i === 0 ? FASTEST_GOLD_CAPS : GOLD_CAPS;
+    const run = await adapter.executeReadOnly(draft.dbId, sql, caps);
+    if (!run.ok && i === 0 && run.error.kind === "timeout") {
+      const limit = `the grader's ${SUBMISSION_EXEC_TIMEOUT_MS} ms submission limit`;
+      return { ok: false, error: `gold 1 runs past ${limit}` };
+    }
     if (!run.ok) return { ok: false, error: `gold ${i + 1} failed: ${run.error.message}` };
     if (run.value.truncated) return { ok: false, error: `gold ${i + 1} exceeds the result caps` };
     results.push({ ast: parsed.value, table: run.value.table });

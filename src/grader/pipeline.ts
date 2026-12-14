@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as T from "../types.ts";
+import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
@@ -12,7 +13,6 @@ import type { EfficiencyGrade, GradeRecord } from "../types/grade.ts";
 import type { Submission } from "../types/ledger.ts";
 
 const NS_PER_MS = 1_000_000;
-const SUBMISSION_EXEC_TIMEOUT_MS = 30_000;
 const GOLD_EXEC_TIMEOUT_MS = 5 * 60_000;
 const MAX_RESULT_ROWS = 100_000;
 const MAX_RESULT_BYTES = 64 * 1024 * 1024;

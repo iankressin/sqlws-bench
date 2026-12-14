@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type * as M from "../src/corpus/manifest.ts";
+import * as P from "../src/corpus/prepare.ts";
 import { copyPatchedCrate, ingestTrack4 } from "../src/corpus/track4.ts";
 import type * as T from "../src/types.ts";
 
@@ -21,6 +22,85 @@ async function tempDir(): Promise<string> {
 
 function context(cacheDir: string, ports: Partial<M.IngestContext> = {}): M.IngestContext {
   return { corpusDir: CORPUS, cacheDir, download: refuse, run: refuse, ...ports };
+}
+
+// Stands in for duckdb, cargo and the dbolympics binary, writing just enough for ingest to proceed.
+function fakeTools(
+  cacheDir: string,
+  calls: string[] = [],
+  scripts: string[] = [],
+): M.ProcessRunner {
+  const fakes: Readonly<Record<string, (args: readonly string[]) => Promise<unknown>>> = {
+    duckdb: async ([, script = ""]) => {
+      scripts.push(script);
+      for (const m of script.matchAll(/EXPORT DATABASE '([^']+)'/g))
+        await Bun.write(path.join(m[1] ?? "", "nation.csv"), "n_nationkey,n_name\n0,ALGERIA\n");
+      for (const m of script.matchAll(/ TO '([^']+)'/g)) await Bun.write(m[1] ?? "", "code\nx\n");
+    },
+    cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), String(args)),
+    generate: (args) => mkdir(path.join(args[4] ?? "", "user_statuses"), { recursive: true }),
+    pgarrays: (args) => mkdir(args[3] ?? "", { recursive: true }),
+  };
+  const imdb = Bun.write(
+    path.join(cacheDir, "parseval/imdb/csv/aka_name.csv"),
+    '1,2,"S, J",,a,b\n',
+  );
+  return async ({ argv }) => {
+    await imdb;
+    const [tool = "", ...args] = argv;
+    const name = path.basename(tool) === "dbolympics" ? (args[0] ?? "") : tool;
+    calls.push(name);
+    await fakes[name]?.(args);
+    return ok(undefined);
+  };
+}
+
+const NO_FEATURES = {
+  tables: [],
+  orderByKeys: [],
+  literals: [],
+  features: [],
+  environmentReads: [],
+  hasLimit: false,
+};
+const PAGES = (logicalWork: number, execMs = 1): T.WorkMetrics => ({
+  logicalWork,
+  workUnit: "pages_8kb",
+  execMs,
+  diskSpill: false,
+  planWarnings: [],
+});
+
+function fakeAdapter(ports: Partial<T.DialectAdapter>): T.DialectAdapter {
+  return {
+    dialect: "postgres",
+    parseAndValidateSelect: async () => ok(NO_FEATURES),
+    executeReadOnly: async () =>
+      ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 1 }),
+    introspectSchema: refuse,
+    explainOnly: refuse,
+    profileEfficiency: async () => ok(PAGES(600)),
+    evalOnSyntheticInstance: refuse,
+    close: async () => {},
+    ...ports,
+  };
+}
+
+// Ingests Track 4 into a fresh cache, then prepares it through the given adapter.
+async function prepareTrack4(
+  adapter: (drafts: readonly M.TaskDraft[]) => T.DialectAdapter,
+): Promise<{ drafts: readonly M.TaskDraft[]; report: P.PrepareReport }> {
+  const cacheDir = await tempDir();
+  const run = fakeTools(cacheDir);
+  const { tasks: drafts } = await ingestTrack4(context(cacheDir, { run }));
+  const admin: T.DatabaseAdmin = {
+    buildDatabase: async () => ok(undefined),
+    close: async () => {},
+  };
+  const tasksFile = path.join(cacheDir, "tasks.jsonl");
+  const options = { corpusDir: CORPUS, cacheDir, tasksFile, tracks: ["optimize" as const] };
+  const deps = { adapter: adapter(drafts), admin, download: refuse, run };
+  return { drafts, report: await P.prepareCorpus(options, deps) };
 }
 
 afterAll(async () => {
@@ -71,25 +151,7 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
     const cacheDir = await tempDir();
     const calls: string[] = [];
     const scripts: string[] = [];
-    const fakes: Readonly<Record<string, (args: readonly string[]) => Promise<unknown>>> = {
-      duckdb: async ([, script = ""]) => {
-        scripts.push(script);
-        for (const m of script.matchAll(/EXPORT DATABASE '([^']+)'/g))
-          await Bun.write(path.join(m[1] ?? "", "nation.csv"), "n_nationkey,n_name\n0,ALGERIA\n");
-        for (const m of script.matchAll(/ TO '([^']+)'/g)) await Bun.write(m[1] ?? "", "code\nx\n");
-      },
-      cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), String(args)),
-      generate: (args) => mkdir(path.join(args[4] ?? "", "user_statuses"), { recursive: true }),
-      pgarrays: (args) => mkdir(args[3] ?? "", { recursive: true }),
-    };
-    const run: M.ProcessRunner = async ({ argv }) => {
-      const [tool = "", ...args] = argv;
-      const name = path.basename(tool) === "dbolympics" ? (args[0] ?? "") : tool;
-      calls.push(name);
-      await fakes[name]?.(args);
-      return ok(undefined);
-    };
-    await Bun.write(path.join(cacheDir, "parseval/imdb/csv/aka_name.csv"), '1,2,"S, J",,a,b\n');
+    const run = fakeTools(cacheDir, calls, scripts);
     const first = await ingestTrack4(context(cacheDir, { run }));
     expect(await ingestTrack4(context(cacheDir, { run }))).toEqual(first);
     expect(calls.join(" ")).toBe("duckdb duckdb cargo generate pgarrays duckdb");
@@ -115,5 +177,26 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
     const task = (id: string) => first.tasks.find((t) => t.id === id);
     expect(task("parseval:tpch:53")?.goldSql[1]).toBe(task("parseval:tpch:53")?.baselineSql ?? "");
     expect(task("parseval:tpch:54")?.goldSql[0]).toBe(task("parseval:tpch:54")?.baselineSql ?? "");
+  });
+
+  test("prepare drops a task whose fastest gold outruns the grader's limit, not a slower gold", async () => {
+    const slowSql = (drafts: readonly M.TaskDraft[]): Set<string> => {
+      const gold = (id: string) => drafts.find((d) => d.id === id)?.goldSql ?? [];
+      return new Set([gold("parseval:tpch:53")[0] ?? "", gold("parseval:tpch:54")[1] ?? ""]);
+    };
+    const { report } = await prepareTrack4((drafts) => {
+      const slow = slowSql(drafts);
+      return fakeAdapter({
+        executeReadOnly: async (_db, sql, caps) =>
+          slow.has(sql) && caps.timeoutMs < 31_000
+            ? { ok: false, error: { kind: "timeout", message: "canceling statement" } }
+            : ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 31_000 }),
+      });
+    });
+    const reason = (id: string) => report.quarantined.find((q) => q.id === id)?.reason;
+    expect(reason("parseval:tpch:53")).toBe(
+      "gold 1 runs past the grader's 30000 ms submission limit",
+    );
+    expect(report.manifest.tasks.some((t) => t.id === "parseval:tpch:54")).toBe(true);
   });
 });
