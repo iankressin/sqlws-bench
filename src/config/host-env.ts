@@ -1,5 +1,6 @@
 import type * as T from "../types.ts";
 import type { ProviderKeys } from "../types/gateway.ts";
+import type { AgentPreset } from "../types/harness.ts";
 import { PROVIDER_IDS } from "../types/members.ts";
 import { ConfigError, keysOf } from "../config.ts";
 
@@ -49,4 +50,19 @@ export function parseHostEnv(env: Readonly<Record<string, string | undefined>>):
   }
   const db = adminUrl !== null && readOnlyUrl !== null ? { adminUrl, readOnlyUrl } : null;
   return { providerKeys, db };
+}
+
+// Anthropic licenses a subscription token to Claude Code alone, so no other harness may spend it.
+export function requireCredentials(presets: readonly AgentPreset[], keys: ProviderKeys): void {
+  for (const { name, provider, harness } of presets) {
+    if (keys[provider] === undefined) {
+      throw new ConfigError(`env: ${provider.toUpperCase()}_API_KEY: agent ${name} needs this key`);
+    }
+    const claudeCode = harness.kind === "cli" && harness.id === "claude-code";
+    if (provider === "anthropic" && keys.anthropic?.kind === "subscription" && !claudeCode) {
+      const reason =
+        "does not run Claude Code, the only harness a Claude subscription token may serve";
+      throw new ConfigError(`env: ${SUBSCRIPTION_ENV}: agent ${name} ${reason}`);
+    }
+  }
 }

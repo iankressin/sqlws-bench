@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import * as Config from "./config.ts";
-import { parseHostEnv } from "./config/host-env.ts";
+import { parseHostEnv, requireCredentials } from "./config/host-env.ts";
 import { createDownloader, createProcessRunner, readTaskManifest } from "./corpus/manifest.ts";
 import { prepareCorpus } from "./corpus/prepare.ts";
 import { loadScorerPairs } from "./corpus/scorer-cases.ts";
@@ -194,11 +194,7 @@ async function selectRun(command: Command<"run">, cli: Cli) {
     throw new CommandError(`no task in ${TASKS_FILE} belongs to profile ${command.profile}`);
   }
   const { providerKeys } = parseHostEnv(cli.env);
-  const keyless = presets.find((preset) => providerKeys[preset.provider] === undefined);
-  if (keyless !== undefined) {
-    const variable = `${keyless.provider.toUpperCase()}_API_KEY`;
-    throw new Config.ConfigError(`env: ${variable}: agent ${keyless.name} needs this key`);
-  }
+  requireCredentials(presets, providerKeys);
   const sandboxed = presets.some((preset) => preset.harness.kind !== "api-agent");
   const materialize = createAugmentationMaterializer(fsBundleReader);
   const { digestSha256: manifestSha256 } = manifest.value;
