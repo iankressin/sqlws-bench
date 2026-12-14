@@ -377,4 +377,40 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     expect(report.manifest.tasks.some((t) => t.dbId === "defog_broker")).toBe(true);
     expect(report.manifest.tasks.some((t) => t.efficiencyEligible)).toBe(false);
   });
+
+  test("prepare reports drops in draft order when a track's databases interleave", async () => {
+    const cacheDir = await tempDir();
+    const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
+    const adapter: T.DialectAdapter = {
+      dialect: "postgres",
+      parseAndValidateSelect: async () => ok({ ...none, hasLimit: false }),
+      executeReadOnly: async (_db, sql) =>
+        sql.length % 2 === 1
+          ? { ok: false, error: { kind: "runtime", message: "odd" } }
+          : ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 1 }),
+      introspectSchema: refuse,
+      explainOnly: refuse,
+      profileEfficiency: refuse,
+      evalOnSyntheticInstance: refuse,
+      close: async () => {},
+    };
+    const admin: T.DatabaseAdmin = {
+      buildDatabase: async () => ok(undefined),
+      close: async () => {},
+    };
+    const tasksFile = path.join(cacheDir, "tasks.jsonl");
+    const options = { corpusDir: CORPUS, cacheDir, tasksFile, tracks: ["functional" as const] };
+    const report = await P.prepareCorpus(options, {
+      adapter,
+      admin,
+      download: refuse,
+      run: refuse,
+    });
+    const dropped = new Set(ids(report.quarantined));
+    const drafts = (await ingestDefog(context(cacheDir))).tasks;
+    expect(
+      new Set(drafts.filter((d) => dropped.has(d.id)).map((d) => d.dbId)).size,
+    ).toBeGreaterThan(5);
+    expect(ids(report.quarantined)).toEqual(ids(drafts).filter((id) => dropped.has(id)));
+  });
 });

@@ -221,4 +221,29 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
     expect(warm.every(Boolean)).toBe(true);
     expect(report.quarantined.filter((q) => q.reason.includes("headroom"))).toEqual([]);
   });
+
+  test("prepare runs 4 gold checks at once, profiles alone, and reports drops in draft order", async () => {
+    const busy = { gold: 0, profiles: 0, peak: 0, overlaps: 0 };
+    const { drafts, report } = await prepareTrack4(() =>
+      fakeAdapter({
+        executeReadOnly: async (_db, sql) => {
+          busy.peak = Math.max(busy.peak, (busy.gold += 1));
+          await Bun.sleep(sql.length % 3);
+          busy.gold -= 1;
+          return ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 1 });
+        },
+        profileEfficiency: async () => {
+          busy.overlaps += busy.gold + busy.profiles;
+          busy.profiles += 1;
+          await Bun.sleep(1);
+          busy.profiles -= 1;
+          return ok(PAGES(600));
+        },
+      }),
+    );
+    expect([busy.peak, busy.overlaps]).toEqual([4, 0]);
+    const dropped = report.quarantined.map((q) => q.id).filter((id) => id.startsWith("dbolympics"));
+    expect(dropped.length).toBe(409);
+    expect(dropped).toEqual(drafts.map((d) => d.id).filter((id) => id.startsWith("dbolympics")));
+  });
 });

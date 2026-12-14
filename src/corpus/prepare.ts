@@ -29,6 +29,7 @@ const HEADROOM_PROFILE: T.ProfileOptions = {
 };
 const ONE_RUN_PROFILE: T.ProfileOptions = { ...HEADROOM_PROFILE, warmupRuns: 0, measuredRuns: 1 };
 const HEADROOM_MIN_PAGES = 500;
+const GOLD_CONCURRENCY = 4;
 const HEADROOM_MIN_EXEC_MS = 25;
 const LARGE_TABLE_MIN_ROWS = 1000;
 const CORE_QUOTA: Readonly<Record<T.TrackId, number>> = {
@@ -222,11 +223,9 @@ async function passesHeadroom(
 }
 
 type Checked = { readonly gold: Gold; readonly features: readonly T.SqlFeatureTag[] };
+type Verdict = T.Result<Checked, string>;
 
-async function gate(
-  adapter: T.DialectAdapter,
-  draft: TaskDraft,
-): Promise<T.Result<Checked, string>> {
+async function gate(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Verdict> {
   const gold = await runGold(adapter, draft);
   if (!gold.ok) return gold;
   const expected = draft.referenceRows;
@@ -238,11 +237,50 @@ async function gate(
   if (draft.requiredTag !== null && !features.includes(draft.requiredTag)) {
     return { ok: false, error: `query lacks the ${draft.requiredTag} tag` };
   }
-  if (draft.track === "optimize") {
-    const headroom = await passesHeadroom(adapter, draft);
-    if (!headroom.ok) return headroom;
-  }
   return { ok: true, value: { gold: gold.value, features } };
+}
+
+async function withHeadroom(
+  adapter: T.DialectAdapter,
+  draft: TaskDraft,
+  verdict: Verdict,
+): Promise<Verdict> {
+  if (!verdict.ok || draft.track !== "optimize") return verdict;
+  const headroom = await passesHeadroom(adapter, draft);
+  return headroom.ok ? verdict : headroom;
+}
+
+async function mapLimit<A, B>(
+  items: readonly A[],
+  limit: number,
+  work: (item: A) => Promise<B>,
+): Promise<B[]> {
+  const results: B[] = [];
+  const queue = items.entries();
+  const worker = async (): Promise<void> => {
+    for (const [i, item] of queue) results[i] = await work(item);
+  };
+  await Promise.all(Array.from({ length: limit }, worker));
+  return results;
+}
+
+type Gated = { readonly index: number; readonly draft: TaskDraft; readonly verdict: Verdict };
+
+// Each database's gold checks run GOLD_CONCURRENCY at a time, then its baselines are profiled one
+// at a time so no timing runs under load. Defog's databases interleave, hence the sort.
+async function gateAll(adapter: T.DialectAdapter, drafts: readonly TaskDraft[]): Promise<Gated[]> {
+  const gated: Gated[] = [];
+  for (const group of Map.groupBy(drafts.entries(), ([, draft]) => draft.dbId).values()) {
+    const checked = await mapLimit(group, GOLD_CONCURRENCY, async ([index, draft]) => ({
+      index,
+      draft,
+      verdict: await gate(adapter, draft),
+    }));
+    for (const item of checked) {
+      gated.push({ ...item, verdict: await withHeadroom(adapter, item.draft, item.verdict) });
+    }
+  }
+  return gated.sort((a, b) => a.index - b.index);
 }
 
 function toCandidate(draft: TaskDraft, checked: Checked, scansLargeTable: boolean): Candidate {
@@ -282,8 +320,7 @@ async function prepareTrack(
     quarantined: [...ingest.quarantined],
     notes: ingest.notes,
   };
-  for (const draft of ingest.tasks) {
-    const verdict = await gate(deps.adapter, draft);
+  for (const { draft, verdict } of await gateAll(deps.adapter, ingest.tasks)) {
     if (!verdict.ok) {
       outcome.quarantined.push({ id: draft.id, reason: verdict.error });
       continue;
