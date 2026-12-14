@@ -199,4 +199,26 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
     );
     expect(report.manifest.tasks.some((t) => t.id === "parseval:tpch:54")).toBe(true);
   });
+
+  test("headroom profiles a baseline once when it reads 500 pages, warm only when it reads fewer", async () => {
+    const calls: { readonly sql: string; readonly token: string }[] = [];
+    const { report } = await prepareTrack4(() =>
+      fakeAdapter({
+        profileEfficiency: async (_db, sql, options) => {
+          const pages = sql.includes("lineitem") ? 600 : 100;
+          const runs = `${options.warmupRuns}+${options.measuredRuns}`;
+          calls.push({ sql, token: `${pages >= 500 ? "many" : "few"}:${runs}` });
+          return ok(PAGES(pages, options.warmupRuns > 0 ? 30 : 1));
+        },
+      }),
+    );
+    const tokens = calls.map((c) => c.token).join(" ");
+    expect(tokens).toMatch(/^((many:0\+1|few:0\+1 few:1\+3)( |$))+$/);
+    expect([tokens.includes("many:0+1"), tokens.includes("few:1+3")]).toEqual([true, true]);
+    const warm = calls.flatMap((c, i) =>
+      c.token === "few:1+3" ? [calls[i - 1]?.sql === c.sql] : [],
+    );
+    expect(warm.every(Boolean)).toBe(true);
+    expect(report.quarantined.filter((q) => q.reason.includes("headroom"))).toEqual([]);
+  });
 });

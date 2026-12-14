@@ -27,6 +27,7 @@ const HEADROOM_PROFILE: T.ProfileOptions = {
   measuredRuns: 3,
   timeoutMs: 5 * 60_000,
 };
+const ONE_RUN_PROFILE: T.ProfileOptions = { ...HEADROOM_PROFILE, warmupRuns: 0, measuredRuns: 1 };
 const HEADROOM_MIN_PAGES = 500;
 const HEADROOM_MIN_EXEC_MS = 25;
 const LARGE_TABLE_MIN_ROWS = 1000;
@@ -193,17 +194,28 @@ function deriveDifficulty(features: readonly T.SqlFeatureTag[]): T.Difficulty {
   return features.length > 0 ? "moderate" : "simple";
 }
 
+async function profileBaseline(
+  adapter: T.DialectAdapter,
+  draft: TaskDraft,
+  options: T.ProfileOptions,
+): Promise<T.Result<T.WorkMetrics, string>> {
+  const sql = draft.baselineSql ?? draft.goldSql[0];
+  const work = await adapter.profileEfficiency(draft.dbId, sql, options);
+  return work.ok ? work : { ok: false, error: `baseline profile failed: ${work.error.message}` };
+}
+
+// Page counts barely depend on the cache, so one cold run settles the page half; only the time
+// half needs warm runs.
 async function passesHeadroom(
   adapter: T.DialectAdapter,
   draft: TaskDraft,
 ): Promise<T.Result<void, string>> {
-  const work = await adapter.profileEfficiency(
-    draft.dbId,
-    draft.baselineSql ?? draft.goldSql[0],
-    HEADROOM_PROFILE,
-  );
-  if (!work.ok) return { ok: false, error: `baseline profile failed: ${work.error.message}` };
-  const { logicalWork, execMs } = work.value;
+  const once = await profileBaseline(adapter, draft, ONE_RUN_PROFILE);
+  if (!once.ok) return once;
+  if (once.value.logicalWork >= HEADROOM_MIN_PAGES) return { ok: true, value: undefined };
+  const warm = await profileBaseline(adapter, draft, HEADROOM_PROFILE);
+  if (!warm.ok) return warm;
+  const { logicalWork, execMs } = warm.value;
   if (logicalWork >= HEADROOM_MIN_PAGES || execMs >= HEADROOM_MIN_EXEC_MS)
     return { ok: true, value: undefined };
   return { ok: false, error: `baseline below headroom: ${logicalWork} pages, ${execMs} ms` };
