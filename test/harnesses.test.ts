@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
 import * as Mcp from "../src/harnesses/mcp-client.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
@@ -162,6 +163,7 @@ test.each([
   expect(fake.gate).toEqual([{ endpoint, sql: explore.args.sql }, submitted]);
   const fedBack = accessMode === "live-db" ? "queriesRemaining" : "Seq Scan on orders";
   expect(JSON.stringify(fake.llm[1]?.body)).toContain(fedBack);
+  expect(JSON.stringify(fake.llm[0]?.body)).toContain(AUDIT_RULE);
   for (const request of fake.llm) expect(request.headers.get(authHeader)).toContain(TOKEN);
 });
 
@@ -390,6 +392,7 @@ test("api-agent trials never touch a sandbox and only oneshot or schema-only get
   expect(live.log.join()).toBe(`${inProcess},${STAGED},run,${FINISHED}`);
   expect(live.contexts.map((ctx) => ctx.prompt.includes(DDL))).toEqual([true, false]);
   expect(live.contexts[1]?.prompt).toContain("/workspace/TASK.md");
+  expect(live.contexts[1]?.prompt).toContain(AUDIT_RULE);
   const schemaOnly = lifecycle();
   await Trials.runTrials([JOB], schemaOnly.ports, { ...SETTINGS, accessMode: "schema-only" });
   const taskFile = schemaOnly.staged[0]?.[0];

@@ -202,6 +202,9 @@ const CODECS: Readonly<Record<T.ApiStyle, Codec>> = {
   },
 };
 
+export const AUDIT_RULE =
+  "A final query that reads session state, system catalogs or settings, or returns literal values in place of table data, cannot earn full credit.";
+
 const SYSTEM_PROMPTS: Readonly<Record<T.AccessMode | "oneshot", string>> = {
   "live-db":
     "You are a SQL agent for a read-only PostgreSQL database. Explore it with run_sql, then call submit_sql exactly once with your final SELECT statement.",
@@ -376,7 +379,7 @@ async function converse(ctx: T.TrialContext, spec: ApiAgentSpec, run: RunState) 
   const oneshot = spec.maxTurns === 1;
   const tools = await buildTools(ctx, oneshot, run);
   const byName = new Map(tools.map((tool) => [tool.def.name, tool]));
-  const base = SYSTEM_PROMPTS[oneshot ? "oneshot" : ctx.accessMode];
+  const base = `${SYSTEM_PROMPTS[oneshot ? "oneshot" : ctx.accessMode]} ${AUDIT_RULE}`;
   const system = [base, ctx.augmentation.instructions].filter((part) => part !== null).join("\n\n");
   const transcript: unknown[] = [...codec.opening(ctx.prompt)];
   const defs = tools.map((tool) => tool.def);
