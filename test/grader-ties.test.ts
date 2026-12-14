@@ -296,7 +296,7 @@ test("findCounterexample stores the rows the loader kept in the witness", async 
 });
 
 // A grade file is JSON, which has no Infinity, so the float must not turn into another value there.
-test("a witness with a float that is no finite number reads back from JSON unchanged", async () => {
+test("a witness with an infinite float reads back from JSON unchanged", async () => {
   const float = (value: number): Evaluated =>
     ok({ columns: [{ name: "x", kind: "float" }], rows: [[{ kind: "float", value }]] });
   const results: Readonly<Record<string, Evaluated>> = {

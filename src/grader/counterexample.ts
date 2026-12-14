@@ -225,11 +225,11 @@ function onFloor(refuted: Refuted, request: CounterexampleRequest): Refuted {
   return first === undefined ? refuted : { ...refuted, candidateAlsoReads: [first, ...rest] };
 }
 
-// A grade file is JSON, which has no NaN or Infinity. A witness spells such a float as PostgreSQL
-// does, in text a loader casts back to the same float, so it reads back from the file unchanged.
+// A grade file is JSON, which has no Infinity, and its reader turns the null left in place of one
+// into NaN. A witness spells an infinite float as PostgreSQL does, in text a loader casts back.
 function storable(rows: readonly CanonicalRow[]): CanonicalRow[] {
   const spelled = (value: CanonicalValue): CanonicalValue =>
-    value.kind === "float" && !Number.isFinite(value.value)
+    value.kind === "float" && Math.abs(value.value) === Number.POSITIVE_INFINITY
       ? { kind: "text", value: String(value.value) }
       : value;
   return rows.map((row) => row.map(spelled));
