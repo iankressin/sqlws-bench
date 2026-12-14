@@ -188,6 +188,7 @@ function snapshot(run: string, manifestSha256: string): RunConfigSnapshot {
     templateDigest: "not used",
     harnessVersions: {},
     dbSettings: {},
+    anthropicCredential: "subscription",
   };
 }
 
@@ -331,9 +332,11 @@ describe("run files", () => {
     expect(resumed.ok ? `${resumed.value.runId} keeps ${kept.join()}` : resumed.error).toBe(
       "opened keeps trials.jsonl",
     );
-    const other = { ...later, manifestSha256: "b".repeat(64) };
-    const refused = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: other });
-    expect(refused.ok ? "resumed" : refused.error).toContain("differ from the resumed run");
+    const manifest = { ...later, manifestSha256: "b".repeat(64) };
+    for (const other of [manifest, { ...later, anthropicCredential: "api_key" as const }]) {
+      const refused = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: other });
+      expect(refused.ok ? "resumed" : refused.error).toContain("differ from the resumed run");
+    }
   });
 
   test("readDbSettings returns the name and value pairs the dialect query yields", async () => {

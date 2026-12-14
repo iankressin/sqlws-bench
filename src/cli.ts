@@ -222,6 +222,7 @@ async function snapshotRun(
 ): Promise<RunConfigSnapshot> {
   const { profile, presets, first } = chosen;
   const { gatewayPort } = live;
+  const anthropic = presets.some((preset) => preset.provider === "anthropic");
   const startedAtIso = new Date().toISOString();
   const runId = `${startedAtIso.replace(/[:.]/g, "-")}-${command.profile}-${profile.name}`;
   if (!isRunId(runId) || !isTrialToken(DIGEST_TOKEN)) throw new Error(`bad run id ${runId}`);
@@ -246,6 +247,8 @@ async function snapshotRun(
     ...sbx,
     harnessVersions: versions.value,
     dbSettings: await readDbSettings(live.adapter, first.task.dbId),
+    // Only a run with an Anthropic agent spends the credential, so only such a run records its kind.
+    anthropicCredential: anthropic ? (chosen.providerKeys.anthropic?.kind ?? null) : null,
   };
 }
 

@@ -134,6 +134,7 @@ describe("refusals", () => {
       templateDigest: "not used",
       harnessVersions: {},
       dbSettings: {},
+      anthropicCredential: null,
     });
     const ungraded = await cli(["report", "--run", "."], { rootDir: empty });
     expect(ungraded.text).toContain("has no grades; run sqlbench grade first");

@@ -204,6 +204,7 @@ const SNAPSHOT: RunConfigSnapshot = {
   templateDigest: "sha256:00",
   harnessVersions: { claude: "builtin" },
   dbSettings: { jit: "off" },
+  anthropicCredential: "api_key",
 };
 
 const PRICE_TOML =

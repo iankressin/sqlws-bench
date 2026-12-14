@@ -140,6 +140,7 @@ const CONFIG: RunConfigSnapshot = {
   templateDigest: "sha256:dd",
   harnessVersions: { "claude-code": "2.0.0" },
   dbSettings: { jit: "off" },
+  anthropicCredential: "api_key",
 };
 
 function joined(trials: readonly T.TrialRecord[], grades: readonly T.GradeRecord[]): ReportStats {
