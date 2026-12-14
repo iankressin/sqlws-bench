@@ -1,6 +1,22 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type * as T from "./types.ts";
+import type { ProviderKeys } from "./types/gateway.ts";
+import type {
+  AgentPreset,
+  AugmentationProfile,
+  HarnessId,
+  HarnessSpec,
+  McpServerSpec,
+} from "./types/harness.ts";
+import { isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
+import {
+  ACCESS_MODES,
+  API_STYLES,
+  CLI_HARNESS_IDS,
+  EXECUTION_PROFILES,
+  PROVIDER_IDS,
+} from "./types/members.ts";
 
 const AGENTS_FILE = "agents.toml";
 const PROFILES_FILE = "profiles.toml";
@@ -19,33 +35,6 @@ const POSTGRES_URL = /^postgres(?:ql)?:\/\/\S+$/;
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
-type Keys<K extends string> = Readonly<Record<K, true>>;
-
-const PROVIDERS: Keys<T.ProviderId> = {
-  anthropic: true,
-  openai: true,
-  xai: true,
-  gemini: true,
-  moonshot: true,
-  openrouter: true,
-};
-const CLI_HARNESSES: Keys<T.CliHarnessId> = {
-  "claude-code": true,
-  codex: true,
-  "gemini-cli": true,
-  "grok-cli": true,
-  pi: true,
-  agy: true,
-  hermes: true,
-};
-const API_STYLES: Keys<T.ApiStyle> = {
-  "openai-chat": true,
-  "openai-responses": true,
-  "anthropic-messages": true,
-  gemini: true,
-};
-const EXECUTION_PROFILES: Keys<T.ExecutionProfile> = { smoke: true, core: true, full: true };
-const ACCESS_MODES: Keys<T.AccessMode> = { "live-db": true, "schema-only": true };
 const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
@@ -56,11 +45,11 @@ export type PricingTable = ReadonlyMap<string, Rates>;
 export interface AgentsConfig {
   readonly trialTimeoutMs: number;
   readonly queryBudget: number;
-  readonly agents: readonly T.AgentPreset[];
+  readonly agents: readonly AgentPreset[];
 }
 
 export interface HostEnv {
-  readonly providerKeys: T.ProviderKeys;
+  readonly providerKeys: ProviderKeys;
   readonly db: T.DialectConnectionConfig | null;
 }
 
@@ -82,15 +71,12 @@ export type CliCommand =
   | { readonly kind: "grade"; readonly runDir: string; readonly compareRunDirs: readonly string[] }
   | { readonly kind: "report"; readonly runDir: string };
 
-type Table = Readonly<Record<string, unknown>>;
-type Choices<K extends string> = Readonly<Record<K, unknown>>;
-
 // A Node is one TOML table or the parsed argv flags. seen records the keys a parser read, so
 // finish can reject a misspelled key instead of ignoring it.
 interface Node {
   readonly file: string;
   readonly prefix: string;
-  readonly table: Table;
+  readonly table: JsonObject;
   readonly seen: Set<string>;
 }
 
@@ -103,15 +89,7 @@ function fail(node: Node, key: string, problem: string): never {
   throw new ConfigError(`${node.file}: ${node.prefix}${key}: ${problem}, got ${got}`);
 }
 
-function isTable(value: unknown): value is Table {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isList(value: unknown): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-function keysOf<K extends string>(table: Choices<K>): readonly K[] {
+function keysOf<K extends string>(table: Readonly<Record<K, unknown>>): readonly K[] {
   const keys: K[] = [];
   for (const key in table) keys.push(key);
   return keys;
@@ -150,7 +128,7 @@ function num(node: Node, key: string, range: { min: number; max: number; whole: 
 
 function strList(node: Node, key: string): readonly string[] {
   const value = take(node, key) ?? [];
-  if (!isList(value)) fail(node, key, "expected a list of non-empty strings");
+  if (!isJsonList(value)) fail(node, key, "expected a list of non-empty strings");
   const items = value.filter((item): item is string => typeof item === "string" && item !== "");
   if (items.length !== value.length) fail(node, key, "expected a list of non-empty strings");
   return items;
@@ -165,7 +143,12 @@ function strMap(node: Node, key: string): Readonly<Record<string, string>> {
   return Object.fromEntries(entries);
 }
 
-function keyOf<K extends string>(table: Choices<K>, node: Node, key: string, fallback?: K): K {
+function keyOf<K extends string>(
+  table: Readonly<Record<K, unknown>>,
+  node: Node,
+  key: string,
+  fallback?: K,
+): K {
   const value = take(node, key);
   if (value === undefined && fallback !== undefined) return fallback;
   const hit = keysOf(table).find((candidate) => candidate === value);
@@ -174,7 +157,7 @@ function keyOf<K extends string>(table: Choices<K>, node: Node, key: string, fal
 
 function child(node: Node, key: string): Node {
   const value = take(node, key) ?? {};
-  if (!isTable(value)) fail(node, key, "expected a table");
+  if (!isJsonObject(value)) fail(node, key, "expected a table");
   return { file: node.file, prefix: `${node.prefix}${key}.`, table: value, seen: new Set() };
 }
 
@@ -193,12 +176,12 @@ function parseToml(file: string, text: string): Node {
   } catch (cause) {
     throw new ConfigError(`${file}: invalid TOML syntax`, { cause });
   }
-  if (!isTable(root)) throw new ConfigError(`${file}: expected a top-level TOML table`);
+  if (!isJsonObject(root)) throw new ConfigError(`${file}: expected a top-level TOML table`);
   return { file, prefix: "", table: root, seen: new Set() };
 }
 
-const HARNESS_PARSERS: Readonly<Record<T.HarnessSpec["kind"], (node: Node) => T.HarnessSpec>> = {
-  cli: (node) => ({ kind: "cli", id: keyOf(CLI_HARNESSES, node, "harness") }),
+const HARNESS_PARSERS: Readonly<Record<HarnessSpec["kind"], (node: Node) => HarnessSpec>> = {
+  cli: (node) => ({ kind: "cli", id: keyOf(CLI_HARNESS_IDS, node, "harness") }),
   "api-agent": (node) => ({
     kind: "api-agent",
     apiStyle: keyOf(API_STYLES, node, "api_style"),
@@ -214,14 +197,14 @@ const HARNESS_PARSERS: Readonly<Record<T.HarnessSpec["kind"], (node: Node) => T.
   }),
 };
 
-function parseAgent(name: string, node: Node): T.AgentPreset {
+function parseAgent(name: string, node: Node): AgentPreset {
   const model = str(node, "model");
   const listed = strList(node, "allowed_models");
   const allowedModels = listed.length === 0 ? [model] : listed;
   if (!allowedModels.includes(model)) {
     fail(node, "allowed_models", `expected a list that includes the model ${model}`);
   }
-  const provider = keyOf(PROVIDERS, node, "provider");
+  const provider = keyOf(PROVIDER_IDS, node, "provider");
   const harness = HARNESS_PARSERS[keyOf(HARNESS_PARSERS, node, "kind")](node);
   return finish(node, { name, provider, model, allowedModels, harness });
 }
@@ -236,20 +219,19 @@ export function parseAgentsToml(text: string): AgentsConfig {
   return finish(root, { trialTimeoutMs, queryBudget, agents });
 }
 
-const MCP_PARSERS: Readonly<Record<T.McpServerSpec["transport"], (node: Node) => T.McpServerSpec>> =
-  {
-    http: (node) =>
-      fail(node, "transport", 'expected "stdio": the gateway has no /mcp/<trial_token>/ route'),
-    stdio: (node) => ({
-      transport: "stdio",
-      command: str(node, "command"),
-      args: strList(node, "args"),
-      env: strMap(node, "env"),
-    }),
-  };
+const MCP_PARSERS: Readonly<Record<McpServerSpec["transport"], (node: Node) => McpServerSpec>> = {
+  http: (node) =>
+    fail(node, "transport", 'expected "stdio": the gateway has no /mcp/<trial_token>/ route'),
+  stdio: (node) => ({
+    transport: "stdio",
+    command: str(node, "command"),
+    args: strList(node, "args"),
+    env: strMap(node, "env"),
+  }),
+};
 
-function isHarnessId(value: string): value is T.HarnessId {
-  return value === "api-agent" || value.startsWith("cmd:") || Object.hasOwn(CLI_HARNESSES, value);
+function isHarnessId(value: string): value is HarnessId {
+  return value === "api-agent" || value.startsWith("cmd:") || Object.hasOwn(CLI_HARNESS_IDS, value);
 }
 
 interface PathRoots {
@@ -257,13 +239,13 @@ interface PathRoots {
   readonly homeDir: string;
 }
 
-function parseProfile(name: string, node: Node, roots: PathRoots): T.AugmentationProfile {
+function parseProfile(name: string, node: Node, roots: PathRoots): AugmentationProfile {
   const resolve = (raw: string): string =>
     raw.startsWith("~/")
       ? path.join(roots.homeDir, raw.slice(2))
       : path.resolve(roots.baseDir, raw);
   const pluginNode = child(node, "plugins");
-  const plugins: Partial<Record<T.HarnessId, readonly string[]>> = {};
+  const plugins: Partial<Record<HarnessId, readonly string[]>> = {};
   for (const harness of Object.keys(pluginNode.table)) {
     if (!isHarnessId(harness)) fail(pluginNode, harness, "expected a harness id as the key");
     plugins[harness] = strList(pluginNode, harness).map(resolve);
@@ -273,7 +255,7 @@ function parseProfile(name: string, node: Node, roots: PathRoots): T.Augmentatio
     return [server, finish(spec, parsed)] as const;
   });
   const instructions = optStr(node, "instructions_file");
-  const profile: T.AugmentationProfile = {
+  const profile: AugmentationProfile = {
     name,
     description: str(node, "description"),
     skills: strList(node, "skills").map(resolve),
@@ -290,10 +272,7 @@ function parseProfile(name: string, node: Node, roots: PathRoots): T.Augmentatio
   return finish(node, profile);
 }
 
-export function parseProfilesToml(
-  text: string,
-  roots: PathRoots,
-): readonly T.AugmentationProfile[] {
+export function parseProfilesToml(text: string, roots: PathRoots): readonly AugmentationProfile[] {
   const root = parseToml(PROFILES_FILE, text);
   const nodes = namedChildren(root, "profiles");
   const profiles = nodes.map(([name, node]) => parseProfile(name, node, roots));
@@ -356,7 +335,7 @@ function envDbUrl(env: Readonly<Record<string, string | undefined>>, key: string
 
 export function parseHostEnv(env: Readonly<Record<string, string | undefined>>): HostEnv {
   const providerKeys: Partial<Record<T.ProviderId, string>> = {};
-  for (const provider of keysOf(PROVIDERS)) {
+  for (const provider of keysOf(PROVIDER_IDS)) {
     const value = env[`${provider.toUpperCase()}_API_KEY`];
     if (value !== undefined && value !== "") providerKeys[provider] = value;
   }

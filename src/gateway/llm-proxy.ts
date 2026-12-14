@@ -3,19 +3,14 @@ import type {
   FetchFn,
   ModelTokenUsage,
   ProviderId,
-  ProviderKeys,
   Result,
   TaintReason,
   TrialLedger,
 } from "../types.ts";
+import type { ProviderKeys } from "../types/gateway.ts";
+import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
-import {
-  createUsageParser,
-  decodeJson,
-  isRecord,
-  type UsageReading,
-  usageChunkFilter,
-} from "./sse-usage.ts";
+import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
 
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
@@ -181,8 +176,6 @@ interface Admitted {
   readonly usageAdded: boolean;
 }
 
-type JsonObject = Readonly<Record<string, unknown>>;
-
 export interface LlmCall {
   readonly request: Request;
   readonly provider: ProviderId;
@@ -267,7 +260,7 @@ function jsonBody(request: Request, raw: ArrayBuffer): Result<JsonObject, string
     return { ok: false, error: "request body is not typed as JSON" };
   }
   const decoded = decodeJson(new TextDecoder().decode(raw));
-  if (!decoded.ok || !isRecord(decoded.value)) {
+  if (!decoded.ok || !isJsonObject(decoded.value)) {
     return { ok: false, error: "request body is not a JSON object" };
   }
   return { ok: true, value: decoded.value };
@@ -309,7 +302,7 @@ function forbid(meter: WireMeter, reason: TaintReason): Result<never, Response> 
 // Returns the body with streamed usage turned on, or null when it is not streamed or already on.
 function withStreamUsage(body: JsonObject): JsonObject | null {
   const given = body["stream_options"];
-  const options: JsonObject = isRecord(given) ? given : {};
+  const options: JsonObject = isJsonObject(given) ? given : {};
   if (body["stream"] !== true || options["include_usage"] === true) return null;
   return { ...body, stream_options: { ...options, include_usage: true } };
 }
@@ -436,7 +429,7 @@ async function redactedResponse(
     interval.endNs = deps.clock.nowNs();
   });
   const record = decodeJson(text);
-  if (!record.ok || !isRecord(record.value)) {
+  if (!record.ok || !isJsonObject(record.value)) {
     return new Response(null, { status: upstream.status });
   }
   const fields = Object.entries(record.value).map(([field, value]) => {

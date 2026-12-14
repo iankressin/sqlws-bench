@@ -8,6 +8,8 @@ import {
   type ReportStats,
 } from "../src/report/stats.ts";
 import type * as T from "../src/types.ts";
+import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
+import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isRunId, isTaskId } from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -115,12 +117,12 @@ function profiled(pages: number, score: number, extra: Partial<Profiled> = {}): 
   return { ...base, ...extra };
 }
 
-function preset(name: string, model: string, harness: T.HarnessSpec): T.AgentPreset {
+function preset(name: string, model: string, harness: HarnessSpec): AgentPreset {
   return { name, provider: "anthropic", model, allowedModels: [model], harness };
 }
 
 const API = { kind: "api-agent", apiStyle: "anthropic-messages" } as const;
-const CONFIG: T.RunConfigSnapshot = {
+const CONFIG: RunConfigSnapshot = {
   runId: RUN,
   startedAtIso: "2026-12-11T10:00:00Z",
   executionProfile: "smoke",

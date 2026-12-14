@@ -1,6 +1,16 @@
 import path from "node:path";
 import type * as T from "../types.ts";
-import { connectMcp, decodeJson, isJsonList, isJsonObject, postRequest } from "./mcp-client.ts";
+import { gatePath, llmPath } from "../types/gateway-paths.ts";
+import type {
+  AgentHarness,
+  ApiStyle,
+  HarnessSpec,
+  MaterializedAugmentation,
+  TrialContext,
+} from "../types/harness.ts";
+import type { ExecOutcome } from "../types/sandbox.ts";
+import { decodeJson, isJsonList, isJsonObject, type JsonObject } from "../types/json.ts";
+import { connectMcp, postRequest } from "./mcp-client.ts";
 
 const HOST_GATEWAY = "127.0.0.1";
 const HOST_GATEWAY_ORIGIN = `http://${HOST_GATEWAY}`;
@@ -13,8 +23,7 @@ const MAX_TOOL_OUTPUT_CHARS = 65_536;
 const MAX_TOOL_NAME_CHARS = 64;
 const ANTHROPIC_VERSION = "2023-06-01";
 
-type JsonObject = Readonly<Record<string, unknown>>;
-type ApiAgentSpec = Extract<T.HarnessSpec, { readonly kind: "api-agent" }>;
+type ApiAgentSpec = Extract<HarnessSpec, { readonly kind: "api-agent" }>;
 
 interface ToolDef {
   readonly name: string;
@@ -91,7 +100,7 @@ function toolCall(id: unknown, name: unknown, args: unknown): ToolCall {
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const userText = (prompt: string): readonly unknown[] => [{ role: "user", content: prompt }];
 
-const CODECS: Readonly<Record<T.ApiStyle, Codec>> = {
+const CODECS: Readonly<Record<ApiStyle, Codec>> = {
   "anthropic-messages": {
     path: () => "/v1/messages",
     auth: (token) => ({ "x-api-key": token, "anthropic-version": ANTHROPIC_VERSION }),
@@ -229,9 +238,7 @@ const NO_PARAMETERS: JsonObject = { type: "object", properties: {} };
 const done = (text: string): ToolResult => ({ text, isError: false, stop: false });
 const failure = (text: string): ToolResult => ({ text, isError: true, stop: false });
 
-type GateEndpoint = "query" | "explain" | "submit";
-
-function renderGateValue(endpoint: GateEndpoint, value: unknown): ToolResult {
+function renderGateValue(endpoint: T.GateEndpoint, value: unknown): ToolResult {
   switch (endpoint) {
     case "query":
       return done(JSON.stringify(value));
@@ -249,8 +256,8 @@ interface JsonPost {
   readonly timeoutMs: number;
 }
 
-async function postJson(ctx: T.TrialContext, run: RunState, post: JsonPost) {
-  const url = `${HOST_GATEWAY_ORIGIN}:${ctx.gatewayPort}/${post.path}`;
+async function postJson(ctx: TrialContext, run: RunState, post: JsonPost) {
+  const url = `${HOST_GATEWAY_ORIGIN}:${ctx.gatewayPort}${post.path}`;
   const headers = { "content-type": "application/json", ...post.headers };
   const signal = AbortSignal.any([run.deadline, AbortSignal.timeout(post.timeoutMs)]);
   const body = JSON.stringify(post.payload);
@@ -259,8 +266,8 @@ async function postJson(ctx: T.TrialContext, run: RunState, post: JsonPost) {
   return { response, body: decoded.ok ? decoded.value : null };
 }
 
-async function callGate(ctx: T.TrialContext, run: RunState, endpoint: GateEndpoint, sql: string) {
-  const path = `db/${ctx.token}/${endpoint}`;
+async function callGate(ctx: TrialContext, run: RunState, endpoint: T.GateEndpoint, sql: string) {
+  const path = gatePath(ctx.token, endpoint);
   const post = { path, headers: {}, payload: { sql }, timeoutMs: GATE_REQUEST_TIMEOUT_MS };
   const { response, body } = await postJson(ctx, run, post);
   if (at(body, "ok") === true) return renderGateValue(endpoint, at(body, "value"));
@@ -308,7 +315,7 @@ const toolName = (server: string, tool: string): string =>
 // The api-agent runs on the host, where a stdio MCP server would get host file access and
 // unmetered egress. profiles.toml refuses HTTP servers, since the gateway has no /mcp route.
 export function bridgeMcpServers(
-  servers: T.MaterializedAugmentation["mcpServers"],
+  servers: MaterializedAugmentation["mcpServers"],
 ): ReadonlyMap<string, string> {
   const urls = new Map<string, string>();
   for (const [server, spec] of Object.entries(servers)) {
@@ -319,7 +326,7 @@ export function bridgeMcpServers(
   return urls;
 }
 
-async function mcpTools(ctx: T.TrialContext, run: RunState) {
+async function mcpTools(ctx: TrialContext, run: RunState) {
   const tools: AgentTool[] = [];
   for (const [server, url] of bridgeMcpServers(ctx.augmentation.mcpServers)) {
     const connected = await connectMcp(url, run.fetch, MCP_CONNECT_TIMEOUT_MS, run.deadline);
@@ -336,13 +343,13 @@ async function mcpTools(ctx: T.TrialContext, run: RunState) {
   return tools;
 }
 
-const EXPLORE: Readonly<Record<T.AccessMode, { endpoint: GateEndpoint; description: string }>> = {
+const EXPLORE: Readonly<Record<T.AccessMode, { endpoint: T.GateEndpoint; description: string }>> = {
   "live-db": { endpoint: "query", description: "Run a read-only exploratory query." },
   "schema-only": { endpoint: "explain", description: "Return the EXPLAIN plan of a query." },
 };
 const SUBMIT_DESCRIPTION = "Submit your final answer. Only the first valid submission counts.";
 
-async function buildTools(ctx: T.TrialContext, oneshot: boolean, run: RunState) {
+async function buildTools(ctx: TrialContext, oneshot: boolean, run: RunState) {
   const submit = sqlTool("submit_sql", SUBMIT_DESCRIPTION, (sql) =>
     callGate(ctx, run, "submit", sql),
   );
@@ -363,18 +370,18 @@ async function runCall(tools: ReadonlyMap<string, AgentTool>, call: ToolCall): P
   return { ...result, call, text: result.text.slice(0, MAX_TOOL_OUTPUT_CHARS) };
 }
 
-async function callLlm(ctx: T.TrialContext, codec: Codec, turn: TurnRequest, run: RunState) {
-  const path = `llm/${ctx.token}/${ctx.preset.provider}${codec.path(turn.model)}`;
+async function callLlm(ctx: TrialContext, codec: Codec, turn: TurnRequest, run: RunState) {
+  const path = llmPath(ctx.token, ctx.preset.provider, codec.path(turn.model));
   const headers = codec.auth(ctx.token);
   const post = { path, headers, payload: codec.body(turn), timeoutMs: LLM_REQUEST_TIMEOUT_MS };
   const { response, body } = await postJson(ctx, run, post);
   return response.ok && body !== null ? codec.reply(body) : null;
 }
 
-const EXITED_OK: T.ExecOutcome = { kind: "exited", exitCode: 0 };
-const EXITED_FAILED: T.ExecOutcome = { kind: "exited", exitCode: 1 };
+const EXITED_OK: ExecOutcome = { kind: "exited", exitCode: 0 };
+const EXITED_FAILED: ExecOutcome = { kind: "exited", exitCode: 1 };
 
-async function converse(ctx: T.TrialContext, spec: ApiAgentSpec, run: RunState) {
+async function converse(ctx: TrialContext, spec: ApiAgentSpec, run: RunState) {
   const codec = CODECS[spec.apiStyle];
   const oneshot = spec.maxTurns === 1;
   const tools = await buildTools(ctx, oneshot, run);
@@ -396,7 +403,7 @@ async function converse(ctx: T.TrialContext, spec: ApiAgentSpec, run: RunState) 
   return EXITED_OK;
 }
 
-export function createApiAgent(fetch: T.FetchFn): T.AgentHarness {
+export function createApiAgent(fetch: T.FetchFn): AgentHarness {
   return {
     async runTrial(ctx) {
       const spec = ctx.preset.harness;

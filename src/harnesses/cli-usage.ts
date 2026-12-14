@@ -1,9 +1,8 @@
 import type * as T from "../types.ts";
-import { decodeJson, isJsonObject } from "./mcp-client.ts";
+import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
 
 const MAX_STREAM_LINE_CHARS = 4 * 1024 * 1024;
 
-type JsonObject = Readonly<Record<string, unknown>>;
 type TokenBuckets = Omit<T.ModelTokenUsage, "requestCount">;
 
 interface UsageFrame {

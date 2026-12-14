@@ -1,10 +1,9 @@
 import type { FetchFn, Result } from "../types.ts";
+import { decodeJson, isJsonList, isJsonObject, type JsonObject } from "../types/json.ts";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const CLIENT_INFO = { name: "sqlbench", version: "1" };
 const MAX_ERROR_BODY_CHARS = 200;
-
-type JsonObject = Readonly<Record<string, unknown>>;
 
 interface McpTool {
   readonly name: string;
@@ -38,23 +37,6 @@ interface PostInit {
 // Host-side requests never follow redirects, so a 3xx cannot steer the host to an unmetered URL.
 export function postRequest(url: string, init: PostInit): Request {
   return new Request(url, { ...init, method: "POST", redirect: "error" });
-}
-
-export function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isJsonList(value: unknown): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-export function decodeJson(text: string): Result<unknown, string> {
-  try {
-    const value: unknown = JSON.parse(text);
-    return ok(value);
-  } catch (error) {
-    return err(`invalid JSON: ${error instanceof Error ? error.message : "parse failed"}`);
-  }
 }
 
 function rpcReply(message: JsonObject): Result<unknown, string> {

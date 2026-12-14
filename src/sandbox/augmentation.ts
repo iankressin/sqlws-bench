@@ -1,5 +1,6 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import type { StagedFile } from "../types/sandbox.ts";
 import type {
   AugmentationMaterializer,
   AugmentationProfile,
@@ -9,8 +10,7 @@ import type {
   HarnessSpec,
   MaterializedAugmentation,
   McpServerSpec,
-  StagedFile,
-} from "../types.ts";
+} from "../types/harness.ts";
 
 type StringMap = Readonly<Record<string, string>>;
 

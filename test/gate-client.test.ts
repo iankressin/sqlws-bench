@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
 import type * as T from "../src/types.ts";
+import type { GateQueryData } from "../src/types/gateway.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -35,7 +36,7 @@ test("query renders an aligned table that tells SQL NULL apart from the text NUL
     ["3", "a|b"],
   ];
   const meta = { truncated: false, execMs: 3, queriesRemaining: 24 };
-  const data: T.GateQueryData = { columns: ["id", "note"], rows, ...meta };
+  const data: GateQueryData = { columns: ["id", "note"], rows, ...meta };
   const result = await gate(["query", "SELECT id, note FROM t"], { ok: true, value: data });
   expect(result.code).toBe(0);
   expect(result.out).toBe(

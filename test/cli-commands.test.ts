@@ -6,6 +6,7 @@ import { type CliPorts, hostPorts, runCli } from "../src/cli.ts";
 import { createDownloader, writeTaskManifest } from "../src/corpus/manifest.ts";
 import { RUN_FILES, writeRunConfig } from "../src/grader/run-files.ts";
 import type * as T from "../src/types.ts";
+import type { SandboxRunner } from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 
 const REPO = path.resolve(import.meta.dir, "..");
@@ -32,7 +33,7 @@ afterAll(() => rm(root, { recursive: true, force: true }));
 
 const refuse = (what: string) => (): Promise<never> =>
   Promise.reject(new Error(`the test must not ${what}`));
-const NO_SANDBOX: T.SandboxRunner = {
+const NO_SANDBOX: SandboxRunner = {
   create: refuse("create a sandbox"),
   copyIn: refuse("copy into a sandbox"),
   exec: refuse("run in a sandbox"),

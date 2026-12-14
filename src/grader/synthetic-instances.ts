@@ -109,15 +109,26 @@ const LITERAL_READERS: Readonly<Record<CanonicalValue["kind"], LiteralReader>> =
   null: NO_VALUES,
 };
 
-// Literals compared with this column come first, then literals the parser tied to no column.
+// Each run of digits reads 9 and each run of letters reads a, so 1970-10 reads 9-9.
+const shapeOf = (text: string): string => text.replace(/\p{N}+/gu, "9").replace(/\p{L}+/gu, "a");
+
+// Literals compared with this column come first, then literals the parser tied to no column. Those
+// land in a text column with samples only when they look like one of its samples.
 function literalPool(column: ColumnSchema, literals: readonly SqlLiteral[]): CanonicalValue[] {
   const name = column.name.toLowerCase();
   const own = literals.filter(
     (literal) => literal.column?.split(".").at(-1)?.toLowerCase() === name,
   );
-  const loose = literals.filter((literal) => literal.column === null);
+  const shapes = new Set((column.samples ?? []).map(shapeOf));
+  const fits = (value: FilledValue): boolean =>
+    shapes.size === 0 || shapes.has(shapeOf(String(value.value)));
+  const read = LITERAL_READERS[column.kind];
+  const loose = literals
+    .filter((literal) => literal.column === null)
+    .flatMap(read)
+    .filter(fits);
   const pool = new Map<string, FilledValue>();
-  for (const value of [...own, ...loose].flatMap(LITERAL_READERS[column.kind])) {
+  for (const value of [...own.flatMap(read), ...loose]) {
     const allowed = column.enumValues === null || column.enumValues.includes(String(value.value));
     if (allowed) pool.set(`${value.kind}:${value.value}`, value);
   }
@@ -158,8 +169,9 @@ function valueAt(
   const fromPool = pool[index];
   if (fromPool !== undefined) return fromPool;
   const rest = index - pool.length;
-  const enumValue = column.enumValues?.[rest % column.enumValues.length];
-  return enumValue === undefined ? defaultValue(column, rest) : { kind: "text", value: enumValue };
+  const known = column.enumValues ?? column.samples;
+  const value = known?.[rest % known.length];
+  return value === undefined ? defaultValue(column, rest) : { kind: "text", value };
 }
 
 // Returns null when no parent row exists for a NOT NULL key, and [] when the parent table is

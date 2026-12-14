@@ -3,6 +3,8 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
 import { isDbId, isTaskId } from "../types.ts";
+import { type Choices, decodeJson, isJsonObject } from "../types/json.ts";
+import { DIFFICULTIES, EXECUTION_PROFILES, SQL_FEATURE_TAGS, TRACK_IDS } from "../types/members.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
 
@@ -75,29 +77,7 @@ export interface TrackIngest {
   readonly notes: readonly string[];
 }
 
-type Choices<K extends string> = Readonly<Record<K, true>>;
-
-const TRACKS: Choices<T.TrackId> = {
-  functional: true,
-  dirty_schema: true,
-  warehouse: true,
-  optimize: true,
-};
-const DIFFICULTIES: Choices<T.Difficulty> = { simple: true, moderate: true, hard: true };
-const PROFILES: Choices<T.ExecutionProfile> = { smoke: true, core: true, full: true };
 const DIALECTS: Choices<T.DialectId> = { postgres: true };
-const FEATURE_TAGS: Choices<T.SqlFeatureTag> = {
-  "joins>=3": true,
-  window: true,
-  cte: true,
-  subquery: true,
-  set_op: true,
-  case_agg: true,
-  ratio_div: true,
-  null_trap: true,
-  sargability: true,
-  rewrite: true,
-};
 
 function keysOf<K extends string>(choices: Choices<K>): readonly K[] {
   const keys: K[] = [];
@@ -351,10 +331,6 @@ function encodeTask(task: T.TaskSpec): string {
   return JSON.stringify(Object.fromEntries(ordered));
 }
 
-function isRecord(raw: unknown): raw is object {
-  return typeof raw === "object" && raw !== null && !Array.isArray(raw);
-}
-
 function get(record: object, key: string): unknown {
   return Reflect.get(record, key);
 }
@@ -382,13 +358,13 @@ function branded<B extends string>(raw: unknown, field: string, guard: (s: strin
 }
 
 function decodeSource(raw: unknown): T.TaskSource {
-  if (!isRecord(raw)) throw new TaskDecodeError('field "source": expected an object');
+  if (!isJsonObject(raw)) throw new TaskDecodeError('field "source": expected an object');
   const field = (key: string): string => text(get(raw, key), `source.${key}`);
   return { repo: field("repo"), path: field("path"), id: field("id") };
 }
 
 function decodeTask(raw: unknown): T.TaskSpec {
-  if (!isRecord(raw)) throw new TaskDecodeError("expected a JSON object");
+  if (!isJsonObject(raw)) throw new TaskDecodeError("expected a JSON object");
   const extra = Object.keys(raw).find((key) => !TASK_KEYS.some((known) => known === key));
   if (extra !== undefined) throw new TaskDecodeError(`field "${extra}": unexpected field`);
   const nullable = (key: string): string | null => {
@@ -403,7 +379,7 @@ function decodeTask(raw: unknown): T.TaskSpec {
   if (gold.length === 0) throw new TaskDecodeError('field "goldSql": expected at least one SQL');
   return {
     id: branded(get(raw, "id"), "id", isTaskId),
-    track: oneOf(get(raw, "track"), "track", TRACKS),
+    track: oneOf(get(raw, "track"), "track", TRACK_IDS),
     dbId: branded(get(raw, "dbId"), "dbId", isDbId),
     dialect: oneOf(get(raw, "dialect"), "dialect", DIALECTS),
     question: text(get(raw, "question"), "question"),
@@ -412,10 +388,10 @@ function decodeTask(raw: unknown): T.TaskSpec {
     baselineSql: nullable("baselineSql"),
     difficulty: oneOf(get(raw, "difficulty"), "difficulty", DIFFICULTIES),
     featureTags: listOf(get(raw, "featureTags"), "featureTags", (v, f) =>
-      oneOf(v, f, FEATURE_TAGS),
+      oneOf(v, f, SQL_FEATURE_TAGS),
     ),
     efficiencyEligible,
-    profiles: listOf(get(raw, "profiles"), "profiles", (v, f) => oneOf(v, f, PROFILES)),
+    profiles: listOf(get(raw, "profiles"), "profiles", (v, f) => oneOf(v, f, EXECUTION_PROFILES)),
     source: decodeSource(get(raw, "source")),
   };
 }
@@ -443,12 +419,14 @@ export async function readTaskManifest(file: string): Promise<T.Result<T.TaskMan
   for (const [index, line] of lines.entries()) {
     if (line === "" && index === lines.length - 1) continue;
     try {
-      const task = decodeTask(JSON.parse(line));
+      const decoded = decodeJson(line);
+      if (!decoded.ok) return { ok: false, error: `${file}:${index + 1}: ${decoded.error}` };
+      const task = decodeTask(decoded.value);
       if (seen.has(task.id)) throw new TaskDecodeError(`field "id": duplicate task ${task.id}`);
       seen.add(task.id);
       tasks.push(task);
     } catch (error) {
-      if (!(error instanceof TaskDecodeError || error instanceof SyntaxError)) throw error;
+      if (!(error instanceof TaskDecodeError)) throw error;
       return { ok: false, error: `${file}:${index + 1}: ${error.message}` };
     }
   }

@@ -7,18 +7,21 @@ import type {
   DialectId,
   ExecCaps,
   ExplainResult,
+  GateEndpoint,
   GateError,
-  GateQueryData,
-  GateResponse,
-  GateSubmitData,
   Result,
   SqlRejection,
   Submission,
-  TrialExit,
   TrialLedger,
-  TrialRegistration,
 } from "../types.ts";
-import { decodeJson, isRecord } from "./sse-usage.ts";
+import type {
+  GateQueryData,
+  GateResponse,
+  GateSubmitData,
+  TrialExit,
+  TrialRegistration,
+} from "../types/gateway.ts";
+import { decodeJson, isJsonObject } from "../types/json.ts";
 
 const NS_PER_MS = 1_000_000;
 const MICROS_PER_MS = 1_000n;
@@ -56,7 +59,6 @@ const DB_ERROR_CODES: Readonly<Record<DbError["kind"], GateError["code"]>> = {
   rejected: "sql_rejected",
 };
 
-type Endpoint = DbCallEntry["endpoint"];
 type GateLedger = Pick<TrialLedger, "trajectory" | "ttfsMs" | "ttfqMs" | "dbExecMs" | "submission">;
 
 interface GateDeps {
@@ -77,7 +79,7 @@ export interface GateTrial {
   queriesUsed: number;
 }
 
-interface GateCall<E extends Endpoint> {
+interface GateCall<E extends GateEndpoint> {
   readonly trial: GateTrial;
   readonly endpoint: E;
   readonly sql: string;
@@ -168,21 +170,22 @@ async function readCappedBody(request: Request): Promise<string | null> {
 async function readSql(request: Request): Promise<Result<string, GateError>> {
   const body = await readCappedBody(request);
   const decoded = body === null ? null : decodeJson(body);
-  const sql = decoded?.ok === true && isRecord(decoded.value) ? decoded.value["sql"] : undefined;
+  const sql =
+    decoded?.ok === true && isJsonObject(decoded.value) ? decoded.value["sql"] : undefined;
   if (typeof sql === "string" && sql.length <= MAX_SQL_CHARS) return { ok: true, value: sql };
   const message = `Send a JSON body {"sql": "SELECT ..."} of at most ${MAX_SQL_CHARS} characters.`;
   return { ok: false, error: { code: "bad_request", message } };
 }
 
 function log(
-  call: GateCall<Endpoint>,
+  call: GateCall<GateEndpoint>,
   result: Pick<DbCallEntry, "execMs" | "rowCount" | "error">,
 ): void {
   const offsetMs = nsToMs(call.receivedNs - call.trial.startNs);
   call.trial.trajectory.push({ offsetMs, endpoint: call.endpoint, sql: call.sql, ...result });
 }
 
-function refuse(call: GateCall<Endpoint>, error: GateError, execMs = 0): Response {
+function refuse(call: GateCall<GateEndpoint>, error: GateError, execMs = 0): Response {
   log(call, { execMs, rowCount: null, error });
   return gateReply({ ok: false, error });
 }
@@ -263,7 +266,7 @@ async function submit(deps: GateDeps, call: GateCall<"submit">): Promise<Respons
 export async function handleDbRequest(
   deps: GateDeps,
   trial: GateTrial,
-  endpoint: Endpoint,
+  endpoint: GateEndpoint,
   request: Request,
 ): Promise<Response> {
   const receivedNs = deps.clock.nowNs();

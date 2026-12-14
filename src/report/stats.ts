@@ -1,4 +1,6 @@
 import type * as T from "../types.ts";
+import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
+import type { RunConfigSnapshot } from "../types/run.ts";
 import { charged, isTainted, TAINTED } from "./taint.ts";
 
 const RAW_AUGMENTATION = "raw";
@@ -77,7 +79,7 @@ type Breakdown = Grid<Summary | null>;
 export type WorkRatio = { readonly geomean: number; readonly sharedTasks: number };
 
 export interface ReportStats {
-  readonly config: T.RunConfigSnapshot;
+  readonly config: RunConfigSnapshot;
   readonly runIds: readonly T.RunId[];
   readonly leaderboard: readonly Entry[];
   readonly unverified: readonly Entry[];
@@ -312,7 +314,7 @@ function augmentationDeltas(entries: readonly Entry[]): readonly DeltaRow[] {
 
 type HarnessClass = "cli" | "api-agent" | "oneshot";
 
-function harnessClass(harness: T.HarnessSpec): HarnessClass {
+function harnessClass(harness: HarnessSpec): HarnessClass {
   switch (harness.kind) {
     case "cli":
     case "cmd":
@@ -324,7 +326,7 @@ function harnessClass(harness: T.HarnessSpec): HarnessClass {
 
 function harnessDeltas(
   entries: readonly Entry[],
-  presets: readonly T.AgentPreset[],
+  presets: readonly AgentPreset[],
 ): readonly DeltaRow[] {
   const presetByName = new Map(presets.map((preset) => [preset.name, preset]));
   const classified = entries.flatMap((entry) => {
@@ -408,7 +410,7 @@ function errorCategories({ trial, grade }: GradedTrial): readonly string[] {
 }
 
 export function buildReportStats(
-  config: T.RunConfigSnapshot,
+  config: RunConfigSnapshot,
   trials: readonly T.TrialRecord[],
   grades: readonly T.GradeRecord[],
 ): T.Result<ReportStats, ReportInputError> {

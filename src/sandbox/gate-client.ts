@@ -1,4 +1,8 @@
-import type { FetchFn, GateError, GateQueryData, GateSqlRequest, Result } from "../types.ts";
+import type { FetchFn, GateEndpoint, GateError, Result } from "../types.ts";
+import type { GateQueryData, GateSqlRequest } from "../types/gateway.ts";
+import { gatePath } from "../types/gateway-paths.ts";
+import { decodeJson, isJsonObject, isMember } from "../types/json.ts";
+import { GATE_ERROR_CODES } from "../types/members.ts";
 
 const GATE_REQUEST_TIMEOUT_MS = 120_000;
 const EXIT_OK = 0;
@@ -10,11 +14,9 @@ const USAGE = `usage: sqlbench query <sql>     sqlbench query -f <file>
        sqlbench submit <sql>    sqlbench submit -f <file>
 `;
 
-type Verb = "query" | "explain" | "submit";
 type SqlSource =
   | { readonly kind: "inline"; readonly sql: string }
   | { readonly kind: "file"; readonly path: string };
-type Fields = Readonly<Record<string, unknown>>;
 
 export interface GateClientOptions {
   readonly argv: readonly string[];
@@ -25,24 +27,8 @@ export interface GateClientOptions {
   readonly write: (text: string) => void;
 }
 
-const GATE_ERROR_CODES: Readonly<Record<GateError["code"], true>> = {
-  unknown_trial: true,
-  trial_sealed: true,
-  budget_exhausted: true,
-  mode_forbidden: true,
-  bad_request: true,
-  sql_rejected: true,
-  db_error: true,
-  timeout: true,
-  gateway_fault: true,
-};
-
 // Quote any text a reader could mistake for SQL NULL, or that would break the column layout.
 const NEEDS_QUOTES = /^null$|^"|^\s|\s$|[|\p{Cc}]/iu;
-
-function isFields(value: unknown): value is Fields {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isCellRow(value: unknown, width: number): value is readonly (string | null)[] {
   return (
@@ -57,7 +43,7 @@ function isStringList(value: unknown): value is readonly string[] {
 }
 
 function decodeQueryData(value: unknown): GateQueryData | null {
-  if (!isFields(value)) return null;
+  if (!isJsonObject(value)) return null;
   const { columns, rows, truncated, execMs, queriesRemaining } = value;
   if (!isStringList(columns) || !Array.isArray(rows) || typeof truncated !== "boolean") return null;
   if (typeof execMs !== "number" || typeof queriesRemaining !== "number") return null;
@@ -91,61 +77,49 @@ function renderTable(data: GateQueryData): string {
   return `${[line(data.columns), rule, ...body.map(line), footer].join("\n")}\n`;
 }
 
-const RENDER_SUCCESS: Readonly<Record<Verb, (value: unknown) => string | null>> = {
+const RENDER_SUCCESS: Readonly<Record<GateEndpoint, (value: unknown) => string | null>> = {
   query: (value) => {
     const data = decodeQueryData(value);
     return data === null ? null : renderTable(data);
   },
   explain: (value) => {
-    if (!isFields(value)) return null;
+    if (!isJsonObject(value)) return null;
     const { planSummary, execMs } = value;
     if (typeof planSummary !== "string" || typeof execMs !== "number") return null;
     return `${planSummary}\n(planned in ${execMs} ms)\n`;
   },
   submit: (value) =>
-    isFields(value) && typeof value["sealedAtNs"] === "string"
+    isJsonObject(value) && typeof value["sealedAtNs"] === "string"
       ? "Submitted. The trial is sealed and accepts no further queries.\n"
       : null,
 };
 
-function isGateCode(value: unknown): value is GateError["code"] {
-  return typeof value === "string" && Object.hasOwn(GATE_ERROR_CODES, value);
-}
-
 function decodeGateError(value: unknown): GateError | null {
-  if (!isFields(value)) return null;
+  if (!isJsonObject(value)) return null;
   const { code, message } = value;
-  return isGateCode(code) && typeof message === "string" ? { code, message } : null;
-}
-
-function parseJson(text: string): Result<unknown, string> {
-  try {
-    return { ok: true, value: JSON.parse(text) };
-  } catch (error) {
-    return { ok: false, error: errorText(error) };
-  }
+  return isMember(GATE_ERROR_CODES, code) && typeof message === "string" ? { code, message } : null;
 }
 
 // The outer error says why the body is not a gate envelope at all.
 function decodeEnvelope(text: string): Result<Result<unknown, GateError>, string> {
-  const parsed = parseJson(text);
+  const parsed = decodeJson(text);
   if (!parsed.ok) return parsed;
   const body = parsed.value;
-  if (isFields(body) && body["ok"] === true && "value" in body) {
+  if (isJsonObject(body) && body["ok"] === true && "value" in body) {
     return { ok: true, value: { ok: true, value: body["value"] } };
   }
-  const error = isFields(body) && body["ok"] === false ? decodeGateError(body["error"]) : null;
+  const error = isJsonObject(body) && body["ok"] === false ? decodeGateError(body["error"]) : null;
   if (error === null) return { ok: false, error: "expected a gate response envelope" };
   return { ok: true, value: { ok: false, error } };
 }
 
-function isVerb(value: string | undefined): value is Verb {
+function isVerb(value: string | undefined): value is GateEndpoint {
   return value !== undefined && Object.hasOwn(RENDER_SUCCESS, value);
 }
 
 function parseInvocation(
   argv: readonly string[],
-): { readonly verb: Verb; readonly source: SqlSource } | null {
+): { readonly verb: GateEndpoint; readonly source: SqlSource } | null {
   const [verb, first, second, ...rest] = argv;
   if (!isVerb(verb) || first === undefined || rest.length > 0) return null;
   if (first === "-f")
@@ -172,12 +146,12 @@ async function loadSql(source: SqlSource, options: GateClientOptions): Promise<s
 }
 
 async function callGate(
-  verb: Verb,
+  verb: GateEndpoint,
   sql: string,
   options: GateClientOptions & { readonly gateUrl: string; readonly token: string },
 ): Promise<number> {
   const body: GateSqlRequest = { sql };
-  const url = `${options.gateUrl.replace(/\/+$/, "")}/db/${encodeURIComponent(options.token)}/${verb}`;
+  const url = `${options.gateUrl.replace(/\/+$/, "")}${gatePath(options.token, verb)}`;
   const request = new Request(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -200,7 +174,7 @@ async function callGate(
 }
 
 function renderReply(
-  verb: Verb,
+  verb: GateEndpoint,
   status: number,
   text: string,
 ): { readonly exitCode: number; readonly text: string } {

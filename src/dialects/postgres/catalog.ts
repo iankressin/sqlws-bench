@@ -7,7 +7,19 @@ const MAX_ENUM_VALUES = 20;
 // The ANALYZE sample only rules out columns with far more values than a list holds. Columns that
 // pass get an exact DISTINCT, so the lists do not depend on which rows the sample drew.
 const MAX_ESTIMATED_DISTINCT = 10 * MAX_ENUM_VALUES;
-export const CATALOG_PARAMS = [String(MAX_ENUM_VALUES), String(MAX_ESTIMATED_DISTINCT)];
+// Samples come from the first rows in storage order, which loading the same scripts repeats.
+// Reading pages by ctid keeps a large table's scan from starting where another scan left off.
+const SAMPLE_PAGES = 64;
+const SAMPLE_ROWS = 50;
+const MAX_SAMPLE_CHARS = 64;
+const MAX_SAMPLES = 8;
+export const CATALOG_PARAMS = [
+  MAX_ENUM_VALUES,
+  MAX_ESTIMATED_DISTINCT,
+  SAMPLE_PAGES,
+  SAMPLE_ROWS,
+  MAX_SAMPLE_CHARS,
+].map(String);
 
 export const CATALOG_SQL = `
 SELECT json_build_object(
@@ -32,6 +44,12 @@ SELECT json_build_object(
               AND s.attname = a.attname AND NOT s.inherited), 0) <= $2
           THEN format('SELECT ARRAY(SELECT DISTINCT %1$I::text COLLATE "C" FROM %2$I.%3$I
             WHERE %1$I IS NOT NULL ORDER BY 1 LIMIT %4$s)', a.attname, n.nspname, c.relname, $1::int + 1)
+        END,
+        'samplesSql', CASE WHEN t.typtype <> 'e' AND t.typcategory = 'S' AND c.relkind IN ('r', 'm')
+          THEN format('SELECT ARRAY(SELECT v FROM (SELECT %1$I::text AS v, ctid FROM %2$I.%3$I
+            WHERE ctid < ''(%4$s,0)'' AND %1$I IS NOT NULL ORDER BY ctid LIMIT %5$s) f
+            WHERE length(v) <= %6$s ORDER BY ctid)',
+            a.attname, n.nspname, c.relname, $3::int, $4::int, $5::int)
         END) ORDER BY a.attnum)
       FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
       WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '[]'),
@@ -140,19 +158,25 @@ export function renderTable(table: TableSchema, ident: (name: string) => string)
   ].join("\n");
 }
 
-// sql reads the exact value list of one text column, which belongs at tables[table].columns[column].
+// sql reads the exact value list, or the samples, of one text column, which belongs at
+// tables[table].columns[column].
 export interface ValueListQuery {
   readonly table: number;
   readonly column: number;
+  readonly reads: "enumValues" | "samples";
   readonly sql: string;
 }
 
+const LIST_FIELDS = { valuesSql: "enumValues", samplesSql: "samples" } as const;
+
 function valueListQueries(rawTables: readonly unknown[]): ValueListQuery[] {
   return rawTables.flatMap((rawTable, table) =>
-    asList(field(rawTable, "columns")).flatMap((rawColumn, column) => {
-      const sql = field(rawColumn, "valuesSql");
-      return sql === null ? [] : [{ table, column, sql: asString(sql) }];
-    }),
+    asList(field(rawTable, "columns")).flatMap((rawColumn, column) =>
+      Object.entries(LIST_FIELDS).flatMap(([key, reads]) => {
+        const sql = field(rawColumn, key);
+        return sql === null ? [] : [{ table, column, reads, sql: asString(sql) }];
+      }),
+    ),
   );
 }
 
@@ -169,21 +193,27 @@ export function decodeCatalog(raw: unknown): {
   };
 }
 
-// lists[i] is what valueLists[i] returned: up to MAX_ENUM_VALUES + 1 values, so more means none.
+// lists[i] is what valueLists[i] returned. A value list of MAX_ENUM_VALUES + 1 means none, and a
+// column with a value list needs no samples.
 export function withValueLists(
   tables: readonly TableSchema[],
   valueLists: readonly ValueListQuery[],
   lists: readonly unknown[],
 ): TableSchema[] {
   const listed = new Map(
-    valueLists.map((query, i) => [`${query.table}.${query.column}`, lists[i]]),
+    valueLists.map((query, i) => [`${query.reads}:${query.table}.${query.column}`, lists[i]]),
   );
+  const read = (reads: ValueListQuery["reads"], at: string): string[] =>
+    asList(listed.get(`${reads}:${at}`) ?? []).map(asString);
   return tables.map((table, t) => ({
     ...table,
-    columns: table.columns.map((column, c) => {
-      const values = asList(listed.get(`${t}.${c}`) ?? []).map(asString);
-      const fits = values.length > 0 && values.length <= MAX_ENUM_VALUES;
-      return fits ? { ...column, enumValues: values } : column;
+    columns: table.columns.map((column, c): ColumnSchema => {
+      const values = read("enumValues", `${t}.${c}`);
+      if (values.length > 0 && values.length <= MAX_ENUM_VALUES) {
+        return { ...column, enumValues: values };
+      }
+      const samples = [...new Set(read("samples", `${t}.${c}`))].slice(0, MAX_SAMPLES);
+      return samples.length === 0 ? column : { ...column, samples };
     }),
   }));
 }

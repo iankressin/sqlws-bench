@@ -1,9 +1,33 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
+import type { TrialGatewayPort } from "../types/gateway.ts";
+import type {
+  AgentHarness,
+  AgentPreset,
+  AugmentationMaterializer,
+  AugmentationProfile,
+  MaterializedAugmentation,
+} from "../types/harness.ts";
+import type { CostFn } from "../types/run.ts";
+import type { ExecOutcome, SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
+import {
+  child,
+  type Choices,
+  decodeJson,
+  fail,
+  list,
+  type Node,
+  node,
+  nullable,
+  num,
+  oneOf,
+  str,
+  text,
+} from "../types/json.ts";
+import { GATE_ENDPOINTS, GATE_ERROR_CODES } from "../types/members.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
-import { decodeJson, isJsonList, isJsonObject } from "./mcp-client.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
@@ -13,18 +37,18 @@ const DIALECT_NAMES: Readonly<Record<T.DialectId, string>> = { postgres: "Postgr
 
 export interface TrialJob {
   readonly task: T.TaskSpec;
-  readonly preset: T.AgentPreset;
-  readonly profile: T.AugmentationProfile;
+  readonly preset: AgentPreset;
+  readonly profile: AugmentationProfile;
   readonly ddl: string;
 }
 
 export interface TrialPorts {
-  readonly sandbox: T.SandboxRunner;
-  readonly materialize: T.AugmentationMaterializer;
-  readonly gateway: T.TrialGatewayPort;
-  readonly harness: T.AgentHarness;
+  readonly sandbox: SandboxRunner;
+  readonly materialize: AugmentationMaterializer;
+  readonly gateway: TrialGatewayPort;
+  readonly harness: AgentHarness;
   readonly clock: T.Clock;
-  readonly costOf: T.CostFn;
+  readonly costOf: CostFn;
   readonly append: (record: T.TrialRecord) => Promise<void>;
 }
 
@@ -41,7 +65,7 @@ export interface TrialSettings {
   readonly signal: AbortSignal;
 }
 
-export function createAgentHarness(sandbox: T.SandboxRunner, fetch: T.FetchFn): T.AgentHarness {
+export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): AgentHarness {
   const cli = createCliHarness(sandbox);
   const api = createApiAgent(fetch);
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
@@ -54,7 +78,7 @@ function newTrialToken(): T.TrialToken {
   return token;
 }
 
-function isOneshot(preset: T.AgentPreset): boolean {
+function isOneshot(preset: AgentPreset): boolean {
   return preset.harness.kind === "api-agent" && preset.harness.maxTurns === 1;
 }
 
@@ -88,16 +112,16 @@ function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
 // A null sandbox means the api-agent, which runs in-process on the host.
 interface Trial {
   readonly token: T.TrialToken;
-  readonly sandbox: T.SandboxHandle | null;
+  readonly sandbox: SandboxHandle | null;
 }
 
 interface StagedTrial extends Trial {
-  readonly augmentation: T.MaterializedAugmentation;
+  readonly augmentation: MaterializedAugmentation;
   readonly prompt: string;
 }
 
 // TrialContext requires a sandbox handle, which the in-process api-agent never reads.
-const IN_PROCESS: T.SandboxHandle = { name: "in-process" };
+const IN_PROCESS: SandboxHandle = { name: "in-process" };
 const ABORTED: T.HarnessExitInfo = { outcome: { kind: "aborted" }, cliReportedUsage: null };
 
 async function stage(
@@ -117,7 +141,7 @@ async function stage(
     bridgeMcpServers(augmentation.mcpServers);
     return { ...trial, augmentation, prompt: taskMd };
   }
-  const taskFile: T.StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
+  const taskFile: StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
   await ports.sandbox.copyIn(sandbox, [taskFile, ...augmentation.files]);
   return { ...trial, augmentation, prompt: cliPrompt(task, settings) };
 }
@@ -254,14 +278,6 @@ export function createTrialAppender(file: string): (record: T.TrialRecord) => Pr
   };
 }
 
-type JsonObject = Readonly<Record<string, unknown>>;
-type Choices<K extends string> = Readonly<Record<K, true>>;
-
-interface Node {
-  readonly where: string;
-  readonly value: JsonObject;
-}
-
 const STATS_PROVENANCE = {
   wire_verified: true,
   cli_stream_unverified: true,
@@ -270,23 +286,7 @@ const OUTCOME_KINDS = {
   exited: true,
   timed_out: true,
   aborted: true,
-} as const satisfies Choices<T.ExecOutcome["kind"]>;
-const ENDPOINTS = {
-  query: true,
-  explain: true,
-  submit: true,
-} as const satisfies Choices<T.DbCallEntry["endpoint"]>;
-const GATE_CODES = {
-  unknown_trial: true,
-  trial_sealed: true,
-  budget_exhausted: true,
-  mode_forbidden: true,
-  bad_request: true,
-  sql_rejected: true,
-  db_error: true,
-  timeout: true,
-  gateway_fault: true,
-} as const satisfies Choices<T.GateError["code"]>;
+} as const satisfies Choices<ExecOutcome["kind"]>;
 const SUBMISSION_KINDS = {
   sealed: true,
   answer_file: true,
@@ -297,42 +297,6 @@ const TAINT_KINDS = {
   blocked_egress: true,
 } as const satisfies Choices<T.TaintReason["kind"]>;
 const COST_KINDS = { priced: true, unpriced: true } as const satisfies Choices<T.TrialCost["kind"]>;
-
-function fail(where: string, problem: string): never {
-  throw new Error(`${where}: ${problem}`);
-}
-
-function node(value: unknown, where: string): Node {
-  return isJsonObject(value) ? { where, value } : fail(where, "expected an object");
-}
-
-const child = (n: Node, key: string): Node => node(n.value[key], `${n.where}.${key}`);
-
-function str(n: Node, key: string): string {
-  const value = n.value[key];
-  return typeof value === "string" ? value : fail(`${n.where}.${key}`, "expected a string");
-}
-
-function num(n: Node, key: string): number {
-  const value = n.value[key];
-  const finite = typeof value === "number" && Number.isFinite(value);
-  return finite ? value : fail(`${n.where}.${key}`, "expected a finite number");
-}
-
-function nullable<V>(n: Node, key: string, read: (n: Node, key: string) => V): V | null {
-  return n.value[key] === null ? null : read(n, key);
-}
-
-function items(n: Node, key: string): readonly unknown[] {
-  const value = n.value[key];
-  return isJsonList(value) ? value : fail(`${n.where}.${key}`, "expected a list");
-}
-
-function oneOf<K extends string>(n: Node, key: string, choices: Choices<K>): K {
-  const value = n.value[key];
-  for (const choice in choices) if (choice === value) return choice;
-  return fail(`${n.where}.${key}`, `expected one of ${Object.keys(choices).join("|")}`);
-}
 
 function usageByModel(n: Node): T.UsageByModel {
   const usage = (u: Node): T.ModelTokenUsage => ({
@@ -359,13 +323,13 @@ function harnessExit(n: Node): T.HarnessExitInfo {
 function dbCall(n: Node): T.DbCallEntry {
   return {
     offsetMs: num(n, "offsetMs"),
-    endpoint: oneOf(n, "endpoint", ENDPOINTS),
+    endpoint: oneOf(n, "endpoint", GATE_ENDPOINTS),
     sql: str(n, "sql"),
     execMs: num(n, "execMs"),
     rowCount: nullable(n, "rowCount", num),
     error: nullable(n, "error", (p, k) => {
       const e = child(p, k);
-      return { code: oneOf(e, "code", GATE_CODES), message: str(e, "message") };
+      return { code: oneOf(e, "code", GATE_ERROR_CODES), message: str(e, "message") };
     }),
   };
 }
@@ -373,17 +337,17 @@ function dbCall(n: Node): T.DbCallEntry {
 function ledger(n: Node): T.TrialLedger {
   const sub = child(n, "submission");
   const kind = oneOf(sub, "kind", SUBMISSION_KINDS);
-  const list = <V>(key: string, read: (item: Node) => V): readonly V[] =>
-    items(n, key).map((item, i) => read(node(item, `${n.where}.${key}[${i}]`)));
+  const nodes = <V>(key: string, read: (item: Node) => V): readonly V[] =>
+    list(n, key, (item, at) => read(node(item, at)));
   return {
     usageByModel: usageByModel(child(n, "usageByModel")),
-    trajectory: list("trajectory", dbCall),
+    trajectory: nodes("trajectory", dbCall),
     ttfsMs: nullable(n, "ttfsMs", num),
     ttfqMs: num(n, "ttfqMs"),
     llmNetworkMs: num(n, "llmNetworkMs"),
     dbExecMs: num(n, "dbExecMs"),
     submission: kind === "none" ? { kind } : { kind, sql: str(sub, "sql") },
-    taintReasons: list("taintReasons", (r) => ({
+    taintReasons: nodes("taintReasons", (r) => ({
       kind: oneOf(r, "kind", TAINT_KINDS),
       detail: str(r, "detail"),
     })),
@@ -392,10 +356,7 @@ function ledger(n: Node): T.TrialLedger {
 
 function trialCost(n: Node): T.TrialCost {
   if (oneOf(n, "kind", COST_KINDS) === "priced") return { kind: "priced", usd: num(n, "usd") };
-  const models = items(n, "models").map((model) =>
-    typeof model === "string" ? model : fail(`${n.where}.models`, "expected strings"),
-  );
-  return { kind: "unpriced", models };
+  return { kind: "unpriced", models: list(n, "models", text) };
 }
 
 function trialRecord(n: Node): T.TrialRecord {

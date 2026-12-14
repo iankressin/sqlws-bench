@@ -1,5 +1,6 @@
+import type { ExecOutcome } from "./types/sandbox.ts";
+
 type Brand<T, B extends string> = T & { readonly __brand: B };
-type StringMap = Readonly<Record<string, string>>;
 
 export type TaskId = Brand<string, "TaskId">;
 export type DbId = Brand<string, "DbId">;
@@ -51,6 +52,8 @@ export interface ColumnSchema {
   readonly notNull: boolean;
   readonly comment: string | null;
   readonly enumValues: readonly string[] | null;
+  // A few real values of a text column too varied for enumValues, in the table's own order.
+  readonly samples?: readonly string[];
 }
 
 export interface ForeignKey {
@@ -199,9 +202,6 @@ export interface ModelTokenUsage {
 }
 
 export type UsageByModel = Readonly<Record<string, ModelTokenUsage>>;
-export type ProviderKeys = Readonly<Partial<Record<ProviderId, string>>>;
-
-export type GateSqlRequest = { readonly sql: string };
 
 type TrialDenial = "unknown_trial" | "trial_sealed" | "budget_exhausted" | "mode_forbidden";
 export interface GateError {
@@ -210,31 +210,11 @@ export interface GateError {
   readonly message: string;
 }
 
-export type GateResponse<T> = Result<T, GateError>;
-
-// A null cell is SQL NULL, which a plain string cell could not tell apart from the text 'NULL'.
-export interface GateQueryData {
-  readonly columns: readonly string[];
-  readonly rows: readonly (readonly (string | null)[])[];
-  readonly truncated: boolean;
-  readonly execMs: number;
-  readonly queriesRemaining: number;
-}
-
-export type GateSubmitData = { readonly sealedAtNs: string };
-
-export interface TrialRegistration {
-  readonly token: TrialToken;
-  readonly dbId: DbId;
-  readonly dialect: DialectId;
-  readonly accessMode: AccessMode;
-  readonly allowedModels: readonly string[];
-  readonly queryBudget: number;
-}
+export type GateEndpoint = "query" | "explain" | "submit";
 
 export interface DbCallEntry {
   readonly offsetMs: number;
-  readonly endpoint: "query" | "explain" | "submit";
+  readonly endpoint: GateEndpoint;
   readonly sql: string;
   readonly execMs: number;
   readonly rowCount: number | null;
@@ -261,139 +241,14 @@ export interface TrialLedger {
   readonly taintReasons: readonly TaintReason[];
 }
 
-export type TrialExit = { readonly exitedAtNs: bigint; readonly answerFileSql: string | null };
-
-// registerTrial starts the trial clock, so call it after staging and right before the agent runs.
-export interface TrialGatewayPort {
-  registerTrial(registration: TrialRegistration, onSealed: () => void): void;
-  finalizeTrial(token: TrialToken, exit: TrialExit): Promise<TrialLedger>;
-}
-
 export type Clock = { nowNs(): bigint };
 
 export type FetchFn = (request: Request) => Promise<Response>;
-
-export type CliHarnessId =
-  "claude-code" | "codex" | "gemini-cli" | "grok-cli" | "pi" | "agy" | "hermes";
-export type HarnessId = CliHarnessId | "api-agent" | `cmd:${string}`;
-
-export type McpServerSpec =
-  | { readonly transport: "http"; readonly url: string }
-  | {
-      readonly transport: "stdio";
-      readonly command: string;
-      readonly args: readonly string[];
-      readonly env: StringMap;
-    };
-
-export interface AugmentationProfile {
-  readonly name: string;
-  readonly description: string;
-  readonly skills: readonly string[];
-  readonly mcpServers: Readonly<Record<string, McpServerSpec>>;
-  readonly instructionsFile: string | null;
-  readonly plugins: Readonly<Partial<Record<HarnessId, readonly string[]>>>;
-  readonly extraBinaries: readonly string[];
-}
-
-export type StagedFile =
-  | { readonly kind: "inline"; readonly guestPath: string; readonly content: string }
-  | { readonly kind: "host_path"; readonly guestPath: string; readonly hostPath: string };
-
-export interface AugmentationRequest {
-  readonly profile: AugmentationProfile;
-  readonly preset: AgentPreset;
-  readonly token: TrialToken;
-  readonly gatewayPort: number;
-}
-
-// files, extraArgs and extraEnv serve CLI harnesses inside the sandbox. skillDirs, mcpServers
-// and instructions serve the in-process api-agent, with placeholders already resolved.
-export interface MaterializedAugmentation {
-  readonly profile: string;
-  readonly digestSha256: string;
-  readonly files: readonly StagedFile[];
-  readonly extraArgs: readonly string[];
-  readonly extraEnv: StringMap;
-  readonly skillDirs: readonly string[];
-  readonly mcpServers: Readonly<Record<string, McpServerSpec>>;
-  readonly instructions: string | null;
-}
-
-export type AugmentationMaterializer = (
-  request: AugmentationRequest,
-) => Promise<MaterializedAugmentation>;
-
-export interface SandboxSpec {
-  readonly name: string;
-  readonly template: string;
-  readonly gatewayPort: number;
-}
-
-export type SandboxHandle = { readonly name: string };
-
-export interface SandboxCommand {
-  readonly argv: readonly string[];
-  readonly env: StringMap;
-  readonly cwd: string;
-  readonly timeoutMs: number;
-  readonly signal: AbortSignal;
-  readonly stdout: (chunk: Uint8Array) => void;
-  readonly stderr: (chunk: Uint8Array) => void;
-}
-
-export type ExecOutcome =
-  | { readonly kind: "exited"; readonly exitCode: number }
-  | { readonly kind: "timed_out" | "aborted" };
-
-export interface SandboxRunner {
-  create(spec: SandboxSpec): Promise<SandboxHandle>;
-  copyIn(sandbox: SandboxHandle, files: readonly StagedFile[]): Promise<void>;
-  exec(sandbox: SandboxHandle, command: SandboxCommand): Promise<ExecOutcome>;
-  extractFile(sandbox: SandboxHandle, guestPath: string): Promise<string | null>;
-  destroy(sandbox: SandboxHandle): Promise<void>;
-}
-
-export type ApiStyle = "openai-chat" | "openai-responses" | "anthropic-messages" | "gemini";
-
-export type HarnessSpec =
-  | { readonly kind: "cli"; readonly id: CliHarnessId }
-  | { readonly kind: "api-agent"; readonly apiStyle: ApiStyle; readonly maxTurns: number }
-  | {
-      readonly kind: "cmd";
-      readonly binary: string;
-      readonly argsTemplate: readonly string[];
-      readonly rawEnv: StringMap;
-      readonly skillDir: string | null;
-      readonly mcpConfigTemplate: string | null;
-    };
-
-export interface AgentPreset {
-  readonly name: string;
-  readonly provider: ProviderId;
-  readonly model: string;
-  readonly allowedModels: readonly string[];
-  readonly harness: HarnessSpec;
-}
-
-export interface TrialContext {
-  readonly token: TrialToken;
-  readonly preset: AgentPreset;
-  readonly prompt: string;
-  readonly accessMode: AccessMode;
-  readonly augmentation: MaterializedAugmentation;
-  readonly sandbox: SandboxHandle;
-  readonly gatewayPort: number;
-  readonly timeoutMs: number;
-  readonly signal: AbortSignal;
-}
 
 export interface HarnessExitInfo {
   readonly outcome: ExecOutcome;
   readonly cliReportedUsage: UsageByModel | null;
 }
-
-export type AgentHarness = { runTrial(ctx: TrialContext): Promise<HarnessExitInfo> };
 
 export type TaskSource = { readonly repo: string; readonly path: string; readonly id: string };
 
@@ -418,8 +273,6 @@ export type TaskManifest = { readonly digestSha256: string; readonly tasks: read
 export type TrialCost =
   | { readonly kind: "priced"; readonly usd: number }
   | { readonly kind: "unpriced"; readonly models: readonly string[] };
-
-export type CostFn = (usageByModel: UsageByModel) => TrialCost;
 
 export interface TrialKey {
   readonly runId: RunId;
@@ -486,19 +339,4 @@ export interface GradeRecord extends TrialKey {
   readonly correctness: Correctness;
   readonly detail: string | null;
   readonly efficiency: EfficiencyGrade;
-}
-
-export interface RunConfigSnapshot {
-  readonly runId: RunId;
-  readonly startedAtIso: string;
-  readonly executionProfile: ExecutionProfile;
-  readonly accessMode: AccessMode;
-  readonly augmentation: { readonly profile: string; readonly digestSha256: string };
-  readonly agents: readonly AgentPreset[];
-  readonly manifestSha256: string;
-  readonly pricingSha256: string;
-  readonly sbxVersion: string;
-  readonly templateDigest: string;
-  readonly harnessVersions: StringMap;
-  readonly dbSettings: StringMap;
 }

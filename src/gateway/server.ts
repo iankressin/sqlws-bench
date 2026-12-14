@@ -1,17 +1,15 @@
 import {
   type Clock,
-  type DbCallEntry,
   type DialectAdapter,
   type DialectId,
   type ExecCaps,
   type FetchFn,
-  type GateResponse,
   isTrialToken,
   type ProviderId,
-  type ProviderKeys,
-  type TrialGatewayPort,
   type TrialToken,
 } from "../types.ts";
+import type { GateResponse, ProviderKeys, TrialGatewayPort } from "../types/gateway.ts";
+import { type GatewayPath, parseGatewayPath } from "../types/gateway-paths.ts";
 import {
   closeGateTrial,
   denial,
@@ -35,14 +33,7 @@ const MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
 export const REQUEST_IDLE_TIMEOUT_S = 8;
 const IDLE_TIMEOUT_DISABLED_S = 0;
 const LOOPBACK = "127.0.0.1";
-const DB_PATH = /^\/db\/([^/]+)\/([^/]+)$/;
-const LLM_PATH = /^\/llm\/([^/]+)\/([^/]+)(\/.*)?$/;
 const BEARER_PREFIX = /^Bearer\s+/i;
-const ENDPOINTS: Readonly<Record<string, DbCallEntry["endpoint"]>> = {
-  query: "query",
-  explain: "explain",
-  submit: "submit",
-};
 
 type UpstreamBases = Readonly<Record<ProviderId, string>>;
 
@@ -163,12 +154,11 @@ async function serveTrialRequest(
 function routeDb(
   ctx: RouteContext,
   request: Request,
-  [, token = "", rawEndpoint = ""]: RegExpExecArray,
+  { token, endpoint }: Extract<GatewayPath, { kind: "db" }>,
 ): Response | Promise<Response> {
   const trial = ctx.findTrial(token);
   if (trial === undefined) return unknownTrial();
-  const endpoint = ENDPOINTS[rawEndpoint];
-  if (endpoint === undefined || request.method !== "POST") {
+  if (endpoint === null || request.method !== "POST") {
     return denial("bad_request", "Use POST /db/<token>/query, explain, or submit.");
   }
   return serveTrialRequest(ctx.server, request, (received) =>
@@ -179,7 +169,7 @@ function routeDb(
 function routeLlm(
   ctx: RouteContext,
   request: Request,
-  [, token = "", provider = "", rest = ""]: RegExpExecArray,
+  { token, provider, rest }: Extract<GatewayPath, { kind: "llm" }>,
 ): Response | Promise<Response> {
   const { options } = ctx;
   const trial = ctx.findTrial(token);
@@ -196,11 +186,9 @@ function routeLlm(
 
 function routePlain(ctx: RouteContext, request: Request): Response | Promise<Response> {
   const { pathname } = new URL(request.url);
-  const db = DB_PATH.exec(pathname);
-  if (db !== null) return routeDb(ctx, request, db);
-  const llm = LLM_PATH.exec(pathname);
-  if (llm !== null) return routeLlm(ctx, request, llm);
-  return denial("bad_request", `The gateway has no route for ${pathname}.`);
+  const path = parseGatewayPath(pathname);
+  if (path === null) return denial("bad_request", `The gateway has no route for ${pathname}.`);
+  return path.kind === "db" ? routeDb(ctx, request, path) : routeLlm(ctx, request, path);
 }
 
 // A CLI that ignores its base URL arrives here through CONNECT with the trial token as its key.

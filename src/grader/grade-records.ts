@@ -17,30 +17,12 @@ import {
   parseJson,
   str,
   text,
-} from "./run-files.ts";
+} from "../types/json.ts";
+import { DIFFICULTIES, SQL_FEATURE_TAGS, TRACK_IDS } from "../types/members.ts";
 
 type FailedStage = Exclude<T.Correctness["stage"], "verified_ex">;
 type ErrorAt<S extends FailedStage> = Extract<T.Correctness, { readonly stage: S }>["error"];
 
-const TRACKS: Choices<T.TrackId> = {
-  functional: true,
-  dirty_schema: true,
-  warehouse: true,
-  optimize: true,
-};
-const DIFFICULTIES: Choices<T.Difficulty> = { simple: true, moderate: true, hard: true };
-const FEATURE_TAGS: Choices<T.SqlFeatureTag> = {
-  "joins>=3": true,
-  window: true,
-  cte: true,
-  subquery: true,
-  set_op: true,
-  case_agg: true,
-  ratio_div: true,
-  null_trap: true,
-  sargability: true,
-  rewrite: true,
-};
 const VALUE_KINDS: Choices<T.CanonicalValue["kind"]> = {
   null: true,
   bool: true,
@@ -147,6 +129,7 @@ function columnSchema(value: unknown, where: string): T.ColumnSchema {
     notNull: bool(n, "notNull"),
     comment: nullable(n, "comment", str),
     enumValues: nullable(n, "enumValues", (p, key) => list(p, key, text)),
+    ...(n.value["samples"] === undefined ? {} : { samples: list(n, "samples", text) }),
   };
 }
 
@@ -250,9 +233,9 @@ function gradeRecord(n: Node): T.GradeRecord {
     taskId,
     agent: str(n, "agent"),
     augmentation: str(n, "augmentation"),
-    track: oneOf(n, "track", TRACKS),
+    track: oneOf(n, "track", TRACK_IDS),
     difficulty: oneOf(n, "difficulty", DIFFICULTIES),
-    featureTags: list(n, "featureTags", (value, where) => choice(value, where, FEATURE_TAGS)),
+    featureTags: list(n, "featureTags", (value, where) => choice(value, where, SQL_FEATURE_TAGS)),
     correctness: correctness(child(n, "correctness")),
     detail: nullable(n, "detail", str),
     efficiency: efficiency(child(n, "efficiency")),

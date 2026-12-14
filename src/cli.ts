@@ -19,7 +19,11 @@ import { createAugmentationMaterializer, fsBundleReader } from "./sandbox/augmen
 import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
 import type * as T from "./types.ts";
+import type { RunConfigSnapshot } from "./types/run.ts";
+import type { SandboxRunner } from "./types/sandbox.ts";
 import { isRunId, isTrialToken } from "./types.ts";
+import { isMember } from "./types/json.ts";
+import { GATE_ENDPOINTS } from "./types/members.ts";
 
 const USAGE = `Usage: sqlbench <command> [flags]
   prepare [--corpus-dir ../corpus] [--tracks 1,2,3,4]
@@ -42,7 +46,6 @@ const GATE_BINARY_DIR = ".cache/sandbox";
 const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 const MAX_PROCESS_ERROR_CHARS = 2_000;
 const NOT_USED = "not used";
-const GATE_VERBS: ReadonlySet<string> = new Set(["query", "explain", "submit"]);
 // The bundle digest depends on the profile alone, so one materialization with this token reads it.
 const DIGEST_TOKEN = `trial_${"0".repeat(32)}`;
 const CLOCK: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
@@ -55,7 +58,7 @@ export interface CliPorts {
   readonly rootDir: string;
   readonly fetch: T.FetchFn;
   readonly exec: typeof Sbx.execHostTool;
-  readonly sandbox: T.SandboxRunner;
+  readonly sandbox: SandboxRunner;
   readonly upstreamBases: GatewayOptions["upstreamBases"];
   readonly openDatabase: (db: T.DialectConnectionConfig) => Promise<Database>;
   readonly interrupt: AbortSignal;
@@ -219,7 +222,7 @@ async function snapshotRun(
   command: Command<"run">,
   chosen: Selection,
   live: { readonly adapter: T.DialectAdapter; readonly gatewayPort: number },
-): Promise<T.RunConfigSnapshot> {
+): Promise<RunConfigSnapshot> {
   const { profile, presets, first } = chosen;
   const { gatewayPort } = live;
   const startedAtIso = new Date().toISOString();
@@ -274,12 +277,9 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
       });
       if (!opened.ok) throw new Config.ConfigError(`argv: --resume: ${opened.error}`);
       const plan = opened.value;
-      // An open database pool holds four connections for 30 s, so each schema is read through its
-      // own short-lived adapter instead of piling every database's pool onto the server at once.
       const ddl = new Map<T.DbId, string>();
       for (const dbId of new Set(tasks.map((task) => task.dbId))) {
-        const catalog = await withDatabase(cli, (db) => db.adapter.introspectSchema(dbId));
-        ddl.set(dbId, catalog.ddl);
+        ddl.set(dbId, (await adapter.introspectSchema(dbId)).ddl);
       }
       const jobs = tasks.flatMap((task) =>
         presets.map((preset) => ({ task, preset, profile, ddl: ddl.get(task.dbId) ?? "" })),
@@ -398,7 +398,7 @@ export function runCli(
     write(error.message);
     return error instanceof CommandError ? EXIT_FAILED : EXIT_USAGE;
   };
-  if (GATE_VERBS.has(argv[0] ?? "")) {
+  if (isMember(GATE_ENDPOINTS, argv[0])) {
     return runGateClient({
       argv,
       gateUrl: cli.env["SQLBENCH_GATE_URL"],
