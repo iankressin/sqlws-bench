@@ -33,3 +33,21 @@ test("parseHostEnv keeps provider keys, pairs the database URLs, and withholds v
   const leak = messageOf(() => parseHostEnv({ ...urls, BENCH_PG_ADMIN_URL: "hunter2" }));
   expect(leak).toBe("env: BENCH_PG_ADMIN_URL: expected a postgres:// URL (value withheld)");
 });
+
+test("parseHostEnv takes one Anthropic credential and refuses both without echoing either", () => {
+  const key = { ANTHROPIC_API_KEY: "sk-ant-api-secret" };
+  const token = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-secret" };
+  const anthropic = (env: Readonly<Record<string, string>>) => parseHostEnv(env).providerKeys;
+  expect([
+    anthropic(key),
+    anthropic(token),
+    anthropic({ ...key, CLAUDE_CODE_OAUTH_TOKEN: "" }),
+  ]).toEqual([
+    { anthropic: { kind: "api_key", key: "sk-ant-api-secret" } },
+    { anthropic: { kind: "subscription", token: "sk-ant-oat-secret" } },
+    { anthropic: { kind: "api_key", key: "sk-ant-api-secret" } },
+  ]);
+  expect(messageOf(() => parseHostEnv({ ...key, ...token }))).toBe(
+    "env: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN: expected one Anthropic credential, got both (values withheld)",
+  );
+});

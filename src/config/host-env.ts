@@ -4,6 +4,7 @@ import { PROVIDER_IDS } from "../types/members.ts";
 import { ConfigError, keysOf } from "../config.ts";
 
 const POSTGRES_URL = /^postgres(?:ql)?:\/\/\S+$/;
+const SUBSCRIPTION_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 
 export interface HostEnv {
   readonly providerKeys: ProviderKeys;
@@ -20,6 +21,17 @@ function envDbUrl(env: Readonly<Record<string, string | undefined>>, key: string
   return value;
 }
 
+function anthropicCredential(key: string | undefined, token: string | undefined): ProviderKeys {
+  if (key !== undefined && token !== undefined) {
+    const both = `ANTHROPIC_API_KEY, ${SUBSCRIPTION_ENV}`;
+    throw new ConfigError(
+      `env: ${both}: expected one Anthropic credential, got both (values withheld)`,
+    );
+  }
+  if (key !== undefined) return { anthropic: { kind: "api_key", key } };
+  return token === undefined ? {} : { anthropic: { kind: "subscription", token } };
+}
+
 export function parseHostEnv(env: Readonly<Record<string, string | undefined>>): HostEnv {
   const keys: Partial<Record<T.ProviderId, string>> = {};
   for (const provider of keysOf(PROVIDER_IDS)) {
@@ -27,8 +39,8 @@ export function parseHostEnv(env: Readonly<Record<string, string | undefined>>):
     if (value !== undefined && value !== "") keys[provider] = value;
   }
   const { anthropic: key, ...others } = keys;
-  const providerKeys: ProviderKeys =
-    key === undefined ? others : { ...others, anthropic: { kind: "api_key", key } };
+  const token = env[SUBSCRIPTION_ENV] === "" ? undefined : env[SUBSCRIPTION_ENV];
+  const providerKeys: ProviderKeys = { ...others, ...anthropicCredential(key, token) };
   const adminUrl = envDbUrl(env, "BENCH_PG_ADMIN_URL");
   const readOnlyUrl = envDbUrl(env, "BENCH_PG_READONLY_URL");
   if ((adminUrl === null) !== (readOnlyUrl === null)) {
