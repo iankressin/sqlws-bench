@@ -21,6 +21,7 @@ const BUILD_DATABASE_TIMEOUT_MS = 2 * 60 * 60_000;
 const GOLD_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 100_000, maxBytes: 64 << 20 };
 // goldSql[0] is the fastest gold. If the grader would cancel it, no submission can pass the task.
 const FASTEST_GOLD_CAPS: T.ExecCaps = { ...GOLD_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
+const SLOW_FASTEST_GOLD = `gold 1 runs past the grader's ${SUBMISSION_EXEC_TIMEOUT_MS} ms submission limit`;
 const COUNT_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 1, maxBytes: 1 << 10 };
 const HEADROOM_PROFILE: T.ProfileOptions = {
   warmupRuns: 1,
@@ -163,8 +164,7 @@ async function runGold(
     const caps = i === 0 ? FASTEST_GOLD_CAPS : GOLD_CAPS;
     const run = await adapter.executeReadOnly(draft.dbId, sql, caps);
     if (!run.ok && i === 0 && run.error.kind === "timeout") {
-      const limit = `the grader's ${SUBMISSION_EXEC_TIMEOUT_MS} ms submission limit`;
-      return { ok: false, error: `gold 1 runs past ${limit}` };
+      return { ok: false, error: SLOW_FASTEST_GOLD };
     }
     if (!run.ok) return { ok: false, error: `gold ${i + 1} failed: ${run.error.message}` };
     if (run.value.truncated) return { ok: false, error: `gold ${i + 1} exceeds the result caps` };
@@ -266,8 +266,8 @@ async function mapLimit<A, B>(
 
 type Gated = { readonly index: number; readonly draft: TaskDraft; readonly verdict: Verdict };
 
-// Each database's gold checks run GOLD_CONCURRENCY at a time, then its baselines are profiled one
-// at a time so no timing runs under load. Defog's databases interleave, hence the sort.
+// Each database's gold checks run GOLD_CONCURRENCY at a time, then its gold reruns and baseline
+// profiles run alone, so no timing runs under load. Defog's databases interleave, hence the sort.
 async function gateAll(adapter: T.DialectAdapter, drafts: readonly TaskDraft[]): Promise<Gated[]> {
   const gated: Gated[] = [];
   for (const group of Map.groupBy(drafts.entries(), ([, draft]) => draft.dbId).values()) {
@@ -277,7 +277,10 @@ async function gateAll(adapter: T.DialectAdapter, drafts: readonly TaskDraft[]):
       verdict: await gate(adapter, draft),
     }));
     for (const item of checked) {
-      gated.push({ ...item, verdict: await withHeadroom(adapter, item.draft, item.verdict) });
+      // The other checks' load can push a gold 1 past the cap that it beats alone.
+      const slow = !item.verdict.ok && item.verdict.error === SLOW_FASTEST_GOLD;
+      const verdict = slow ? await gate(adapter, item.draft) : item.verdict;
+      gated.push({ ...item, verdict: await withHeadroom(adapter, item.draft, verdict) });
     }
   }
   return gated.sort((a, b) => a.index - b.index);

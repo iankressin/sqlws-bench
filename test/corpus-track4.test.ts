@@ -63,6 +63,10 @@ const NO_FEATURES = {
   environmentReads: [],
   hasLimit: false,
 };
+const TIMEOUT: T.Result<never, T.DbError> = {
+  ok: false,
+  error: { kind: "timeout", message: "canceling statement" },
+};
 const PAGES = (logicalWork: number, execMs = 1): T.WorkMetrics => ({
   logicalWork,
   workUnit: "pages_8kb",
@@ -85,6 +89,9 @@ function fakeAdapter(ports: Partial<T.DialectAdapter>): T.DialectAdapter {
     ...ports,
   };
 }
+
+const goldOf = (drafts: readonly M.TaskDraft[], id: string): readonly string[] =>
+  drafts.find((d) => d.id === id)?.goldSql ?? [];
 
 // Ingests Track 4 into a fresh cache, then prepares it through the given adapter.
 async function prepareTrack4(
@@ -179,25 +186,31 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
     expect(task("parseval:tpch:54")?.goldSql[0]).toBe(task("parseval:tpch:54")?.baselineSql ?? "");
   });
 
-  test("prepare drops a task whose fastest gold outruns the grader's limit, not a slower gold", async () => {
-    const slowSql = (drafts: readonly M.TaskDraft[]): Set<string> => {
-      const gold = (id: string) => drafts.find((d) => d.id === id)?.goldSql ?? [];
-      return new Set([gold("parseval:tpch:53")[0] ?? "", gold("parseval:tpch:54")[1] ?? ""]);
-    };
-    const { report } = await prepareTrack4((drafts) => {
-      const slow = slowSql(drafts);
+  test("a fastest gold past the grader's limit gets one more run; a slower gold gets none", async () => {
+    const runs = new Map<string, number>();
+    const { drafts, report } = await prepareTrack4((drafts) => {
+      const slow = new Set([
+        goldOf(drafts, "parseval:tpch:53")[0],
+        goldOf(drafts, "parseval:tpch:54")[1],
+      ]);
+      const hung = goldOf(drafts, "parseval:tpch:55")[1];
       return fakeAdapter({
-        executeReadOnly: async (_db, sql, caps) =>
-          slow.has(sql) && caps.timeoutMs < 31_000
-            ? { ok: false, error: { kind: "timeout", message: "canceling statement" } }
-            : ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 31_000 }),
+        executeReadOnly: async (_db, sql, caps) => {
+          runs.set(sql, (runs.get(sql) ?? 0) + 1);
+          return sql === hung || (slow.has(sql) && caps.timeoutMs < 31_000)
+            ? TIMEOUT
+            : ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 31_000 });
+        },
       });
     });
     const reason = (id: string) => report.quarantined.find((q) => q.id === id)?.reason;
-    expect(reason("parseval:tpch:53")).toBe(
+    expect([reason("parseval:tpch:53"), reason("parseval:tpch:55")]).toEqual([
       "gold 1 runs past the grader's 30000 ms submission limit",
-    );
+      "gold 2 failed: canceling statement",
+    ]);
     expect(report.manifest.tasks.some((t) => t.id === "parseval:tpch:54")).toBe(true);
+    const goldRuns = (id: string) => goldOf(drafts, id).map((sql) => runs.get(sql));
+    expect([goldRuns("parseval:tpch:53")[0], goldRuns("parseval:tpch:55")[1]]).toEqual([2, 1]);
   });
 
   test("headroom profiles a baseline once when it reads 500 pages, warm only when it reads fewer", async () => {
@@ -222,15 +235,21 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
     expect(report.quarantined.filter((q) => q.reason.includes("headroom"))).toEqual([]);
   });
 
-  test("prepare runs 4 gold checks at once, profiles alone, and reports drops in draft order", async () => {
-    const busy = { gold: 0, profiles: 0, peak: 0, overlaps: 0 };
+  test("prepare runs 4 gold checks at once, times only alone, and reports drops in draft order", async () => {
+    const busy = { gold: 0, profiles: 0, peak: 0, overlaps: 0, crowded: 0 };
     const { drafts, report } = await prepareTrack4(() =>
       fakeAdapter({
-        executeReadOnly: async (_db, sql) => {
+        // Under the grader's cap, a query times out whenever another one runs beside it.
+        executeReadOnly: async (_db, sql, caps) => {
+          const company = busy.gold;
           busy.peak = Math.max(busy.peak, (busy.gold += 1));
           await Bun.sleep(sql.length % 3);
           busy.gold -= 1;
-          return ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 1 });
+          const crowded = caps.timeoutMs < 31_000 && company + busy.gold > 0;
+          busy.crowded += crowded ? 1 : 0;
+          return crowded
+            ? TIMEOUT
+            : ok({ table: { columns: [], rows: [] }, truncated: false, execMs: 1 });
         },
         profileEfficiency: async () => {
           busy.overlaps += busy.gold + busy.profiles;
@@ -242,6 +261,8 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
       }),
     );
     expect([busy.peak, busy.overlaps]).toEqual([4, 0]);
+    expect(busy.crowded).toBeGreaterThan(0);
+    expect(report.quarantined.filter((q) => q.reason.includes("submission limit"))).toEqual([]);
     const dropped = report.quarantined.map((q) => q.id).filter((id) => id.startsWith("dbolympics"));
     expect(dropped.length).toBe(409);
     expect(dropped).toEqual(drafts.map((d) => d.id).filter((id) => id.startsWith("dbolympics")));
