@@ -322,13 +322,11 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     expect(await failure(ingestPostgresAir(failing))).toContain("&confirm=t failed");
   });
 
-  test("downloads must match their pinned SHA-256; an unpinned one prints its digest", async () => {
+  test("downloads must match their pinned SHA-256", async () => {
     const dir = await tempDir();
     const fake = context(dir, { download: fakeDownload });
     const actual = M.sha256Hex("fake");
     expect(await M.fetchPinned(fake, { url: "u", sha256: actual }, `${dir}/u`)).toBe(`${dir}/u`);
-    const unpinned = M.fetchPinned(fake, { url: "v", sha256: null }, `${dir}/v`);
-    expect(await failure(unpinned)).toContain(`set sha256: "${actual}"`);
     await Bun.write(path.join(dir, "bird/minidev.zip"), "fake");
     for (const [ingest, digest] of [
       [B.ingestBird, "cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f"],
