@@ -268,7 +268,7 @@ test.each(AUDIT_CASES)("auditSubmission: %s", (_name, submission, expected) => {
 
 type Outcome = counterexample.CounterexampleOutcome;
 const WITNESS: T.CounterexampleWitness = { instance: [], gold: ALICE, candidate: ok(rows("Bob")) };
-const REFUTED: Outcome = { kind: "refuted", witness: WITNESS };
+const REFUTED: Outcome = { kind: "refuted", witness: WITNESS, notes: [] };
 const survived = (instancesChecked: number): Outcome => ({ kind: "survived", instancesChecked });
 const unjudged = (reason: string): Outcome => ({ kind: "not_applicable", reason });
 const ran = (submission: Submission, outcome?: Outcome): funnel.FunnelEvidence => {
@@ -408,7 +408,8 @@ const evaluator: Parameters<typeof counterexample.findCounterexample>[0] = {
 // The witness the fake adapter yields when the candidate first diverges on this instance.
 const refutedOn = (candidate: string, instance: Db = FLOOR[0] ?? []): Outcome => {
   const result = QUERIES[candidate]?.(instance) ?? fail("catalog");
-  return { kind: "refuted", witness: { instance, gold: wrote1999(instance), candidate: result } };
+  const witness = { instance, gold: wrote1999(instance), candidate: result };
+  return { kind: "refuted", witness, notes: [] };
 };
 const NO_GOLD = unjudged("no gold query ran on the synthetic data: catalog: catalog");
 const NO_LOAD = unjudged("the synthetic instance did not load: runtime: runtime");

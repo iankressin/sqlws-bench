@@ -9,7 +9,7 @@ import type {
   TaskSpec,
 } from "../types.ts";
 import { compareTables, type TableComparison } from "./compare.ts";
-import type { CounterexampleOutcome } from "./counterexample.ts";
+import { type CounterexampleOutcome, witnessDetail } from "./counterexample.ts";
 
 type AuditFailure = Exclude<
   Extract<Correctness, { readonly stage: "strict_ex" }>["error"],
@@ -183,15 +183,9 @@ const graded = (correctness: Correctness, detail: string | null = null): FunnelV
 function gradeOutcome(outcome: CounterexampleOutcome): FunnelVerdict {
   switch (outcome.kind) {
     case "refuted": {
-      const { witness, candidateAlsoReads: tables, rowOrderUnchecked: why } = outcome;
+      const { witness, notes } = outcome;
       const correctness: Correctness = { stage: "strict_ex", error: "coincidental_fp", witness };
-      const notes = [
-        ...(tables === undefined
-          ? []
-          : [`refuted on gold-only data; candidate also reads: ${tables.join(", ")}`]),
-        ...(why === undefined ? [] : [`row-order check could not run: ${why}`]),
-      ];
-      return graded(correctness, notes.length === 0 ? null : notes.join("; "));
+      return graded(correctness, witnessDetail(notes));
     }
     case "survived":
       if (outcome.instancesChecked < 1) {
