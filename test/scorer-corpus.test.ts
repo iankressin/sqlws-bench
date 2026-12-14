@@ -393,7 +393,7 @@ describe.skipIf(!existsSync(CORPUS))("the scorer against the upstream corpus", (
   afterAll(async () => {
     await lab?.adapter.close();
     await lab?.admin.close();
-    sh(["docker", "rm", "-f", CONTAINER]);
+    sh(["docker", "rm", "-f", "-v", CONTAINER]);
     if (dir !== "") await rm(dir, { recursive: true, force: true });
   });
 

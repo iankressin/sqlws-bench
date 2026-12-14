@@ -244,7 +244,7 @@ describe("run, grade and report against postgres:17", () => {
   }, SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
-    sh(["docker", "rm", "-f", CONTAINER]);
+    sh(["docker", "rm", "-f", "-v", CONTAINER]);
     await llm.stop(true);
     if (root !== "") await rm(root, { recursive: true, force: true });
   });
