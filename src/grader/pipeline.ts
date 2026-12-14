@@ -3,7 +3,7 @@ import type * as T from "../types.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
-import { gradeTaskEfficiency } from "./efficiency.ts";
+import { efficiencyGrader } from "./efficiency.ts";
 import { appendGradeRecords, readGradeRecords, writeGradeRecords } from "./grade-records.ts";
 import { RUN_FILES } from "./run-files.ts";
 import {
@@ -196,15 +196,12 @@ async function gradeEfficiency(
     entries.push({ ...entry, profile: own, profileMs });
   }
   // A tainted trial is scored against the pool but never joins it, so it cannot move another score.
-  const pool = entries.filter((entry) => !isTainted(entry.trial));
-  const compared = compareWorks.map((value): Profile => ({ ok: true, value }));
-  return entries.map((entry) => {
-    const others = pool.filter((member) => member !== entry).map((member) => member.profile);
-    const trials = [entry.profile, ...others, ...compared];
-    const [efficiency] = gradeTaskEfficiency({ referenceWorks, baselineWork, trials });
-    if (efficiency === undefined) throw new Error(`task ${task.id}: no efficiency grade returned`);
-    return { ...entry, efficiency };
-  });
+  const verified = entries.flatMap(({ trial, profile }) =>
+    !isTainted(trial) && profile?.ok === true ? [profile.value] : [],
+  );
+  const pool = [...verified, ...compareWorks];
+  const grade = efficiencyGrader({ referenceWorks, baselineWork, pool });
+  return entries.map((entry) => ({ ...entry, efficiency: grade(entry.profile) }));
 }
 
 async function gradeTask(

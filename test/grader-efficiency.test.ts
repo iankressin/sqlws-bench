@@ -8,9 +8,12 @@ const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: 
 const work = (logicalWork: number, execMs = logicalWork / 10): T.WorkMetrics => {
   return { logicalWork, workUnit: "pages_8kb", execMs, diskSpill: false, planWarnings: [] };
 };
-type Task = efficiency.TaskProfiles;
-const grades = (golds: Task["referenceWorks"], ...trials: Task["trials"]): T.EfficiencyGrade[] =>
-  efficiency.gradeTaskEfficiency({ referenceWorks: golds, baselineWork: null, trials });
+type Trial = T.Result<T.WorkMetrics, T.DbError> | null;
+function grades(golds: efficiency.TaskPool["referenceWorks"], ...trials: Trial[]) {
+  const pool = trials.flatMap((trial) => (trial?.ok === true ? [trial.value] : []));
+  const grade = efficiency.efficiencyGrader({ referenceWorks: golds, baselineWork: null, pool });
+  return trials.map(grade);
+}
 function brief(grade: T.EfficiencyGrade): string {
   if (grade.kind !== "profiled") return grade.kind;
   const scores = `${Math.round(grade.bufferScore)}/${Math.round(grade.timeScore)}`;
