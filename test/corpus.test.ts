@@ -11,6 +11,7 @@ import * as P from "../src/corpus/prepare.ts";
 import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
 import type * as T from "../src/types.ts";
+import { decodeTaskManifest } from "../src/types/artifacts/tasks.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const scratch: string[] = [];
@@ -186,18 +187,16 @@ test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name
   const tasks = [spec("d:b", { difficulty: "hard" }), spec("d:a")];
   const written = await M.writeTaskManifest(file, tasks);
   expect(ids(written.tasks)).toEqual(["d:a", "d:b"]);
-  expect(await M.readTaskManifest(file)).toEqual(ok(written));
+  const read = async () => decodeTaskManifest(await Bun.file(file).text(), file);
+  expect(await read()).toEqual(ok(written));
+  const bad = (at: string): T.Result<never, string> => ({ ok: false, error: `${file}:${at}` });
   const good = JSON.stringify(spec("d:a"));
   await Bun.write(file, `${good}\n${good.replace('"simple"', '"extreme"')}\n`);
-  expect(await M.readTaskManifest(file)).toEqual({
-    ok: false,
-    error: `${file}:2: field "difficulty": expected one of simple|moderate|hard`,
-  });
+  expect(await read()).toEqual(bad("2.difficulty: expected one of simple|moderate|hard"));
   await Bun.write(file, `${good.replace(/"goldSql":\[[^\]]*\]/, '"goldSql":[]')}\n`);
-  expect(await M.readTaskManifest(file)).toEqual({
-    ok: false,
-    error: `${file}:1: field "goldSql": expected at least one SQL`,
-  });
+  expect(await read()).toEqual(bad("1.goldSql: expected at least one SQL"));
+  await Bun.write(file, `${good}\n${good}\n`);
+  expect(await read()).toEqual(bad("2.id: duplicate task d:a"));
 });
 
 test("profile selection fills quotas by difficulty, keeps smoke in core, ignores input order", () => {
@@ -410,7 +409,8 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const deps = { adapter, admin, download: refuse, run: refuse };
     const report = await P.prepareCorpus(options, deps);
     expect([...new Set(report.quarantined.map((q) => q.reason))]).toEqual(["gold 1 failed: boom"]);
-    expect(await M.readTaskManifest(tasksFile)).toEqual(ok(report.manifest));
+    const tasks = decodeTaskManifest(await Bun.file(tasksFile).text(), tasksFile);
+    expect(tasks).toEqual(ok(report.manifest));
     const core = report.manifest.tasks.filter((t) => t.profiles.includes("core"));
     expect([builds.length, core.length]).toEqual([11, 30]);
     expect(core.some((t) => t.dbId === "defog_broker")).toBe(false);

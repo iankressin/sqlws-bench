@@ -26,8 +26,22 @@ export function decodeJson(text: string): Result<unknown, string> {
   }
 }
 
+class DecodeError extends Error {
+  override readonly name = "DecodeError";
+}
+
 export function fail(where: string, problem: string): never {
-  throw new Error(`${where}: ${problem}`);
+  throw new DecodeError(`${where}: ${problem}`);
+}
+
+// The readers here throw at the first bad field. This turns that throw into a Result.
+export function decoded<V>(read: () => V): Result<V, string> {
+  try {
+    return { ok: true, value: read() };
+  } catch (error) {
+    if (error instanceof DecodeError) return { ok: false, error: error.message };
+    throw error;
+  }
 }
 
 export function node(value: unknown, where: string): Node {
@@ -35,8 +49,21 @@ export function node(value: unknown, where: string): Node {
 }
 
 export function parseJson(source: string, where: string): Node {
-  const decoded = decodeJson(source);
-  return decoded.ok ? node(decoded.value, where) : fail(where, decoded.error);
+  const parsed = decodeJson(source);
+  return parsed.ok ? node(parsed.value, where) : fail(where, parsed.error);
+}
+
+// A JSON Lines file holds one object per line. where names each line by its number.
+export function jsonLines<V>(
+  source: string,
+  where: string,
+  read: (n: Node) => V,
+): Result<readonly V[], string> {
+  const lines = source.split("\n");
+  const at = (index: number): string => `${where}:${index + 1}`;
+  return decoded(() =>
+    lines.flatMap((line, index) => (line.trim() === "" ? [] : [read(parseJson(line, at(index)))])),
+  );
 }
 
 export const child = (n: Node, key: string): Node => node(n.value[key], `${n.where}.${key}`);

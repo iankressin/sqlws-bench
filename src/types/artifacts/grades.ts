@@ -7,6 +7,7 @@ import {
   type Choices,
   fail,
   items,
+  jsonLines,
   list,
   type Node,
   node,
@@ -221,7 +222,7 @@ function efficiency(n: Node): T.EfficiencyGrade {
   }
 }
 
-export function gradeRecord(n: Node): T.GradeRecord {
+function gradeRecord(n: Node): T.GradeRecord {
   const runId = str(n, "runId");
   const taskId = str(n, "taskId");
   if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
@@ -239,3 +240,8 @@ export function gradeRecord(n: Node): T.GradeRecord {
     efficiency: efficiency(child(n, "efficiency")),
   };
 }
+
+export const decodeGrades = (
+  source: string,
+  where: string,
+): T.Result<readonly T.GradeRecord[], string> => jsonLines(source, where, gradeRecord);

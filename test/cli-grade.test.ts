@@ -2,16 +2,16 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { gradeRun, type ScorerCase, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
-import { readGradeRecords } from "../src/grader/grade-records.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import type * as T from "../src/types.ts";
 import { isRunId } from "../src/types.ts";
 import {
   CATALOG,
   DB,
-  MANIFEST,
   TAINT,
+  TASKS,
   brand,
   fakeAdapter,
   snapshot,
@@ -21,14 +21,19 @@ import {
 } from "./grade-fixtures.ts";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-2a-grade-"));
-const trialsByDir = new Map<string, readonly T.TrialRecord[]>();
 afterAll(() => rm(root, { recursive: true, force: true }));
 
-async function runDir(run: string, trials: readonly T.TrialRecord[], manifestSha256 = "a") {
+// manifestSha256 overrides the digest of the tasks.jsonl the run directory holds.
+async function runDir(run: string, trials: readonly T.TrialRecord[], manifestSha256?: string) {
   const dir = path.join(root, run);
-  trialsByDir.set(dir, trials);
-  const config = path.join(dir, RunFiles.RUN_FILES.config);
-  await RunFiles.writeRunConfig(config, snapshot(run, manifestSha256));
+  const file = (name: keyof typeof RunFiles.RUN_FILES) => path.join(dir, RunFiles.RUN_FILES[name]);
+  const manifest = await writeTaskManifest(file("tasks"), TASKS);
+  const recorded = manifestSha256?.repeat(64) ?? manifest.digestSha256;
+  await RunFiles.writeRunConfig(file("config"), {
+    ...snapshot(run, "a"),
+    manifestSha256: recorded,
+  });
+  await Bun.write(file("trials"), trials.map((trial) => `${JSON.stringify(trial)}\n`).join(""));
   return dir;
 }
 
@@ -39,8 +44,6 @@ async function grade(dir: string, compareRunDirs: readonly string[] = []) {
     adapter: fakeAdapter(probe),
     clock: { nowNs: () => (tickNs += 2_000_000n) },
     compareRunDirs,
-    readManifest: () => Promise.resolve({ ok: true, value: MANIFEST }),
-    readTrials: (file) => Promise.resolve(trialsByDir.get(path.dirname(file)) ?? []),
   });
   return { probe, result };
 }
@@ -116,7 +119,7 @@ describe("gradeRun", () => {
     );
     const lucky = timed.find(({ grade }) => grade.agent === "lucky")?.timing;
     expect(lucky).toEqual({ funnelMs: 2, profileMs: 0 });
-    expect(await readGradeRecords(path.join(dir, RunFiles.RUN_FILES.grades))).toEqual([...grades]);
+    expect(await RunFiles.readRunFile(dir, "grades")).toEqual({ ok: true, value: grades });
   });
 
   test("a compared run adds its verified untainted work to the pool", async () => {
@@ -127,15 +130,24 @@ describe("gradeRun", () => {
     expect(bufferScores(compared.grades)).toEqual({ b: 50 });
   });
 
+  test("reports a run with no trials.jsonl as a missing file, not as zero trials", async () => {
+    const trials = path.join(await runDir("crashed", [A]), RunFiles.RUN_FILES.trials);
+    await rm(trials);
+    const { result } = await grade(path.dirname(trials));
+    const message = `${trials} is missing`;
+    expect(result).toEqual({ ok: false, error: { kind: "missing_file", message } });
+  });
+
   test.each([
     ["manifest_mismatch", () => runDir("stale", [trial("stale", "a", "fast")], "b"), []],
     ["unknown_task", () => runDir("lost", [trial("lost", "a", "fast", { taskId: "gone" })]), []],
     ["duplicate_trial", () => runDir("twice", [A, A]), []],
-    ["compare_run_ungraded", () => runDir("alone", []), ["ungraded"]],
+    ["run_ungraded", () => runDir("alone", []), ["ungraded"]],
     ["manifest_mismatch", () => runDir("alone", []), ["other-manifest"]],
   ] as const)("refuses a run with %s", async (kind, makeDir, compare) => {
     await runDir("ungraded", []);
-    await runDir("other-manifest", [], "c");
+    const otherManifest = await runDir("other-manifest", [], "c");
+    await RunFiles.writeGradeRecords(path.join(otherManifest, RunFiles.RUN_FILES.grades), []);
     const dirs = compare.map((name) => path.join(root, name));
     const { result } = await grade(await makeDir(), dirs);
     expect(result.ok ? "graded" : result.error.kind).toBe(kind);
@@ -146,24 +158,30 @@ describe("run files", () => {
   test("openRunDir starts a run with its snapshot and manifest, and resumes only that run", async () => {
     const tasksFile = path.join(root, "tasks.jsonl");
     await Bun.write(tasksFile, "task lines\n");
-    const readTrials = (file: string) => Promise.resolve([{ ...A, agent: path.basename(file) }]);
-    const opening = { runsDir: path.join(root, "runs"), tasksFile, readTrials };
+    const opening = { runsDir: path.join(root, "runs"), tasksFile };
     const fresh = snapshot("opened", "a");
     const started = await RunFiles.openRunDir({ ...opening, resumeDir: null, fresh });
     const dir = path.join(root, "runs", "opened");
     expect(started).toEqual({ ok: true, value: { dir, runId: fresh.runId, completed: [] } });
     expect(await Bun.file(path.join(dir, RunFiles.RUN_FILES.tasks)).text()).toBe("task lines\n");
-    expect(await RunFiles.readRunConfig(path.join(dir, RunFiles.RUN_FILES.config))).toEqual(fresh);
+    expect(await RunFiles.readRunFile(dir, "config")).toEqual({ ok: true, value: fresh });
     const later = {
       ...fresh,
       runId: brand(isRunId, "later"),
       startedAtIso: "2026-12-12T00:00:00Z",
     };
-    const resumed = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: later });
-    const kept = resumed.ok ? resumed.value.completed.map((key) => key.agent) : [];
-    expect(resumed.ok ? `${resumed.value.runId} keeps ${kept.join()}` : resumed.error).toBe(
-      "opened keeps trials.jsonl",
+    const resume = async () => {
+      const resumed = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: later });
+      const kept = resumed.ok ? resumed.value.completed.map((key) => key.agent) : [];
+      return resumed.ok ? `${resumed.value.runId} keeps ${kept.join()}` : resumed.error;
+    };
+    expect(await resume()).toBe("opened keeps ");
+    await Bun.write(
+      path.join(dir, RunFiles.RUN_FILES.trials),
+      `${JSON.stringify(A)}
+`,
     );
+    expect(await resume()).toBe("opened keeps a");
     const manifest = { ...later, manifestSha256: "b".repeat(64) };
     for (const other of [manifest, { ...later, anthropicCredential: "api_key" as const }]) {
       const refused = await RunFiles.openRunDir({ ...opening, resumeDir: dir, fresh: other });

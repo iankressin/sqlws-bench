@@ -4,8 +4,7 @@ import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from ".
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
 import { efficiencyGrader } from "./efficiency.ts";
-import { appendGradeRecords, readGradeRecords, writeGradeRecords } from "./grade-records.ts";
-import { RUN_FILES } from "./run-files.ts";
+import { appendGradeRecords, readRunFile, RUN_FILES, writeGradeRecords } from "./run-files.ts";
 import {
   isTainted,
   keyOf,
@@ -261,7 +260,10 @@ export async function gradeRun(
   if (!loaded.ok) return loaded;
   const { groups, compareWorks } = loaded.value;
   const file = path.join(runDir, RUN_FILES.grades);
-  const kept = resumableGrades(groups, (await readGradeRecords(file)) ?? []);
+  // An ungraded run has no grades.jsonl yet, so there is nothing to keep.
+  const existing = await readRunFile(runDir, "grades");
+  if (!existing.ok && existing.error.kind === "invalid_file") return existing;
+  const kept = resumableGrades(groups, existing.ok ? existing.value : []);
   await writeGradeRecords(file, kept);
   const finished = new Set(kept.map((grade) => grade.taskId));
   const ctx: GradeContext = { adapter: config.adapter, clock: config.clock, catalogs: new Map() };

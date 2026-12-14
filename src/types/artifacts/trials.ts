@@ -5,6 +5,7 @@ import {
   child,
   type Choices,
   fail,
+  jsonLines,
   list,
   type Node,
   node,
@@ -97,7 +98,7 @@ function trialCost(n: Node): T.TrialCost {
   return { kind: "unpriced", models: list(n, "models", text) };
 }
 
-export function trialRecord(n: Node): T.TrialRecord {
+function trialRecord(n: Node): T.TrialRecord {
   const runId = str(n, "runId");
   const taskId = str(n, "taskId");
   if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
@@ -114,3 +115,8 @@ export function trialRecord(n: Node): T.TrialRecord {
     cost: trialCost(child(n, "cost")),
   };
 }
+
+export const decodeTrials = (
+  source: string,
+  where: string,
+): T.Result<readonly T.TrialRecord[], string> => jsonLines(source, where, trialRecord);

@@ -1,24 +1,21 @@
 import path from "node:path";
 import type * as T from "../types.ts";
-import { readGradeRecords } from "./grade-records.ts";
-import { readRunConfig, RUN_FILES } from "./run-files.ts";
+import type { RunConfigSnapshot } from "../types/run.ts";
+import { readRunFile, RUN_FILES, type RunFileError } from "./run-files.ts";
 
-// Trials and the manifest belong to layers the grader may not import, so their readers come in.
 export interface GradeConfig {
   readonly adapter: T.DialectAdapter;
   readonly clock: T.Clock;
   readonly compareRunDirs: readonly string[];
-  readonly readManifest: (file: string) => Promise<T.Result<T.TaskManifest, string>>;
-  readonly readTrials: (file: string) => Promise<readonly T.TrialRecord[]>;
 }
 
 export interface GradeRunError {
   readonly kind:
-    | "manifest_unreadable"
+    | RunFileError["kind"]
     | "manifest_mismatch"
     | "unknown_task"
     | "duplicate_trial"
-    | "compare_run_ungraded"
+    | "run_ungraded"
     | "trials_ungraded";
   readonly message: string;
 }
@@ -41,6 +38,25 @@ const refuse = (kind: GradeRunError["kind"], message: string): T.Result<never, G
   error: { kind, message },
 });
 
+interface GradedRun {
+  readonly config: RunConfigSnapshot;
+  readonly trials: readonly T.TrialRecord[];
+  readonly grades: readonly T.GradeRecord[];
+}
+
+export async function readGradedRun(dir: string): Promise<T.Result<GradedRun, GradeRunError>> {
+  const config = await readRunFile(dir, "config");
+  if (!config.ok) return config;
+  const grades = await readRunFile(dir, "grades");
+  if (!grades.ok && grades.error.kind === "missing_file") {
+    return refuse("run_ungraded", `${dir} has no grades; run sqlbench grade first`);
+  }
+  if (!grades.ok) return grades;
+  const trials = await readRunFile(dir, "trials");
+  if (!trials.ok) return trials;
+  return { ok: true, value: { config: config.value, trials: trials.value, grades: grades.value } };
+}
+
 // A compared run adds the work of its verified, untainted submissions to each task's pool.
 async function readCompareWorks(
   config: GradeConfig,
@@ -48,15 +64,13 @@ async function readCompareWorks(
 ): Promise<T.Result<LoadedRun["compareWorks"], GradeRunError>> {
   const works = new Map<T.TaskId, T.WorkMetrics[]>();
   for (const dir of config.compareRunDirs) {
-    const other = await readRunConfig(path.join(dir, RUN_FILES.config));
-    if (other.manifestSha256 !== manifestSha256) {
+    const other = await readGradedRun(dir);
+    if (!other.ok) return other;
+    if (other.value.config.manifestSha256 !== manifestSha256) {
       return refuse("manifest_mismatch", `${dir} ran a different task manifest than this run`);
     }
-    const grades = await readGradeRecords(path.join(dir, RUN_FILES.grades));
-    if (grades === null) return refuse("compare_run_ungraded", `${dir} has no grades; grade it`);
-    const trials = await config.readTrials(path.join(dir, RUN_FILES.trials));
-    const tainted = new Set(trials.filter(isTainted).map(keyOf));
-    for (const grade of grades) {
+    const tainted = new Set(other.value.trials.filter(isTainted).map(keyOf));
+    for (const grade of other.value.grades) {
       if (grade.efficiency.kind !== "profiled" || tainted.has(keyOf(grade))) continue;
       works.set(grade.taskId, [...(works.get(grade.taskId) ?? []), grade.efficiency.work]);
     }
@@ -68,19 +82,22 @@ export async function loadRun(
   runDir: string,
   config: GradeConfig,
 ): Promise<T.Result<LoadedRun, GradeRunError>> {
-  const snapshot = await readRunConfig(path.join(runDir, RUN_FILES.config));
+  const snapshot = await readRunFile(runDir, "config");
+  if (!snapshot.ok) return snapshot;
+  const manifest = await readRunFile(runDir, "tasks");
+  if (!manifest.ok) return manifest;
   const tasksFile = path.join(runDir, RUN_FILES.tasks);
-  const manifest = await config.readManifest(tasksFile);
-  if (!manifest.ok) return refuse("manifest_unreadable", manifest.error);
   const { digestSha256, tasks } = manifest.value;
-  if (digestSha256 !== snapshot.manifestSha256) {
-    const recorded = `the run recorded ${snapshot.manifestSha256}`;
+  if (digestSha256 !== snapshot.value.manifestSha256) {
+    const recorded = `the run recorded ${snapshot.value.manifestSha256}`;
     return refuse("manifest_mismatch", `${tasksFile} hashes to ${digestSha256}, but ${recorded}`);
   }
+  const trials = await readRunFile(runDir, "trials");
+  if (!trials.ok) return trials;
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   const groups = new Map<T.TaskId, TaskGroup>();
   const seen = new Set<string>();
-  for (const trial of await config.readTrials(path.join(runDir, RUN_FILES.trials))) {
+  for (const trial of trials.value) {
     const task = taskById.get(trial.taskId);
     const label = `trial ${trial.agent}@${trial.augmentation} on ${trial.taskId}`;
     if (task === undefined) return refuse("unknown_task", `${label} is not in ${tasksFile}`);

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
+import { decodeTrials } from "../src/types/artifacts/trials.ts";
 import type * as T from "../src/types.ts";
 import type {
   AgentPreset,
@@ -182,15 +183,16 @@ test("trials.jsonl round-trips, resumes the rest within maxConcurrency, rejects 
   const first = lifecycle();
   const ports = { ...first.ports, append: Trials.createTrialAppender(file) };
   const records = await Trials.runTrials([JOB, jobFor("t2")], ports, SERIAL);
-  const stored = await Trials.readTrialRecords(file);
-  expect(stored).toEqual([...records]);
+  const stored = async () => decodeTrials(await Bun.file(file).text(), file);
+  expect(await stored()).toEqual({ ok: true, value: records });
   const resumed = lifecycle();
   const jobs = [JOB, ...["t2", "t3", "t4", "t5"].map(jobFor)];
-  await Trials.runTrials(jobs, resumed.ports, { ...SETTINGS, completed: stored });
+  await Trials.runTrials(jobs, resumed.ports, { ...SETTINGS, completed: records });
   expect(resumed.contexts).toHaveLength(3);
   expect(resumed.live).toMatchObject({ peak: SETTINGS.maxConcurrency, now: 0 });
-  expect(await Trials.readTrialRecords(path.join(tmp, "absent.jsonl"))).toEqual([]);
   await appendFile(file, `${JSON.stringify({ ...records[0], statsProvenance: "forged" })}\n`);
-  const forged = await failureOf(Trials.readTrialRecords(file));
-  expect(forged).toContain(`${file}:3.statsProvenance: expected one of`);
+  const forged = await stored();
+  expect(forged.ok ? "decoded" : forged.error).toContain(
+    `${file}:3.statsProvenance: expected one of`,
+  );
 });

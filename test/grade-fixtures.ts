@@ -138,8 +138,7 @@ function task(id: string, efficiencyEligible: boolean): T.TaskSpec {
   };
 }
 
-const TASKS = [task("scored", true), task("plain", false)];
-export const MANIFEST: T.TaskManifest = { digestSha256: "a".repeat(64), tasks: TASKS };
+export const TASKS = [task("scored", true), task("plain", false)];
 const NO_TAINT: readonly T.TaintReason[] = [];
 export const TAINT: readonly T.TaintReason[] = [
   { kind: "unauthorized_model", detail: "request for x" },

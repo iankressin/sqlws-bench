@@ -11,8 +11,6 @@ import type {
 import type { CostFn } from "../types/run.ts";
 import type { SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { isTrialToken } from "../types.ts";
-import { trialRecord } from "../types/artifacts/trials.ts";
-import { decodeJson, fail, node } from "../types/json.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
 
@@ -263,17 +261,4 @@ export function createTrialAppender(file: string): (record: T.TrialRecord) => Pr
     tail = write.catch(() => undefined);
     return write;
   };
-}
-
-export async function readTrialRecords(file: string): Promise<readonly T.TrialRecord[]> {
-  const source = Bun.file(file);
-  if (!(await source.exists())) return [];
-  const lines = (await source.text()).split("\n");
-  return lines.flatMap((line, index) => {
-    if (line.trim() === "") return [];
-    const where = `${file}:${index + 1}`;
-    const decoded = decodeJson(line);
-    if (!decoded.ok) return fail(where, decoded.error);
-    return [trialRecord(node(decoded.value, where))];
-  });
 }

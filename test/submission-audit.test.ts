@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import * as funnel from "../src/grader/anti-cheat.ts";
-import { readGradeRecords, writeGradeRecords } from "../src/grader/grade-records.ts";
+import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import * as T from "../src/types.ts";
 
 type Submission = funnel.ExecutedSubmission;
@@ -395,7 +395,7 @@ test("grades.jsonl keeps a grade with each strict_ex error this audit adds", asy
   const grades = [gradeWith("environment_read"), gradeWith("unchecked")];
   await writeGradeRecords(file, grades);
   try {
-    expect(await readGradeRecords(file)).toEqual(grades);
+    expect(await readRunFile(dir, "grades")).toEqual({ ok: true, value: grades });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

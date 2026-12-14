@@ -1,9 +1,10 @@
 import type { AgentPreset, HarnessSpec } from "../harness.ts";
 import type { RunConfigSnapshot } from "../run.ts";
-import { isRunId } from "../../types.ts";
+import { isRunId, type Result } from "../../types.ts";
 import {
   child,
   type Choices,
+  decoded,
   fail,
   list,
   type Node,
@@ -11,6 +12,7 @@ import {
   nullable,
   num,
   oneOf,
+  parseJson,
   str,
   text,
 } from "../json.ts";
@@ -59,7 +61,7 @@ function agentPreset(value: unknown, where: string): AgentPreset {
   };
 }
 
-export function runConfig(n: Node): RunConfigSnapshot {
+function runConfig(n: Node): RunConfigSnapshot {
   const runId = str(n, "runId");
   if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
   const augmentation = child(n, "augmentation");
@@ -84,3 +86,6 @@ export function runConfig(n: Node): RunConfigSnapshot {
     ),
   };
 }
+
+export const decodeRunConfig = (source: string, where: string): Result<RunConfigSnapshot, string> =>
+  decoded(() => runConfig(parseJson(source, where)));

@@ -2,15 +2,15 @@ import os from "node:os";
 import path from "node:path";
 import * as Config from "./config.ts";
 import { parseHostEnv, requireCredentials } from "./config/host-env.ts";
-import { createDownloader, createProcessRunner, readTaskManifest } from "./corpus/manifest.ts";
+import { createDownloader, createProcessRunner } from "./corpus/manifest.ts";
 import { prepareCorpus } from "./corpus/prepare.ts";
 import { loadScorerPairs } from "./corpus/scorer-cases.ts";
 import { EXPLORATORY_EXEC_CAPS } from "./gateway/db-gate.ts";
 import { ensureMitmCa } from "./gateway/mitm-ca.ts";
 import { type GatewayOptions, startGatewayServer, UPSTREAM_BASES } from "./gateway/server.ts";
 import { gradeRun, verifyScorerAgainstCorpus } from "./grader/pipeline.ts";
-import { readGradeRecords } from "./grader/grade-records.ts";
-import { openRunDir, readDbSettings, readRunConfig, RUN_FILES } from "./grader/run-files.ts";
+import { openRunDir, readDbSettings, readRunFile, RUN_FILES } from "./grader/run-files.ts";
+import { readGradedRun } from "./grader/run-loader.ts";
 import { probeHarnessVersions } from "./harnesses/cli-presets.ts";
 import * as Trials from "./harnesses/trial-runner.ts";
 import { renderHtml } from "./report/html.ts";
@@ -38,7 +38,8 @@ const USAGE = `Usage: sqlbench <command> [flags]
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
 const EXIT_USAGE = 2;
-const TASKS_FILE = "data/tasks.jsonl";
+const DATA_DIR = "data";
+const TASKS_FILE = path.join(DATA_DIR, RUN_FILES.tasks);
 const RUNS_DIR = "runs";
 const CORPUS_CACHE_DIR = ".cache/corpus";
 const SCORER_CACHE_DIR = ".cache/scorer";
@@ -183,11 +184,11 @@ async function selectRun(command: Command<"run">, cli: Cli) {
   const settings = await loadSettings(cli);
   const presets = pick(settings.agents, command.agents, "agents");
   const [profile] = pick(settings.profiles, [command.augmentation], "augmentation");
-  if (!(await Bun.file(at(cli, TASKS_FILE)).exists())) {
-    throw new CommandError(`${TASKS_FILE} is missing; run sqlbench prepare first`);
+  const manifest = await readRunFile(at(cli, DATA_DIR), "tasks");
+  if (!manifest.ok) {
+    const next = manifest.error.kind === "missing_file" ? "first" : "again";
+    throw new CommandError(`${manifest.error.message}; run sqlbench prepare ${next}`);
   }
-  const manifest = await readTaskManifest(at(cli, TASKS_FILE));
-  if (!manifest.ok) throw new CommandError(`${manifest.error}; run sqlbench prepare again`);
   const tasks = manifest.value.tasks.filter((task) => task.profiles.includes(command.profile));
   const [firstPreset, firstTask] = [presets[0], tasks[0]];
   if (profile === undefined || firstPreset === undefined || firstTask === undefined) {
@@ -273,7 +274,6 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
         runsDir: at(cli, RUNS_DIR),
         tasksFile: at(cli, TASKS_FILE),
         fresh,
-        readTrials: Trials.readTrialRecords,
       });
       if (!opened.ok) throw new Config.ConfigError(`argv: --resume: ${opened.error}`);
       const plan = opened.value;
@@ -320,8 +320,6 @@ async function grade(command: Command<"grade">, cli: Cli): Promise<number> {
       adapter,
       clock: CLOCK,
       compareRunDirs: command.compareRunDirs.map((dir) => at(cli, dir)),
-      readManifest: readTaskManifest,
-      readTrials: Trials.readTrialRecords,
     }),
   );
   if (!result.ok) throw new CommandError(`${result.error.kind}: ${result.error.message}`);
@@ -338,11 +336,9 @@ async function grade(command: Command<"grade">, cli: Cli): Promise<number> {
 
 async function report(command: Command<"report">, cli: Cli): Promise<number> {
   const runDir = at(cli, command.runDir);
-  const config = await readRunConfig(path.join(runDir, RUN_FILES.config));
-  const trials = await Trials.readTrialRecords(path.join(runDir, RUN_FILES.trials));
-  const grades = await readGradeRecords(path.join(runDir, RUN_FILES.grades));
-  if (grades === null) throw new CommandError(`${runDir} has no grades; run sqlbench grade first`);
-  const stats = buildReportStats(config, trials, grades);
+  const graded = await readGradedRun(runDir);
+  if (!graded.ok) throw new CommandError(`${graded.error.kind}: ${graded.error.message}`);
+  const stats = buildReportStats(graded.value.config, graded.value.trials, graded.value.grades);
   if (!stats.ok) throw new CommandError(`${stats.error.kind}: ${JSON.stringify(stats.error.key)}`);
   await Bun.write(path.join(runDir, "report.md"), renderMarkdown(stats.value));
   await Bun.write(path.join(runDir, "report.html"), renderHtml(stats.value));

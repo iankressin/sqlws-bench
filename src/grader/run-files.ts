@@ -1,23 +1,77 @@
-import { mkdir } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
-import { runConfig } from "../types/artifacts/run-config.ts";
-import { parseJson } from "../types/json.ts";
+import { decodeGrades } from "../types/artifacts/grades.ts";
+import { decodeRunConfig } from "../types/artifacts/run-config.ts";
+import { decodeTaskManifest } from "../types/artifacts/tasks.ts";
+import { decodeTrials } from "../types/artifacts/trials.ts";
+
+interface RunArtifacts {
+  readonly config: RunConfigSnapshot;
+  readonly tasks: T.TaskManifest;
+  readonly trials: readonly T.TrialRecord[];
+  readonly grades: readonly T.GradeRecord[];
+}
+
+type RunFile = keyof RunArtifacts;
 
 export const RUN_FILES = {
   config: "config.json",
   tasks: "tasks.jsonl",
   trials: "trials.jsonl",
   grades: "grades.jsonl",
-} as const;
+} as const satisfies Record<RunFile, string>;
 
-export async function readRunConfig(file: string): Promise<RunConfigSnapshot> {
-  return runConfig(parseJson(await Bun.file(file).text(), file));
+const DECODERS: {
+  readonly [K in RunFile]: (source: string, where: string) => T.Result<RunArtifacts[K], string>;
+} = {
+  config: decodeRunConfig,
+  tasks: decodeTaskManifest,
+  trials: decodeTrials,
+  grades: decodeGrades,
+};
+
+export interface RunFileError {
+  readonly kind: "missing_file" | "invalid_file";
+  readonly message: string;
+}
+
+// Absence is its own error, because each caller decides what a file that is not there yet means.
+export async function readRunFile<K extends RunFile>(
+  dir: string,
+  kind: K,
+): Promise<T.Result<RunArtifacts[K], RunFileError>> {
+  const file = path.join(dir, RUN_FILES[kind]);
+  const source = Bun.file(file);
+  if (!(await source.exists())) {
+    return { ok: false, error: { kind: "missing_file", message: `${file} is missing` } };
+  }
+  const decoded = DECODERS[kind](await source.text(), file);
+  return decoded.ok
+    ? decoded
+    : { ok: false, error: { kind: "invalid_file", message: decoded.error } };
 }
 
 export async function writeRunConfig(file: string, config: RunConfigSnapshot): Promise<void> {
   await Bun.write(file, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+const gradeLines = (grades: readonly T.GradeRecord[]): string =>
+  grades.map((grade) => `${JSON.stringify(grade)}\n`).join("");
+
+export async function writeGradeRecords(
+  file: string,
+  grades: readonly T.GradeRecord[],
+): Promise<void> {
+  await Bun.write(file, gradeLines(grades));
+}
+
+export async function appendGradeRecords(
+  file: string,
+  grades: readonly T.GradeRecord[],
+): Promise<void> {
+  await appendFile(file, gradeLines(grades));
 }
 
 const SETTINGS_CAPS: T.ExecCaps = { timeoutMs: 10_000, maxRows: 100, maxBytes: 64 * 1024 };
@@ -45,7 +99,6 @@ interface RunOpening {
   readonly runsDir: string;
   readonly tasksFile: string;
   readonly fresh: RunConfigSnapshot;
-  readonly readTrials: (file: string) => Promise<readonly T.TrialKey[]>;
 }
 
 // Trials are only comparable inside one setup, so a resumed run must match in every field but these.
@@ -67,10 +120,15 @@ export async function openRunDir(
     await writeRunConfig(path.join(dir, RUN_FILES.config), fresh);
     return { ok: true, value: { dir, runId: fresh.runId, completed: [] } };
   }
-  const snapshot = await readRunConfig(path.join(resumeDir, RUN_FILES.config));
-  if (!sameSetup(snapshot, fresh)) {
+  const snapshot = await readRunFile(resumeDir, "config");
+  if (!snapshot.ok) return { ok: false, error: snapshot.error.message };
+  if (!sameSetup(snapshot.value, fresh)) {
     return { ok: false, error: "the flags, manifest or environment differ from the resumed run" };
   }
-  const completed = await opening.readTrials(path.join(resumeDir, RUN_FILES.trials));
-  return { ok: true, value: { dir: resumeDir, runId: snapshot.runId, completed } };
+  // A run that stopped before its first trial ended has no trials.jsonl, so none is complete.
+  const trials = await readRunFile(resumeDir, "trials");
+  if (!trials.ok && trials.error.kind === "invalid_file")
+    return { ok: false, error: trials.error.message };
+  const completed = trials.ok ? trials.value : [];
+  return { ok: true, value: { dir: resumeDir, runId: snapshot.value.runId, completed } };
 }
