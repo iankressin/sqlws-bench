@@ -33,7 +33,14 @@ const ALICE: T.CanonicalTable = {
 // driver throws when PostgreSQL fails outside the query. Each query logs how many grades are on disk.
 function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.DialectAdapter {
   const unused = (): Promise<never> => Promise.reject(new Error("the grader must not call this"));
-  const ast = { tables: ["t"], orderByKeys: [], hasLimit: false, literals: [], features: [] };
+  const ast = {
+    tables: ["t"],
+    orderByKeys: [],
+    hasLimit: false,
+    literals: [],
+    features: [],
+    environmentReads: [],
+  };
   return {
     dialect: "postgres",
     parseAndValidateSelect: () => Promise.resolve({ ok: true, value: ast }),

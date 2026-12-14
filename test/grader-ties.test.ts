@@ -176,7 +176,14 @@ function fakeAdapter(refuses: (db: Db) => boolean = () => false) {
 const V_IS_1: T.SqlLiteral = { kind: "integer", text: "1", context: "predicate", column: "v" };
 const HIDDEN_KEY: T.OrderByKey = { outputIndex: null, descending: false, nullsFirst: false };
 function astOf(tables: string, literals: T.SqlLiteral[], keys: T.OrderByKey[] = []): T.SqlAstInfo {
-  return { tables: tables.split(" "), literals, orderByKeys: keys, hasLimit: false, features: [] };
+  return {
+    tables: tables.split(" "),
+    literals,
+    orderByKeys: keys,
+    hasLimit: false,
+    features: [],
+    environmentReads: [],
+  };
 }
 interface Shape {
   readonly tables?: string;

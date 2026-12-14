@@ -43,13 +43,18 @@ const ANTHROPIC: WireFamily = {
     return { model: message["model"], usage: message["usage"] };
   },
   // input_tokens already excludes cache reads and writes, and thinking is billed inside output.
-  buckets: (usage) => ({
-    uncachedInputTokens: count(usage, "input_tokens"),
-    cacheReadTokens: count(usage, "cache_read_input_tokens"),
-    cacheWriteTokens: count(usage, "cache_creation_input_tokens"),
-    reasoningTokens: 0,
-    outputTokens: count(usage, "output_tokens"),
-  }),
+  // cache_creation_input_tokens totals both cache lifetimes, and cache_creation splits them.
+  buckets: (usage) => {
+    const oneHour = count(child(usage, "cache_creation"), "ephemeral_1h_input_tokens");
+    return {
+      uncachedInputTokens: count(usage, "input_tokens"),
+      cacheReadTokens: count(usage, "cache_read_input_tokens"),
+      cacheWriteTokens: Math.max(0, count(usage, "cache_creation_input_tokens") - oneHour),
+      cacheWrite1hTokens: oneHour,
+      reasoningTokens: 0,
+      outputTokens: count(usage, "output_tokens"),
+    };
+  },
 };
 
 const GEMINI: WireFamily = {
@@ -62,6 +67,7 @@ const GEMINI: WireFamily = {
       uncachedInputTokens: Math.max(0, prompt - cacheRead),
       cacheReadTokens: cacheRead,
       cacheWriteTokens: 0,
+      cacheWrite1hTokens: 0,
       reasoningTokens: count(usage, "thoughtsTokenCount"),
       outputTokens: count(usage, "candidatesTokenCount"),
     };
@@ -96,6 +102,7 @@ const OPENAI: WireFamily = {
       uncachedInputTokens: Math.max(0, input - cacheRead - cacheWrite),
       cacheReadTokens: cacheRead,
       cacheWriteTokens: cacheWrite,
+      cacheWrite1hTokens: 0,
       reasoningTokens: reasoning,
       outputTokens: reasoningIsSeparate ? completion : Math.max(0, completion - reasoning),
     };

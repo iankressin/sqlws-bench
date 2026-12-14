@@ -7,11 +7,13 @@ const MOST_EFFICIENT_WORK_RATIO = 1.05;
 const MOST_EFFICIENT_TIME_RATIO = 1.1;
 const MOST_EFFICIENT_TIME_SLACK_MS = 0.5;
 
-export interface TaskProfiles {
+type Profile = Result<WorkMetrics, DbError>;
+
+// pool holds the verified, untainted work of every trial on the task, compared runs included.
+export interface TaskPool {
   readonly referenceWorks: readonly [WorkMetrics, ...WorkMetrics[]];
   readonly baselineWork: WorkMetrics | null;
-  // One entry per trial on the task. null marks a trial that is not verified_ex and so has no profile.
-  readonly trials: readonly (Result<WorkMetrics, DbError> | null)[];
+  readonly pool: readonly WorkMetrics[];
 }
 
 const workOf = (metrics: WorkMetrics): number =>
@@ -23,24 +25,23 @@ function lighter(a: WorkMetrics, b: WorkMetrics): WorkMetrics {
   return timeOf(a) <= timeOf(b) ? a : b;
 }
 
-// The pool holds every verified submission, the scored one included, so a score never passes 100
-// even when an agent beats a slow gold query by 50x.
-export function gradeTaskEfficiency(task: TaskProfiles): EfficiencyGrade[] {
+// A scored trial counts toward its own pool best, so a score never passes 100 even when an agent
+// beats a slow gold query by 50x. null marks a trial that is not verified_ex and has no profile.
+export function efficiencyGrader(task: TaskPool): (profile: Profile | null) => EfficiencyGrade {
   const goldWork = task.referenceWorks.reduce(lighter);
-  const pool = [
-    goldWork,
-    ...task.trials.flatMap((trial) => (trial?.ok === true ? [trial.value] : [])),
-  ];
-  const poolBestLogicalWork = Math.min(...pool.map(workOf));
-  const poolBestExecMs = Math.min(...pool.map(timeOf));
-  const timeLimit = Math.max(
-    poolBestExecMs * MOST_EFFICIENT_TIME_RATIO,
-    poolBestExecMs + MOST_EFFICIENT_TIME_SLACK_MS,
-  );
-  return task.trials.map((trial): EfficiencyGrade => {
-    if (trial === null) return { kind: "unverified" };
-    if (!trial.ok) return { kind: "profile_failed", error: trial.error };
-    const work = trial.value;
+  const shared = [goldWork, ...task.pool];
+  const sharedWork = Math.min(...shared.map(workOf));
+  const sharedTime = Math.min(...shared.map(timeOf));
+  return (profile) => {
+    if (profile === null) return { kind: "unverified" };
+    if (!profile.ok) return { kind: "profile_failed", error: profile.error };
+    const work = profile.value;
+    const poolBestLogicalWork = Math.min(sharedWork, workOf(work));
+    const poolBestExecMs = Math.min(sharedTime, timeOf(work));
+    const timeLimit = Math.max(
+      poolBestExecMs * MOST_EFFICIENT_TIME_RATIO,
+      poolBestExecMs + MOST_EFFICIENT_TIME_SLACK_MS,
+    );
     return {
       kind: "profiled",
       work,
@@ -54,5 +55,5 @@ export function gradeTaskEfficiency(task: TaskProfiles): EfficiencyGrade[] {
         workOf(work) <= poolBestLogicalWork * MOST_EFFICIENT_WORK_RATIO &&
         timeOf(work) <= timeLimit,
     };
-  });
+  };
 }

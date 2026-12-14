@@ -34,6 +34,7 @@ const GATE_ERROR_CODES: Readonly<Record<GateError["code"], true>> = {
   sql_rejected: true,
   db_error: true,
   timeout: true,
+  gateway_fault: true,
 };
 
 // Quote any text a reader could mistake for SQL NULL, or that would break the column layout.

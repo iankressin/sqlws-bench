@@ -113,7 +113,7 @@ export interface SqlAstInfo {
   readonly hasLimit: boolean;
   readonly literals: readonly SqlLiteral[];
   readonly features: readonly SqlFeatureTag[];
-  readonly environmentReads?: readonly string[];
+  readonly environmentReads: readonly string[];
 }
 
 export interface SqlRejection {
@@ -190,7 +190,9 @@ export interface DatabaseAdmin {
 export interface ModelTokenUsage {
   readonly uncachedInputTokens: number;
   readonly cacheReadTokens: number;
+  // cacheWriteTokens counts 5-minute cache writes. One-hour writes cost more, so they count apart.
   readonly cacheWriteTokens: number;
+  readonly cacheWrite1hTokens: number;
   readonly reasoningTokens: number;
   readonly outputTokens: number;
   readonly requestCount: number;
@@ -203,7 +205,8 @@ export type GateSqlRequest = { readonly sql: string };
 
 type TrialDenial = "unknown_trial" | "trial_sealed" | "budget_exhausted" | "mode_forbidden";
 export interface GateError {
-  readonly code: TrialDenial | "bad_request" | "sql_rejected" | "db_error" | "timeout";
+  readonly code:
+    TrialDenial | "bad_request" | "sql_rejected" | "db_error" | "timeout" | "gateway_fault";
   readonly message: string;
 }
 

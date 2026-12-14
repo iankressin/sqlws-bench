@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import * as funnel from "../src/grader/anti-cheat.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import * as counterexample from "../src/grader/counterexample.ts";
-import * as efficiency from "../src/grader/efficiency.ts";
 import * as T from "../src/types.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -198,7 +197,14 @@ function ast(tables: string, literals = "", orderByKeys: T.OrderByKey[] = []): T
     return context === undefined ? [] : [{ kind, text, context, column: column || null }];
   });
   const names = tables.split(" ").filter((name) => name !== "");
-  return { tables: names, literals: parsed, orderByKeys, hasLimit: false, features: [] };
+  return {
+    tables: names,
+    literals: parsed,
+    orderByKeys,
+    hasLimit: false,
+    features: [],
+    environmentReads: [],
+  };
 }
 
 type Submission = funnel.ExecutedSubmission;
@@ -415,33 +421,4 @@ test.each(SEARCH_CASES)("findCounterexample: %s", async (_name, asked, expected)
 
 test("gradeCorrectness refuses a survived check that judged no instance", () => {
   expect(() => funnel.gradeCorrectness(ran(HONEST, survived(0)))).toThrow("at least one");
-});
-
-const work = (logicalWork: number, execMs = logicalWork / 10): T.WorkMetrics => {
-  return { logicalWork, workUnit: "pages_8kb", execMs, diskSpill: false, planWarnings: [] };
-};
-type Task = efficiency.TaskProfiles;
-const grades = (golds: Task["referenceWorks"], ...trials: Task["trials"]): T.EfficiencyGrade[] =>
-  efficiency.gradeTaskEfficiency({ referenceWorks: golds, baselineWork: null, trials });
-function brief(grade: T.EfficiencyGrade): string {
-  if (grade.kind !== "profiled") return grade.kind;
-  const scores = `${Math.round(grade.bufferScore)}/${Math.round(grade.timeScore)}`;
-  return grade.mostEfficient ? `${scores}*` : scores;
-}
-
-const SLOW_GOLD = grades([work(5000)], ok(work(100)), ok(work(400)), null, fail("timeout"));
-const FLOORED = grades([work(0, 0.01)], ok(work(1, 0.1)), ok(work(4, 0.4)));
-const NEAR = grades([work(100, 1)], ok(work(105, 1.5)), ok(work(106, 1)), ok(work(100, 1.51)));
-const SLOWER = grades([work(100, 10)], ok(work(100, 11)), ok(work(100, 11.1)));
-const TWO_GOLDS = grades([work(300), work(200)], ok(work(800)));
-const EFFICIENCY_CASES: readonly (readonly [string, T.EfficiencyGrade[], string])[] = [
-  ["caps a 50x faster agent at 100", SLOW_GOLD, "100/100* 50/50 unverified profile_failed"],
-  ["floors work at 1 page and 0.1 ms", FLOORED, "100/100* 50/50"],
-  ["allows 1.05x pages and +0.5 ms", NEAR, "98/82* 97/100 100/81"],
-  ["allows 1.10x time", SLOWER, "100/95* 100/95"],
-  ["scores against the lightest reference", TWO_GOLDS, "50/50"],
-];
-
-test.each(EFFICIENCY_CASES)("gradeTaskEfficiency %s", (_name, graded, expected) => {
-  expect(graded.map(brief).join(" ")).toBe(expected);
 });

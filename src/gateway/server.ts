@@ -117,7 +117,7 @@ function faultReply(error: Error): Response {
   const cause = error.cause instanceof Error ? `: ${error.cause.message}` : "";
   const reply: GateResponse<never> = {
     ok: false,
-    error: { code: "db_error", message: `Gateway fault: ${error.message}${cause}` },
+    error: { code: "gateway_fault", message: `Gateway fault: ${error.message}${cause}` },
   };
   return Response.json(reply, { status: 500 });
 }

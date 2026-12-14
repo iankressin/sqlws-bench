@@ -285,6 +285,7 @@ const GATE_CODES = {
   sql_rejected: true,
   db_error: true,
   timeout: true,
+  gateway_fault: true,
 } as const satisfies Choices<T.GateError["code"]>;
 const SUBMISSION_KINDS = {
   sealed: true,
@@ -338,6 +339,7 @@ function usageByModel(n: Node): T.UsageByModel {
     uncachedInputTokens: num(u, "uncachedInputTokens"),
     cacheReadTokens: num(u, "cacheReadTokens"),
     cacheWriteTokens: num(u, "cacheWriteTokens"),
+    cacheWrite1hTokens: num(u, "cacheWrite1hTokens"),
     reasoningTokens: num(u, "reasoningTokens"),
     outputTokens: num(u, "outputTokens"),
     requestCount: num(u, "requestCount"),

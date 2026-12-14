@@ -391,10 +391,10 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     };
     const rows = (dbId: string): T.CanonicalRow[] =>
       dbId === "defog_broker" ? [] : [[{ kind: "int", value: "1" }]];
+    const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
     const adapter: T.DialectAdapter = {
       dialect: "postgres",
-      parseAndValidateSelect: async () =>
-        ok({ tables: [], orderByKeys: [], hasLimit: false, literals: [], features: [] }),
+      parseAndValidateSelect: async () => ok({ ...none, hasLimit: false }),
       executeReadOnly: async (dbId, sql) =>
         sql.includes("consumer_div")
           ? { ok: false, error: { kind: "runtime", message: "boom" } }

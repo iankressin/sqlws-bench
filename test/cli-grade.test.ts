@@ -81,7 +81,14 @@ function fakeAdapter(probe: Probe): T.DialectAdapter {
         return Promise.resolve({ ok: false, error: { reason: "syntax", message: `near ${sql}` } });
       }
       const tables = query.tables ?? ["t"];
-      const ast = { tables, orderByKeys: [], hasLimit: false, literals: [], features: [] };
+      const ast = {
+        tables,
+        orderByKeys: [],
+        hasLimit: false,
+        literals: [],
+        features: [],
+        environmentReads: [],
+      };
       return Promise.resolve({ ok: true, value: ast });
     },
     introspectSchema: () => Promise.resolve(CATALOG),
@@ -207,7 +214,8 @@ async function grade(dir: string, compareRunDirs: readonly string[] = []) {
 async function graded(dir: string, compareRunDirs: readonly string[] = []) {
   const { probe, result } = await grade(dir, compareRunDirs);
   if (!result.ok) throw new Error(`gradeRun refused: ${result.error.kind}`);
-  return { probe, ...result.value };
+  const { kept, graded: timed } = result.value;
+  return { probe, timed, grades: [...kept, ...timed.map(({ grade }) => grade)] };
 }
 
 function bufferScores(grades: readonly T.GradeRecord[]): Readonly<Record<string, number | string>> {
@@ -257,7 +265,7 @@ describe("gradeRun", () => {
 
   test("pool best is the lightest untainted verified work, and profiling runs one at a time", async () => {
     const dir = await runDir("first", FIRST);
-    const { grades, probe, timings } = await graded(dir);
+    const { grades, probe, timed } = await graded(dir);
     expect(bufferScores(grades)).toEqual({
       a: 100,
       b: 50,
@@ -272,11 +280,8 @@ describe("gradeRun", () => {
     expect(new Set(probe.options.map((o) => `${o.warmupRuns}+${o.measuredRuns}`))).toEqual(
       new Set(["1+5"]),
     );
-    expect(timings.map((t) => [t.agent, t.funnelMs, t.profileMs > 0])).toContainEqual([
-      "lucky",
-      2,
-      false,
-    ]);
+    const lucky = timed.find(({ grade }) => grade.agent === "lucky")?.timing;
+    expect(lucky).toEqual({ funnelMs: 2, profileMs: 0 });
     expect(await readGradeRecords(path.join(dir, RunFiles.RUN_FILES.grades))).toEqual([...grades]);
   });
 

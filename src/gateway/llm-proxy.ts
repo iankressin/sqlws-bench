@@ -233,6 +233,7 @@ function addUsage(meter: WireMeter, { model, usage }: UsageReading): void {
     uncachedInputTokens: prior.uncachedInputTokens + usage.uncachedInputTokens,
     cacheReadTokens: prior.cacheReadTokens + usage.cacheReadTokens,
     cacheWriteTokens: prior.cacheWriteTokens + usage.cacheWriteTokens,
+    cacheWrite1hTokens: prior.cacheWrite1hTokens + usage.cacheWrite1hTokens,
     reasoningTokens: prior.reasoningTokens + usage.reasoningTokens,
     outputTokens: prior.outputTokens + usage.outputTokens,
     requestCount: prior.requestCount + usage.requestCount,

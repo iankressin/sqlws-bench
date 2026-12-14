@@ -65,6 +65,7 @@ const AST: T.SqlAstInfo = {
   hasLimit: false,
   literals: [LITERAL],
   features: [TAG],
+  environmentReads: [],
 };
 const REJECTED: T.SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
 const TIMEOUT: T.DbError = { kind: "timeout", message: "canceled after 30000 ms" };
@@ -95,7 +96,8 @@ const dialect: T.DialectAdapter = {
 
 const tokens = (parts: Partial<T.ModelTokenUsage>): T.ModelTokenUsage => {
   const none = { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  return { ...none, reasoningTokens: 0, outputTokens: 0, requestCount: 1, ...parts };
+  const zero = { ...none, cacheWrite1hTokens: 0, reasoningTokens: 0, outputTokens: 0 };
+  return { ...zero, requestCount: 1, ...parts };
 };
 const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
 const USAGE: T.UsageByModel = { m: tokens({ uncachedInputTokens: 1_000_000 }) };
@@ -192,7 +194,7 @@ const SNAPSHOT: T.RunConfigSnapshot = {
 const AGENT_TOML =
   'trial_timeout_ms = 1000\nquery_budget = 25\n[agents.a]\nkind = "cli"\nharness = "codex"\nprovider = "openai"\nmodel = "m"\n';
 const PRICE_TOML =
-  '[models.m]\ninput = 1\ncache_read = 2\ncache_write = 4\nreasoning = 8\noutput = 16\nas_of = "2026-12-11"\nsource = "https://x.test"\n';
+  '[models.m]\ninput = 1\ncache_read = 2\ncache_write = 4\ncache_write_1h = 32\nreasoning = 8\noutput = 16\nas_of = "2026-12-11"\nsource = "https://x.test"\n';
 const RAW_TOML = '[profiles.raw]\ndescription = "baseline"\n';
 const PRICES: config.PricingTable = config.parsePricingToml(PRICE_TOML);
 const BASES = { pricing: PRICE_TOML, agents: AGENT_TOML, profiles: RAW_TOML };
@@ -333,6 +335,7 @@ describe("config", () => {
     expect(cost({ m: tokens({ uncachedInputTokens: million }) })).toEqual(priced(1));
     expect(cost({ m: tokens({ cacheReadTokens: million }) })).toEqual(priced(2));
     expect(cost({ m: tokens({ cacheWriteTokens: million }) })).toEqual(priced(4));
+    expect(cost({ m: tokens({ cacheWrite1hTokens: million }) })).toEqual(priced(32));
     expect(cost({ m: tokens({ reasoningTokens: million }) })).toEqual(priced(8));
     expect(cost({ m: tokens({ outputTokens: million }) })).toEqual(priced(16));
     const dated = { "m-20251001": tokens({ outputTokens: million }), "m-2026-01-31": tokens({}) };
