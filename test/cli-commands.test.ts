@@ -15,6 +15,9 @@ const DB_ENV = {
   BENCH_PG_ADMIN_URL: "postgres://bench_admin:pw@127.0.0.1:1/postgres",
   BENCH_PG_READONLY_URL: "postgres://bench_ro:pw@127.0.0.1:1/postgres",
 };
+const SUBSCRIPTION_ENV = { ...DB_ENV, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-fake" };
+const NOT_CLAUDE_CODE =
+  "does not run Claude Code, the only harness a Claude subscription token may serve";
 const TEMPLATE_ENV = { GROK_URL: "u", GROK_SHA256: "s", AGY_URL: "u", AGY_SHA256: "s" };
 const SUBPROCESS_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TIMEOUT_MS = 20;
@@ -90,6 +93,8 @@ describe("refusals", () => {
       2,
       "env: ANTHROPIC_API_KEY: agent claude needs this key",
     ],
+    [["run", "--agents", "claude"], SUBSCRIPTION_ENV, 2, `agent claude ${NOT_CLAUDE_CODE}`],
+    [["run", "--agents", "claude-code,pi"], SUBSCRIPTION_ENV, 2, `agent pi ${NOT_CLAUDE_CODE}`],
     [["setup-sandboxes", "--agents", "nobody"], TEMPLATE_ENV, 2, "argv: --agents: expected one of"],
     [["setup-sandboxes"], TEMPLATE_ENV, 2, "env: HERMES_REF: expected the template build inputs"],
   ] as const)("%j exits %#", async (argv, env, code, message) => {
@@ -97,6 +102,15 @@ describe("refusals", () => {
     const result = await cli(argv, { env });
     expect(result.text).toContain(message);
     expect(result.code).toBe(code);
+  });
+
+  test("under a subscription token a Claude Code agent passes the credential check", async () => {
+    await writeTaskManifest(path.join(root, "data/tasks.jsonl"), [TASK]);
+    const reached = await cli(["run", "--agents", "claude-code"], { env: SUBSCRIPTION_ENV }).then(
+      (result) => result.text,
+      (error: unknown) => String(error),
+    );
+    expect(reached).toBe("Error: the test must not open a database");
   });
 
   test("run before prepare and report before grade say which command comes first", async () => {
@@ -120,6 +134,7 @@ describe("refusals", () => {
       templateDigest: "not used",
       harnessVersions: {},
       dbSettings: {},
+      anthropicCredential: null,
     });
     const ungraded = await cli(["report", "--run", "."], { rootDir: empty });
     expect(ungraded.text).toContain("has no grades; run sqlbench grade first");

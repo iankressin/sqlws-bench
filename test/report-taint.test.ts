@@ -29,6 +29,7 @@ const CONFIG: RunConfigSnapshot = {
   templateDigest: "sha256:dd",
   harnessVersions: {},
   dbSettings: {},
+  anthropicCredential: null,
 };
 
 interface Spec {

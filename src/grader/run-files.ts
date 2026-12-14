@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { AnthropicCredential } from "../types/gateway.ts";
 import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isRunId } from "../types.ts";
@@ -34,6 +35,10 @@ export const RUN_FILES = {
 } as const;
 
 const HARNESS_KINDS: Choices<HarnessSpec["kind"]> = { cli: true, "api-agent": true, cmd: true };
+const CREDENTIAL_KINDS: Choices<AnthropicCredential["kind"]> = {
+  api_key: true,
+  subscription: true,
+};
 
 function stringMap(n: Node): Readonly<Record<string, string>> {
   return Object.fromEntries(Object.keys(n.value).map((key) => [key, str(n, key)]));
@@ -89,6 +94,9 @@ function runConfig(n: Node): RunConfigSnapshot {
     templateDigest: str(n, "templateDigest"),
     harnessVersions: stringMap(child(n, "harnessVersions")),
     dbSettings: stringMap(child(n, "dbSettings")),
+    anthropicCredential: nullable(n, "anthropicCredential", (m, key) =>
+      oneOf(m, key, CREDENTIAL_KINDS),
+    ),
   };
 }
 

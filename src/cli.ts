@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import * as Config from "./config.ts";
+import { parseHostEnv, requireCredentials } from "./config/host-env.ts";
 import { createDownloader, createProcessRunner, readTaskManifest } from "./corpus/manifest.ts";
 import { prepareCorpus } from "./corpus/prepare.ts";
 import { loadScorerPairs } from "./corpus/scorer-cases.ts";
@@ -103,7 +104,7 @@ function pick<V extends { readonly name: string }>(
 }
 
 async function withDatabase<V>(cli: Cli, work: (db: Database) => Promise<V>): Promise<V> {
-  const { db } = Config.parseHostEnv(cli.env);
+  const { db } = parseHostEnv(cli.env);
   if (db === null) {
     const names = "BENCH_PG_ADMIN_URL and BENCH_PG_READONLY_URL";
     throw new Config.ConfigError(`env: ${names}: expected both database URLs, got neither`);
@@ -192,12 +193,8 @@ async function selectRun(command: Command<"run">, cli: Cli) {
   if (profile === undefined || firstPreset === undefined || firstTask === undefined) {
     throw new CommandError(`no task in ${TASKS_FILE} belongs to profile ${command.profile}`);
   }
-  const { providerKeys } = Config.parseHostEnv(cli.env);
-  const keyless = presets.find((preset) => providerKeys[preset.provider] === undefined);
-  if (keyless !== undefined) {
-    const variable = `${keyless.provider.toUpperCase()}_API_KEY`;
-    throw new Config.ConfigError(`env: ${variable}: agent ${keyless.name} needs this key`);
-  }
+  const { providerKeys } = parseHostEnv(cli.env);
+  requireCredentials(presets, providerKeys);
   const sandboxed = presets.some((preset) => preset.harness.kind !== "api-agent");
   const materialize = createAugmentationMaterializer(fsBundleReader);
   const { digestSha256: manifestSha256 } = manifest.value;
@@ -225,6 +222,7 @@ async function snapshotRun(
 ): Promise<RunConfigSnapshot> {
   const { profile, presets, first } = chosen;
   const { gatewayPort } = live;
+  const anthropic = presets.some((preset) => preset.provider === "anthropic");
   const startedAtIso = new Date().toISOString();
   const runId = `${startedAtIso.replace(/[:.]/g, "-")}-${command.profile}-${profile.name}`;
   if (!isRunId(runId) || !isTrialToken(DIGEST_TOKEN)) throw new Error(`bad run id ${runId}`);
@@ -249,6 +247,8 @@ async function snapshotRun(
     ...sbx,
     harnessVersions: versions.value,
     dbSettings: await readDbSettings(live.adapter, first.task.dbId),
+    // Only a run with an Anthropic agent spends the credential, so only such a run records its kind.
+    anthropicCredential: anthropic ? (chosen.providerKeys.anthropic?.kind ?? null) : null,
   };
 }
 

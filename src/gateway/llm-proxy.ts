@@ -11,6 +11,7 @@ import type { ProviderKeys } from "../types/gateway.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
+import { upstreamAuth } from "./upstream-auth.ts";
 
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
@@ -44,16 +45,6 @@ const FORWARDED_RESPONSE_HEADERS = new Set([
   "x-request-id",
 ]);
 const FORWARDED_RESPONSE_PREFIXES = ["anthropic-ratelimit-", "x-ratelimit-"];
-
-const bearer = (key: string): readonly [string, string] => ["authorization", `Bearer ${key}`];
-const AUTH_HEADER: Readonly<Record<ProviderId, (key: string) => readonly [string, string]>> = {
-  anthropic: (key) => ["x-api-key", key],
-  gemini: (key) => ["x-goog-api-key", key],
-  openai: bearer,
-  xai: bearer,
-  moonshot: bearer,
-  openrouter: bearer,
-};
 
 // metered forwards under the model guard, and usage_opt_in also turns on streamed usage. relayed
 // forwards a bodiless read, redacted strips the operator's identity, and a status answers a probe.
@@ -348,15 +339,18 @@ async function admit(deps: LlmProxyDeps, call: LlmCall): Promise<Result<Admitted
   return { ok: true, value: { handling, ...body.value } };
 }
 
-function upstreamRequest(call: LlmCall, key: string, body: string | null): Request {
+function upstreamRequest(
+  call: LlmCall,
+  auth: readonly (readonly [string, string])[],
+  body: string | null,
+): Request {
   const url = new URL(call.upstreamUrl);
   url.searchParams.delete(KEY_QUERY_PARAM);
   const headers = new Headers(call.request.headers);
   for (const name of [...CREDENTIAL_HEADERS, ...HOP_REQUEST_HEADERS]) headers.delete(name);
   // An identity body keeps the usage frames readable and the forwarded headers truthful.
   headers.set("accept-encoding", "identity");
-  const [authName, authValue] = AUTH_HEADER[call.provider](key);
-  headers.set(authName, authValue);
+  for (const [name, value] of auth) headers.set(name, value);
   return new Request(url, {
     method: call.request.method,
     headers,
@@ -440,9 +434,9 @@ async function redactedResponse(
 }
 
 export async function proxyLlmRequest(deps: LlmProxyDeps, call: LlmCall): Promise<Response> {
-  const key = deps.providerKeys[call.provider];
-  if (key === undefined) {
-    return denial("bad_request", `The gateway holds no API key for provider ${call.provider}.`);
+  const auth = upstreamAuth(deps.providerKeys, call.provider, call.request.headers);
+  if (auth === null) {
+    return denial("bad_request", `The gateway holds no credential for provider ${call.provider}.`);
   }
   const admitted = await admit(deps, call);
   if (!admitted.ok) return admitted.error;
@@ -451,7 +445,7 @@ export async function proxyLlmRequest(deps: LlmProxyDeps, call: LlmCall): Promis
   call.meter.intervals.push(interval);
   let upstream: Response;
   try {
-    upstream = await deps.fetch(upstreamRequest(call, key, body));
+    upstream = await deps.fetch(upstreamRequest(call, auth, body));
   } catch (error) {
     interval.endNs = deps.clock.nowNs();
     if (call.revoked.aborted) return sealedDenial();
