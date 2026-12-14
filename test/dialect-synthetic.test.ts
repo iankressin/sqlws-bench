@@ -47,6 +47,25 @@ const RULES = {
   span: ["ALTER TABLE %s ADD CHECK ((lo <= hi))"],
 };
 
+// grade has more labels than the catalog lists, so the generator knows none of them. No integer
+// the generator makes passes the CHECK of never.
+const GRADES = Array.from({ length: 25 }, (_, at) => `'g${at}'`).join(", ");
+const TYPED_SQL = `
+CREATE TYPE grade AS ENUM (${GRADES});
+CREATE DOMAIN tiny AS numeric(2,2);
+CREATE DOMAIN never AS integer CHECK (VALUE < 0);
+CREATE TABLE typed (id uuid PRIMARY KEY, at time NOT NULL, atz timetz NOT NULL,
+  span interval NOT NULL, host inet NOT NULL, net cidr NOT NULL, mac macaddr NOT NULL,
+  cost money NOT NULL, flags bit(5) NOT NULL, mask varbit(8) NOT NULL, raw bytea NOT NULL,
+  doc json NOT NULL, docb jsonb NOT NULL, tags varchar(64)[] NOT NULL, ids uuid[] NOT NULL,
+  times timetz[] NOT NULL, ints int4range NOT NULL, stamps tstzrange NOT NULL,
+  days datemultirange NOT NULL, level grade NOT NULL, share tiny NOT NULL,
+  rate numeric(5,4) NOT NULL, code varchar(3) NOT NULL, spot point NOT NULL);
+CREATE TABLE seen (at time, host inet);
+CREATE TABLE lenient (id integer PRIMARY KEY, n never);
+CREATE TABLE strict (id integer PRIMARY KEY, n never NOT NULL);
+`;
+
 const INTERVALS = [
   ..."1 day,24 hours,25 hours,1 mon,30 days,1 year,360 days,-1 day,-24 hours,0".split(","),
   ..."1 mon -1 hour,29 days 23 hours,-2 years 1 day,1 day -24 hours,0.5 seconds".split(","),
@@ -58,7 +77,7 @@ type Evaluator = Pick<T.DialectAdapter, "evalOnSyntheticInstance">;
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
-const DB = dbId("bench_rules");
+const [DB, TYPED] = [dbId("bench_rules"), dbId("bench_typed")];
 
 // "1,5 2,~ 3,Ab" is three rows. Digits make an integer cell, ~ is NULL, and the rest is text.
 function rowsOf(spec: string): T.CanonicalRow[] {
@@ -76,6 +95,7 @@ describe("synthetic instances on postgres:17", () => {
   let server: TestServer | null = null;
   let adapter: T.DialectAdapter | null = null;
   let catalog: T.SchemaCatalog | null = null;
+  let typed: T.SchemaCatalog | null = null;
 
   const live = (): T.DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
@@ -121,6 +141,8 @@ describe("synthetic instances on postgres:17", () => {
     await server.build(DB, FIXTURE_SQL);
     adapter = await createPostgresDialect(server);
     catalog = await adapter.introspectSchema(DB);
+    await server.build(TYPED, TYPED_SQL);
+    typed = await adapter.introspectSchema(TYPED);
   }, SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
@@ -229,6 +251,55 @@ describe("synthetic instances on postgres:17", () => {
     const sqls = ["SELECT id FROM indexed"];
     const result = await live().evalOnSyntheticInstance(instance, sqls, QUERY_TIMEOUT_MS);
     expect(result).toMatchObject({ ok: false, error: { kind } });
+  });
+
+  // What the queries read from rows loaded into one table of the typed database.
+  async function loaded(name: string, rows: readonly T.CanonicalRow[], sqls: readonly string[]) {
+    const found = typed?.tables.find((candidate) => candidate.name === name);
+    if (found === undefined) throw new Error(`no table ${name} in the typed catalog`);
+    const run = await live().evalOnSyntheticInstance(
+      [{ table: found, rows }],
+      sqls,
+      QUERY_TIMEOUT_MS,
+    );
+    if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
+    return run.value.map((result) =>
+      result.ok ? result.value.rows.map((row) => row.map(text)) : result.error,
+    );
+  }
+
+  test("every generated row of a table of uuid, time, network, bit, array and range columns loads", async () => {
+    if (typed === null) throw new Error("integration setup did not finish");
+    const gold = await parsed("SELECT * FROM typed");
+    const instances = generateInstances({ catalog: typed, golds: [gold], candidate: gold });
+    const generated = instances.map((instance) => String(instance[0]?.rows.length));
+    const kept: unknown[] = [];
+    for (const instance of instances) {
+      kept.push(
+        ...(await loaded("typed", instance[0]?.rows ?? [], ["SELECT count(*) FROM typed"])),
+      );
+    }
+    expect(kept).toEqual(generated.map((count) => [[count]]));
+    expect(generated).toContain("6");
+  });
+
+  // A cell that is a value of its column stays. Any other cell gets one sample per text, so equal
+  // cells stay equal. Where no sample fits, a nullable column takes NULL and the row of any other goes.
+  test("a cell that is no value of its column gets a sample, or NULL, or its row is left out", async () => {
+    const seen = rowsOf("08:30:00,same nope,same nope,other");
+    const counts = [
+      "SELECT count(*) FROM seen WHERE at = '08:30:00'",
+      "SELECT count(DISTINCT at), count(DISTINCT host) FROM seen",
+    ];
+    expect(await loaded("seen", seen, counts)).toEqual([[["1"]], [["2", "2"]]]);
+    const unfit = rowsOf("1,5 2,6");
+    expect(await loaded("lenient", unfit, ["SELECT * FROM lenient"])).toEqual([
+      [
+        ["1", null],
+        ["2", null],
+      ],
+    ]);
+    expect(await loaded("strict", unfit, ["SELECT * FROM strict"])).toEqual([[]]);
   });
 
   test("interval cells are equal exactly when PostgreSQL says the intervals are", async () => {

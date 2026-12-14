@@ -2,14 +2,14 @@ import { SQL } from "bun";
 import type {
   CanonicalRow,
   CanonicalTable,
-  CanonicalValue,
   DbError,
   Result,
   SyntheticInstance,
   SyntheticTable,
   TableSchema,
 } from "../../types.ts";
-import { withCanonicalTypes } from "./column-types.ts";
+import { cellText } from "./cells.ts";
+import { type ResolvedTypes, resolveColumnTypes } from "./column-types.ts";
 import type { CopySession } from "./copy.ts";
 import {
   type DbResult,
@@ -21,6 +21,7 @@ import {
   validateSelect,
 } from "./driver.ts";
 import { ruleStatements } from "./rules.ts";
+import { type PgTypes, sampleText, seedOf } from "./samples.ts";
 
 type TableResult = Result<CanonicalTable, DbError>;
 
@@ -36,31 +37,6 @@ const PIN_PLANNER_SQL = `SELECT pg_catalog.set_config(name, boot_val, true) FROM
 SELECT pg_catalog.set_config('max_parallel_workers_per_gather', '0', true),
   pg_catalog.set_config('jit', 'off', true), pg_catalog.set_config('cursor_tuple_fraction', '1', true)`;
 
-function paramText(value: CanonicalValue): string | null {
-  switch (value.kind) {
-    case "null":
-      return null;
-    case "bool":
-      return value.value ? "true" : "false";
-    case "float":
-      return String(value.value);
-    case "bytes":
-      return `\\x${value.value}`;
-    case "int":
-    case "decimal":
-    case "text":
-    case "date":
-    case "timestamp_utc":
-    case "json":
-      return value.value;
-  }
-}
-
-function placeholder(index: number, value: CanonicalValue, sqlType: string): string {
-  if (value.kind !== "timestamp_utc") return `$${index}::${sqlType}`;
-  return `(TIMESTAMPTZ 'epoch' + $${index}::bigint * INTERVAL '1 microsecond')::${sqlType}`;
-}
-
 const nameOf = (table: TableSchema): string =>
   `${quoteIdent(table.schema)}.${quoteIdent(table.name)}`;
 
@@ -75,16 +51,34 @@ function createTableSql(table: TableSchema): string {
   return `CREATE TABLE ${nameOf(table)} (${[...columns, ...key].join(", ")})`;
 }
 
-function insertSql(table: TableSchema, rows: readonly CanonicalRow[]): string {
-  const width = table.columns.length;
-  const tuples = rows.map((row, r) => {
-    const cells = row.map((value, c) =>
-      placeholder(r * width + c + 1, value, table.columns[c]?.sqlType ?? "text"),
-    );
-    return `(${cells.join(", ")})`;
+// Each cell arrives as text beside a sample of its column's type. A cell that is no value of the
+// type gives way to the sample, and where neither fits the column takes NULL.
+function insertSql(table: TableSchema): string {
+  const cells = table.columns.map(({ sqlType }, at) => {
+    const fits = (text: string): string =>
+      `WHEN pg_catalog.pg_input_is_valid(${text}, $2::json->>${at}) THEN (${text})::${sqlType}`;
+    return `CASE ${fits(`r.cells->>${2 * at}`)} ${fits(`r.cells->>${2 * at + 1}`)} END`;
   });
   const columns = table.columns.map((column) => quoteIdent(column.name)).join(", ");
-  return `INSERT INTO ${nameOf(table)} (${columns}) VALUES ${tuples.join(", ")}`;
+  return `INSERT INTO ${nameOf(table)} (${columns}) SELECT ${cells.join(", ")}
+    FROM pg_catalog.json_array_elements($1::json) WITH ORDINALITY AS r (cells, at) ORDER BY r.at`;
+}
+
+function insertParams(
+  table: TableSchema,
+  types: PgTypes,
+  rows: readonly CanonicalRow[],
+): [cells: string, columnTypes: string] {
+  const columnTypes = table.columns.map((column) => column.sqlType);
+  const cells = rows.map((row) =>
+    row.flatMap((value, at) => {
+      const given = cellText(value);
+      const sample =
+        given === null ? null : sampleText(types, columnTypes[at] ?? "", seedOf(given));
+      return [given, sample];
+    }),
+  );
+  return [JSON.stringify(cells), JSON.stringify(columnTypes)];
 }
 
 // Rolling back to the savepoint after every query also undoes any setting the query changed.
@@ -141,12 +135,14 @@ function canonicalOrder(rows: readonly CanonicalRow[]): { at: number; row: Canon
 
 // A row that breaks a rule of its table is one the source database could not hold, so it is left
 // out. The canonical order picks which rows stay, then they load in the order the instance gave.
-async function insertRows(conn: SQL, synthetic: SyntheticTable): Promise<boolean> {
+async function insertRows(conn: SQL, types: PgTypes, synthetic: SyntheticTable): Promise<boolean> {
   const { table, rows } = synthetic;
+  const insert = (subset: readonly CanonicalRow[]): Promise<unknown> =>
+    conn.unsafe(insertSql(table), insertParams(table, types, subset));
   const inserted = async (savepoint: string, subset: readonly CanonicalRow[]): Promise<boolean> => {
     await conn.unsafe(`SAVEPOINT ${savepoint}`);
     try {
-      await conn.unsafe(insertSql(table, subset), subset.flat().map(paramText));
+      await insert(subset);
       return true;
     } catch (error) {
       const sqlState = error instanceof SQL.PostgresError ? error.errno : undefined;
@@ -162,17 +158,15 @@ async function insertRows(conn: SQL, synthetic: SyntheticTable): Promise<boolean
   }
   await rollBack(conn, `ROLLBACK TO SAVEPOINT ${TABLE_SAVEPOINT}`);
   const survivors = rows.filter((_, at) => kept.has(at));
-  if (survivors.length > 0) {
-    await conn.unsafe(insertSql(table, survivors), survivors.flat().map(paramText));
-  }
+  if (survivors.length > 0) await insert(survivors);
   return false;
 }
 
 // Leaving a row out can orphan the rows that point at it. Once a table has lost a row, each
 // foreign key into it is declared, so those rows break a rule and are left out too.
-async function loadRows(conn: SQL, instance: SyntheticInstance): Promise<void> {
+async function loadRows(conn: SQL, { instance, types }: ResolvedTypes): Promise<void> {
   for (const synthetic of instance) {
-    const complete = await insertRows(conn, synthetic);
+    const complete = await insertRows(conn, types, synthetic);
     const keys = complete ? [] : foreignKeysInto(synthetic.table, instance);
     for (const key of keys) await conn.unsafe(key);
   }
@@ -223,10 +217,10 @@ export async function evalOnSyntheticInstance(
     timeoutMs,
     async (conn): DbResult<readonly TableResult[]> => {
       await enterCopy(conn, session, instance);
-      const canonical = await withCanonicalTypes(conn, instance);
-      if (!canonical.ok) return canonical;
-      await createTables(conn, canonical.value);
-      await loadRows(conn, canonical.value);
+      const resolved = await resolveColumnTypes(conn, instance);
+      if (!resolved.ok) return resolved;
+      await createTables(conn, resolved.value.instance);
+      await loadRows(conn, resolved.value);
       await conn.unsafe("SET TRANSACTION READ ONLY");
       const results: TableResult[] = [];
       for (const { sql, verdict } of checked) {
