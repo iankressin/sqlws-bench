@@ -20,12 +20,14 @@ import {
   trial,
   type Probe,
 } from "./grade-fixtures.ts";
+import type { GradeRecord } from "../src/types/grade.ts";
+import type { TrialRecord } from "../src/types/trial.ts";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-2a-grade-"));
 afterAll(() => rm(root, { recursive: true, force: true }));
 
 // manifestSha256 overrides the digest of the tasks.jsonl the run directory holds.
-async function runDir(run: string, trials: readonly T.TrialRecord[], manifestSha256?: string) {
+async function runDir(run: string, trials: readonly TrialRecord[], manifestSha256?: string) {
   const dir = path.join(root, run);
   const file = (name: keyof typeof RunFiles.RUN_FILES) => path.join(dir, RunFiles.RUN_FILES[name]);
   const manifest = await writeTaskManifest(file("tasks"), TASKS);
@@ -56,7 +58,7 @@ async function graded(dir: string, compareRunDirs: readonly string[] = []) {
   return { probe, timed, grades: [...kept, ...timed.map(({ grade }) => grade)] };
 }
 
-function bufferScores(grades: readonly T.GradeRecord[]): Readonly<Record<string, number | string>> {
+function bufferScores(grades: readonly GradeRecord[]): Readonly<Record<string, number | string>> {
   const scores = grades.map(({ agent, efficiency }) => {
     const score = efficiency.kind === "profiled" ? efficiency.bufferScore : efficiency.kind;
     return [agent, typeof score === "number" ? Math.round(score * 10) / 10 : score] as const;

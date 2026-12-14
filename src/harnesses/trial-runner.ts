@@ -13,6 +13,7 @@ import type { SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.
 import { isTrialToken } from "../types.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
+import type { HarnessExitInfo, TrialKey, TrialRecord } from "../types/trial.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
@@ -34,7 +35,7 @@ export interface TrialPorts {
   readonly harness: AgentHarness;
   readonly clock: T.Clock;
   readonly costOf: CostFn;
-  readonly append: (record: T.TrialRecord) => Promise<void>;
+  readonly append: (record: TrialRecord) => Promise<void>;
 }
 
 export interface TrialSettings {
@@ -46,7 +47,7 @@ export interface TrialSettings {
   readonly queryBudget: number;
   readonly maxConcurrency: number;
   readonly statsProvenance: T.StatsProvenance;
-  readonly completed: readonly T.TrialKey[];
+  readonly completed: readonly TrialKey[];
   readonly signal: AbortSignal;
 }
 
@@ -107,7 +108,7 @@ interface StagedTrial extends Trial {
 
 // TrialContext requires a sandbox handle, which the in-process api-agent never reads.
 const IN_PROCESS: SandboxHandle = { name: "in-process" };
-const ABORTED: T.HarnessExitInfo = { outcome: { kind: "aborted" }, cliReportedUsage: null };
+const ABORTED: HarnessExitInfo = { outcome: { kind: "aborted" }, cliReportedUsage: null };
 
 async function stage(
   job: TrialJob,
@@ -174,7 +175,7 @@ async function runRegistered(
   ]);
   const answerFileSql = answer.status === "fulfilled" ? answer.value : null;
   const ledger = await ports.gateway.finalizeTrial(token, { exitedAtNs, answerFileSql });
-  const record: T.TrialRecord = {
+  const record: TrialRecord = {
     runId: settings.runId,
     taskId: task.id,
     agent: preset.name,
@@ -231,7 +232,7 @@ export async function runTrials(
   jobs: readonly TrialJob[],
   ports: TrialPorts,
   settings: TrialSettings,
-): Promise<readonly T.TrialRecord[]> {
+): Promise<readonly TrialRecord[]> {
   const done = new Set(settings.completed.map((k) => resumeKey(k.agent, k.augmentation, k.taskId)));
   const pending = jobs.filter(
     (job) => !done.has(resumeKey(job.preset.name, job.profile.name, job.task.id)),
@@ -241,7 +242,7 @@ export async function runTrials(
     pending.map((job) => limit(() => runOne(job, ports, settings))),
   );
   const failures: unknown[] = [];
-  const records: T.TrialRecord[] = [];
+  const records: TrialRecord[] = [];
   for (const result of settled) {
     if (result.status === "fulfilled") records.push(result.value);
     else failures.push(result.reason);
@@ -254,7 +255,7 @@ export async function runTrials(
 
 // One appendFile per record keeps each line a single O_APPEND write. The chain keeps this
 // process's writes ordered, and a failed write rejects only its own caller.
-export function createTrialAppender(file: string): (record: T.TrialRecord) => Promise<void> {
+export function createTrialAppender(file: string): (record: TrialRecord) => Promise<void> {
   let tail: Promise<void> = Promise.resolve();
   return (record) => {
     const write = tail.then(() => appendFile(file, `${JSON.stringify(record)}\n`));

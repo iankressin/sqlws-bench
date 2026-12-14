@@ -9,7 +9,7 @@ import type {
   McpServerSpec,
 } from "./types/harness.ts";
 import { isJsonList, isJsonObject, type JsonObject } from "./types/json.ts";
-import { SNAPSHOT_SUFFIX } from "./types/usage.ts";
+import { SNAPSHOT_SUFFIX, type ModelTokenUsage, type UsageByModel } from "./types/usage.ts";
 import {
   ACCESS_MODES,
   API_STYLES,
@@ -17,6 +17,7 @@ import {
   EXECUTION_PROFILES,
   PROVIDER_IDS,
 } from "./types/members.ts";
+import type { TrialCost } from "./types/trial.ts";
 
 const AGENTS_FILE = "agents.toml";
 const PROFILES_FILE = "profiles.toml";
@@ -36,7 +37,7 @@ const TRACKS: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse",
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
 
-type Rates = Readonly<Record<Exclude<keyof T.ModelTokenUsage, "requestCount">, number>>;
+type Rates = Readonly<Record<Exclude<keyof ModelTokenUsage, "requestCount">, number>>;
 export type PricingTable = ReadonlyMap<string, Rates>;
 
 export interface AgentsConfig {
@@ -297,7 +298,7 @@ export function parsePricingToml(text: string): PricingTable {
   return finish(root, table);
 }
 
-export function computeCostUsd(usageByModel: T.UsageByModel, pricing: PricingTable): T.TrialCost {
+export function computeCostUsd(usageByModel: UsageByModel, pricing: PricingTable): TrialCost {
   const unpriced: string[] = [];
   let usdTimesMTok = 0;
   // Float addition is order-sensitive, so models are summed in sorted order.

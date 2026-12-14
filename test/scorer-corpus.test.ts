@@ -10,6 +10,7 @@ import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/post
 import { compareTables } from "../src/grader/compare.ts";
 import { findCounterexample } from "../src/grader/counterexample.ts";
 import * as T from "../src/types.ts";
+import type { CounterexampleWitness } from "../src/types/grade.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const CONTAINER = `sqlbench-test-2b-${process.pid}`;
@@ -77,7 +78,7 @@ type Verdict =
   | { readonly kind: "comparator"; readonly detail: string }
   | { readonly kind: "refuted"; readonly floor: boolean; readonly witness: Witness }
   | { readonly kind: "accepted" };
-type Witness = T.CounterexampleWitness;
+type Witness = CounterexampleWitness;
 type Judged<L> = { readonly audit: AuditCase<L>; readonly verdict: Verdict };
 
 interface Lab {

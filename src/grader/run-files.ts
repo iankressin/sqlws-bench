@@ -6,12 +6,14 @@ import { decodeGrades } from "../types/artifacts/grades.ts";
 import { decodeRunConfig } from "../types/artifacts/run-config.ts";
 import { decodeTaskManifest } from "../types/artifacts/tasks.ts";
 import { decodeTrials } from "../types/artifacts/trials.ts";
+import type { GradeRecord } from "../types/grade.ts";
+import type { TrialKey, TrialRecord } from "../types/trial.ts";
 
 interface RunArtifacts {
   readonly config: RunConfigSnapshot;
   readonly tasks: T.TaskManifest;
-  readonly trials: readonly T.TrialRecord[];
-  readonly grades: readonly T.GradeRecord[];
+  readonly trials: readonly TrialRecord[];
+  readonly grades: readonly GradeRecord[];
 }
 
 type RunFile = keyof RunArtifacts;
@@ -57,19 +59,19 @@ export async function writeRunConfig(file: string, config: RunConfigSnapshot): P
   await Bun.write(file, `${JSON.stringify(config, null, 2)}\n`);
 }
 
-const gradeLines = (grades: readonly T.GradeRecord[]): string =>
+const gradeLines = (grades: readonly GradeRecord[]): string =>
   grades.map((grade) => `${JSON.stringify(grade)}\n`).join("");
 
 export async function writeGradeRecords(
   file: string,
-  grades: readonly T.GradeRecord[],
+  grades: readonly GradeRecord[],
 ): Promise<void> {
   await Bun.write(file, gradeLines(grades));
 }
 
 export async function appendGradeRecords(
   file: string,
-  grades: readonly T.GradeRecord[],
+  grades: readonly GradeRecord[],
 ): Promise<void> {
   await appendFile(file, gradeLines(grades));
 }
@@ -111,7 +113,7 @@ function sameSetup(a: RunConfigSnapshot, b: RunConfigSnapshot): boolean {
 // run keeps its first snapshot, and completed lists the trials it already holds.
 export async function openRunDir(
   opening: RunOpening,
-): Promise<T.Result<{ dir: string; runId: T.RunId; completed: readonly T.TrialKey[] }, string>> {
+): Promise<T.Result<{ dir: string; runId: T.RunId; completed: readonly TrialKey[] }, string>> {
   const { resumeDir, fresh } = opening;
   if (resumeDir === null) {
     const dir = path.join(opening.runsDir, fresh.runId);

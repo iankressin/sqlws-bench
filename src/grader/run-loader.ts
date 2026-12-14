@@ -1,8 +1,9 @@
 import path from "node:path";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
-import { isTainted, trialKeyText } from "../types/trial.ts";
+import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { readRunFile, RUN_FILES, type RunFileError } from "./run-files.ts";
+import type { GradeRecord } from "../types/grade.ts";
 
 export interface GradeConfig {
   readonly adapter: T.DialectAdapter;
@@ -23,7 +24,7 @@ export interface GradeRunError {
 
 export interface TaskGroup {
   readonly task: T.TaskSpec;
-  readonly trials: T.TrialRecord[];
+  readonly trials: TrialRecord[];
 }
 
 interface LoadedRun {
@@ -38,8 +39,8 @@ const refuse = (kind: GradeRunError["kind"], message: string): T.Result<never, G
 
 interface GradedRun {
   readonly config: RunConfigSnapshot;
-  readonly trials: readonly T.TrialRecord[];
-  readonly grades: readonly T.GradeRecord[];
+  readonly trials: readonly TrialRecord[];
+  readonly grades: readonly GradeRecord[];
 }
 
 export async function readGradedRun(dir: string): Promise<T.Result<GradedRun, GradeRunError>> {

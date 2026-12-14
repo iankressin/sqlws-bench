@@ -7,7 +7,6 @@ import {
   type ReportInputError,
   type ReportStats,
 } from "../src/report/stats.ts";
-import type * as T from "../src/types.ts";
 import {
   COINCIDENTAL,
   CONFIG,
@@ -26,6 +25,8 @@ import {
   summaryOf,
   work,
 } from "./report-fixtures.ts";
+import type { EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
+import type { TrialCost, TrialRecord } from "../src/types/trial.ts";
 
 describe("stats", () => {
   test("funnel rates share the all-trials denominator", () => {
@@ -39,7 +40,7 @@ describe("stats", () => {
   });
 
   test("efficiency rollups average every eligible trial and score failures as 0", () => {
-    const efficiencies: readonly T.EfficiencyGrade[] = [
+    const efficiencies: readonly EfficiencyGrade[] = [
       profiled(10, 100, { mostEfficient: true }),
       profiled(40, 50),
       { kind: "unverified" },
@@ -81,7 +82,7 @@ describe("stats", () => {
   test("join rejects trials and grades that do not pair one to one", () => {
     const one = graded({ task: "t1" });
     const two = graded({ task: "t2" });
-    type Case = [T.TrialRecord[], T.GradeRecord[], ReportInputError["kind"], GradedTrial];
+    type Case = [TrialRecord[], GradeRecord[], ReportInputError["kind"], GradedTrial];
     const cases: readonly Case[] = [
       [[one.trial, two.trial], [one.grade], "ungraded_trial", two],
       [[one.trial], [one.grade, two.grade], "orphan_grade", two],
@@ -118,7 +119,7 @@ describe("leaderboards and deltas", () => {
   });
 
   test("an unpriced trial blanks its entry cost and is listed by model", () => {
-    const unpriced: T.TrialCost = { kind: "unpriced", models: ["mystery-model"] };
+    const unpriced: TrialCost = { kind: "unpriced", models: ["mystery-model"] };
     const markdown = renderMarkdown(report([graded({}), graded({ task: "t2", cost: unpriced })]));
     const leaderboard = "Main leaderboard (wire_verified)";
     expect(cell(markdown, leaderboard, "claude@raw", "Mean Cost ($)")).toBe("unpriced (1)");
@@ -257,7 +258,7 @@ describe("rendering", () => {
   });
 
   test("the Pareto chart marks only entries no other entry dominates", () => {
-    const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
+    const priced = (usd: number): TrialCost => ({ kind: "priced", usd });
     const points = [
       graded({ agent: "accurate", cost: priced(0.01) }),
       graded({ agent: "dominated", cost: priced(0.02), correctness: EXEC_ERROR }),

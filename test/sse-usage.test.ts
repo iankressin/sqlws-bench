@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createUsageParser } from "../src/gateway/sse-usage.ts";
-import type * as T from "../src/types.ts";
+import type { UsageByModel } from "../src/types/usage.ts";
 
 const SSE = "text/event-stream";
 const JSON_BODY = "application/json";
@@ -23,7 +23,7 @@ const BAD_COUNTS = `{"type":"message","model":"${HAIKU}","content":[],"usage":{"
 const A_CRLF = (A_START + A_END).replaceAll("\n", "\r\n");
 const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 
-function usageRows(byModel: T.UsageByModel): readonly (readonly (string | number)[])[] {
+function usageRows(byModel: UsageByModel): readonly (readonly (string | number)[])[] {
   return Object.entries(byModel).map(([model, usage]) => {
     const { uncachedInputTokens: fresh, cacheReadTokens: read, cacheWriteTokens: written } = usage;
     const { reasoningTokens: thought, outputTokens: out, requestCount: calls } = usage;

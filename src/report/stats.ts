@@ -1,8 +1,9 @@
 import type * as T from "../types.ts";
 import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
-import { isTainted, trialKeyText } from "../types/trial.ts";
+import { isTainted, trialKeyText, type TrialKey, type TrialRecord } from "../types/trial.ts";
 import { charged, TAINTED } from "./taint.ts";
+import type { Correctness, EfficiencyGrade, GradeRecord } from "../types/grade.ts";
 
 const RAW_AUGMENTATION = "raw";
 const MIN_LOGICAL_WORK = 1;
@@ -11,11 +12,11 @@ const P90_PERCENT = 90;
 const PERCENT_SCALE = 100;
 
 type NonEmpty<Item> = readonly [Item, ...Item[]];
-type Profiled = Extract<T.EfficiencyGrade, { readonly kind: "profiled" }>;
+type Profiled = Extract<EfficiencyGrade, { readonly kind: "profiled" }>;
 
 export interface GradedTrial {
-  readonly trial: T.TrialRecord;
-  readonly grade: T.GradeRecord;
+  readonly trial: TrialRecord;
+  readonly grade: GradeRecord;
 }
 
 export type CohortCost =
@@ -97,10 +98,10 @@ export interface ReportStats {
 
 export interface ReportInputError {
   readonly kind: "duplicate_trial" | "duplicate_grade" | "ungraded_trial" | "orphan_grade";
-  readonly key: T.TrialKey;
+  readonly key: TrialKey;
 }
 
-type Stage = T.Correctness["stage"];
+type Stage = Correctness["stage"];
 type Ranks<Key extends string> = Readonly<Record<Key, number>>;
 const FUNNEL: Ranks<Stage> = { none: 0, submitted: 1, exec_valid: 2, strict_ex: 3, verified_ex: 4 };
 const TRACK_ORDER: Ranks<T.TrackId> = { functional: 1, dirty_schema: 2, warehouse: 3, optimize: 4 };
@@ -151,23 +152,23 @@ function percentile(values: NonEmpty<number>, percent: number): number {
   return sorted[rank - 1] ?? values[0];
 }
 
-export function entryLabel(key: T.TrialKey): string {
+export function entryLabel(key: TrialKey): string {
   return `${key.agent}@${key.augmentation}`;
 }
 
 function inputError(
   kind: ReportInputError["kind"],
-  key: T.TrialKey,
+  key: TrialKey,
 ): T.Result<never, ReportInputError> {
   const { runId, taskId, agent, augmentation } = key;
   return { ok: false, error: { kind, key: { runId, taskId, agent, augmentation } } };
 }
 
 function joinTrials(
-  trials: readonly T.TrialRecord[],
-  grades: readonly T.GradeRecord[],
+  trials: readonly TrialRecord[],
+  grades: readonly GradeRecord[],
 ): T.Result<readonly GradedTrial[], ReportInputError> {
-  const gradeByKey = new Map<string, T.GradeRecord>();
+  const gradeByKey = new Map<string, GradeRecord>();
   for (const grade of grades) {
     if (gradeByKey.has(trialKeyText(grade))) return inputError("duplicate_grade", grade);
     gradeByKey.set(trialKeyText(grade), grade);
@@ -185,16 +186,16 @@ function joinTrials(
   return { ok: true, value: sortedKeys.flatMap((key) => joined.get(key) ?? []) };
 }
 
-function reached(correctness: T.Correctness, stage: Stage): boolean {
+function reached(correctness: Correctness, stage: Stage): boolean {
   return FUNNEL[correctness.stage] >= FUNNEL[stage];
 }
 
-function isRelaxedEx(correctness: T.Correctness): boolean {
+function isRelaxedEx(correctness: Correctness): boolean {
   if (reached(correctness, "strict_ex")) return true;
   return correctness.stage === "exec_valid" && correctness.relaxedEx;
 }
 
-function isCoincidentalFp(correctness: T.Correctness): boolean {
+function isCoincidentalFp(correctness: Correctness): boolean {
   return correctness.stage === "strict_ex" && correctness.error === "coincidental_fp";
 }
 
@@ -221,7 +222,7 @@ function floorWork(logicalWork: number): number {
 }
 
 // An incorrect or unprofiled optimize submission counts as 1.0x so failures still weigh in.
-function baselineSpeedup(efficiency: T.EfficiencyGrade): number {
+function baselineSpeedup(efficiency: EfficiencyGrade): number {
   if (efficiency.kind !== "profiled" || efficiency.baselineWork === null) return 1;
   return floorWork(efficiency.baselineWork.logicalWork) / floorWork(efficiency.work.logicalWork);
 }
@@ -263,7 +264,7 @@ function cohortCost(cohort: NonEmpty<GradedTrial>, verifiedCount: number): Cohor
 
 function summarize(cohort: NonEmpty<GradedTrial>): Summary {
   const count = (test: (graded: GradedTrial) => boolean): number => cohort.filter(test).length;
-  const share = (test: (correctness: T.Correctness) => boolean): number =>
+  const share = (test: (correctness: Correctness) => boolean): number =>
     count(({ grade }) => test(grade.correctness)) / cohort.length;
   const verifiedCount = count(({ grade }) => grade.correctness.stage === "verified_ex");
   return {
@@ -408,8 +409,8 @@ function errorCategories({ trial, grade }: GradedTrial): readonly string[] {
 
 export function buildReportStats(
   config: RunConfigSnapshot,
-  trials: readonly T.TrialRecord[],
-  grades: readonly T.GradeRecord[],
+  trials: readonly TrialRecord[],
+  grades: readonly GradeRecord[],
 ): T.Result<ReportStats, ReportInputError> {
   const joined = joinTrials(trials, grades);
   if (!joined.ok) return joined;

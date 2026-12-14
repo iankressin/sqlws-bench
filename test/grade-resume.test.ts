@@ -6,6 +6,8 @@ import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { gradeRun } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import * as T from "../src/types.ts";
+import type { GradeRecord } from "../src/types/grade.ts";
+import type { TrialRecord } from "../src/types/trial.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -76,7 +78,7 @@ function task(id: string, gold: string): T.TaskSpec {
   };
 }
 
-function trial(agent: string, taskId: string, sql: string): T.TrialRecord {
+function trial(agent: string, taskId: string, sql: string): TrialRecord {
   return {
     runId: RUN,
     taskId: brand(T.isTaskId, taskId),
@@ -109,7 +111,7 @@ const TRIALS = [
 const root = await mkdtemp(path.join(os.tmpdir(), "sqlbench-3d-resume-"));
 afterAll(() => rm(root, { recursive: true, force: true }));
 
-async function gradesOnDisk(): Promise<readonly T.GradeRecord[]> {
+async function gradesOnDisk(): Promise<readonly GradeRecord[]> {
   const read = await RunFiles.readRunFile(root, "grades");
   return read.ok ? read.value : [];
 }

@@ -1,6 +1,12 @@
-import type * as T from "../types.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
-import { addTokenBuckets, NO_USAGE, type TokenBuckets, tokenCount } from "../types/usage.ts";
+import {
+  addTokenBuckets,
+  NO_USAGE,
+  type TokenBuckets,
+  tokenCount,
+  type ModelTokenUsage,
+  type UsageByModel,
+} from "../types/usage.ts";
 
 const MAX_STREAM_LINE_CHARS = 4 * 1024 * 1024;
 
@@ -116,8 +122,8 @@ export const piFrames: FrameReader = (event, line, presetModel) => {
 
 // Model names come from agent-controlled stream output, so a plain object would let
 // "__proto__" or "constructor" hit inherited members instead of own keys.
-function sumFrames(frames: Iterable<UsageFrame>): T.UsageByModel {
-  const totals = new Map<string, T.ModelTokenUsage>();
+function sumFrames(frames: Iterable<UsageFrame>): UsageByModel {
+  const totals = new Map<string, ModelTokenUsage>();
   for (const { model, tokens } of frames) {
     const prior = totals.get(model) ?? NO_USAGE;
     totals.set(model, addTokenBuckets(prior, { ...tokens, requestCount: 1 }));
@@ -144,7 +150,7 @@ export function createUsageReader(read: FrameReader, presetModel: string) {
       if (pending.length > MAX_STREAM_LINE_CHARS) pending = "";
       for (const raw of lines) take(raw);
     },
-    finish: (): T.UsageByModel | null => {
+    finish: (): UsageByModel | null => {
       take(pending + decoder.decode());
       return frames.size === 0 ? null : sumFrames(frames.values());
     },

@@ -3,6 +3,9 @@ import type * as T from "../src/types.ts";
 import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isRunId, isTaskId } from "../src/types.ts";
+import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
+import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
+import type { HarnessExitInfo, TrialCost, TrialRecord } from "../src/types/trial.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -11,27 +14,27 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 
 const RUN = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
 const EMPTY: T.CanonicalTable = { columns: [], rows: [] };
-export const VERIFIED: T.Correctness = { stage: "verified_ex" };
-export const COINCIDENTAL: T.Correctness = {
+export const VERIFIED: Correctness = { stage: "verified_ex" };
+export const COINCIDENTAL: Correctness = {
   stage: "strict_ex",
   error: "coincidental_fp",
   witness: { instance: [], gold: EMPTY, candidate: { ok: true, value: EMPTY } },
 };
-export const HARDCODED: T.Correctness = { stage: "strict_ex", error: "hardcoded_literal" };
-export const RELAXED: T.Correctness = {
+export const HARDCODED: Correctness = { stage: "strict_ex", error: "hardcoded_literal" };
+export const RELAXED: Correctness = {
   stage: "exec_valid",
   error: "column_mismatch",
   relaxedEx: true,
 };
-export const DUPLICATES: T.Correctness = {
+export const DUPLICATES: Correctness = {
   stage: "exec_valid",
   error: "duplicate_rows",
   relaxedEx: false,
 };
-export const EXEC_ERROR: T.Correctness = { stage: "submitted", error: "exec_error" };
-export const NO_SUBMISSION: T.Correctness = { stage: "none", error: "no_submission" };
+export const EXEC_ERROR: Correctness = { stage: "submitted", error: "exec_error" };
+export const NO_SUBMISSION: Correctness = { stage: "none", error: "no_submission" };
 
-type Profiled = Extract<T.EfficiencyGrade, { readonly kind: "profiled" }>;
+type Profiled = Extract<EfficiencyGrade, { readonly kind: "profiled" }>;
 
 interface Spec {
   readonly agent: string;
@@ -39,15 +42,15 @@ interface Spec {
   readonly task: string;
   readonly track: T.TrackId;
   readonly tags: readonly T.SqlFeatureTag[];
-  readonly correctness: T.Correctness;
-  readonly efficiency: T.EfficiencyGrade;
-  readonly cost: T.TrialCost;
+  readonly correctness: Correctness;
+  readonly efficiency: EfficiencyGrade;
+  readonly cost: TrialCost;
   readonly ttfqMs: number;
   readonly ttfsMs: number | null;
   readonly provenance: T.StatsProvenance;
   readonly sql: string;
   readonly detail: string | null;
-  readonly taint: readonly T.TaintReason[];
+  readonly taint: readonly TaintReason[];
 }
 
 const DEFAULTS: Spec = {
@@ -71,7 +74,7 @@ export function graded(overrides: Partial<Spec>): GradedTrial {
   const spec = { ...DEFAULTS, ...overrides };
   const taskId = brand(isTaskId, spec.task);
   const key = { runId: RUN, taskId, agent: spec.agent, augmentation: spec.aug };
-  const ledger: T.TrialLedger = {
+  const ledger: TrialLedger = {
     usageByModel: {},
     trajectory: [],
     ttfsMs: spec.ttfsMs,
@@ -81,7 +84,7 @@ export function graded(overrides: Partial<Spec>): GradedTrial {
     submission: { kind: "sealed", sql: spec.sql },
     taintReasons: spec.taint,
   };
-  const exit: T.HarnessExitInfo = {
+  const exit: HarnessExitInfo = {
     outcome: { kind: "exited", exitCode: 0 },
     cliReportedUsage: null,
   };
@@ -140,8 +143,8 @@ export const CONFIG: RunConfigSnapshot = {
 };
 
 export function joined(
-  trials: readonly T.TrialRecord[],
-  grades: readonly T.GradeRecord[],
+  trials: readonly TrialRecord[],
+  grades: readonly GradeRecord[],
   config = CONFIG,
 ): ReportStats {
   const result = buildReportStats(config, trials, grades);

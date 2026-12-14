@@ -1,6 +1,5 @@
-import type { ModelTokenUsage } from "../types.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
-import { type TokenBuckets, tokenCount } from "../types/usage.ts";
+import { type TokenBuckets, tokenCount, type ModelTokenUsage } from "../types/usage.ts";
 
 const MAX_BUFFERED_CHARS = 8 * 1024 * 1024;
 const EVENT_STREAM = "text/event-stream";

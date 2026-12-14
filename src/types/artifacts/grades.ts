@@ -18,9 +18,10 @@ import {
   text,
 } from "../json.ts";
 import { DIFFICULTIES, SQL_FEATURE_TAGS, TRACK_IDS } from "../members.ts";
+import type { Correctness, CounterexampleWitness, EfficiencyGrade, GradeRecord } from "../grade.ts";
 
-type FailedStage = Exclude<T.Correctness["stage"], "verified_ex">;
-type ErrorAt<S extends FailedStage> = Extract<T.Correctness, { readonly stage: S }>["error"];
+type FailedStage = Exclude<Correctness["stage"], "verified_ex">;
+type ErrorAt<S extends FailedStage> = Extract<Correctness, { readonly stage: S }>["error"];
 
 const VALUE_KINDS: Choices<T.CanonicalValue["kind"]> = {
   null: true,
@@ -41,7 +42,7 @@ const DB_ERROR_KINDS: Choices<T.DbError["kind"]> = {
   runtime: true,
   rejected: true,
 };
-const STAGES: Choices<T.Correctness["stage"]> = {
+const STAGES: Choices<Correctness["stage"]> = {
   none: true,
   submitted: true,
   exec_valid: true,
@@ -65,7 +66,7 @@ const STRICT_ERRORS: Choices<ErrorAt<"strict_ex">> = {
   unchecked: true,
   coincidental_fp: true,
 };
-const EFFICIENCY_KINDS: Choices<T.EfficiencyGrade["kind"]> = {
+const EFFICIENCY_KINDS: Choices<EfficiencyGrade["kind"]> = {
   ineligible: true,
   unverified: true,
   profile_failed: true,
@@ -159,7 +160,7 @@ function syntheticTable(value: unknown, where: string): T.SyntheticTable {
   return { table: tableSchema(child(n, "table")), rows: list(n, "rows", canonicalRow) };
 }
 
-function witness(n: Node): T.CounterexampleWitness {
+function witness(n: Node): CounterexampleWitness {
   const candidate = child(n, "candidate");
   return {
     instance: list(n, "instance", syntheticTable),
@@ -170,7 +171,7 @@ function witness(n: Node): T.CounterexampleWitness {
   };
 }
 
-function correctness(n: Node): T.Correctness {
+function correctness(n: Node): Correctness {
   const stage = oneOf(n, "stage", STAGES);
   switch (stage) {
     case "none":
@@ -199,7 +200,7 @@ function workMetrics(n: Node): T.WorkMetrics {
   };
 }
 
-function efficiency(n: Node): T.EfficiencyGrade {
+function efficiency(n: Node): EfficiencyGrade {
   const kind = oneOf(n, "kind", EFFICIENCY_KINDS);
   switch (kind) {
     case "ineligible":
@@ -222,7 +223,7 @@ function efficiency(n: Node): T.EfficiencyGrade {
   }
 }
 
-function gradeRecord(n: Node): T.GradeRecord {
+function gradeRecord(n: Node): GradeRecord {
   const runId = str(n, "runId");
   const taskId = str(n, "taskId");
   if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
@@ -244,4 +245,4 @@ function gradeRecord(n: Node): T.GradeRecord {
 export const decodeGrades = (
   source: string,
   where: string,
-): T.Result<readonly T.GradeRecord[], string> => jsonLines(source, where, gradeRecord);
+): T.Result<readonly GradeRecord[], string> => jsonLines(source, where, gradeRecord);

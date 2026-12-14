@@ -2,7 +2,6 @@ import type {
   CanonicalRow,
   CanonicalTable,
   CanonicalValue,
-  CounterexampleWitness,
   DbError,
   DialectAdapter,
   Result,
@@ -12,6 +11,7 @@ import type {
 } from "../types.ts";
 import { compareTables } from "./compare.ts";
 import { instancesOf, namedTables, type ParsedQuery, tablesToFill } from "./synthetic-instances.ts";
+import type { CounterexampleWitness } from "../types/grade.ts";
 
 const SYNTHETIC_EVAL_TIMEOUT_MS = 10_000;
 // Bounds the extra calls on one diverging instance. With the stored order and the reverse, four

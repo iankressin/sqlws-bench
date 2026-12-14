@@ -16,6 +16,9 @@ import {
   text,
 } from "../json.ts";
 import { GATE_ENDPOINTS, GATE_ERROR_CODES } from "../members.ts";
+import type { DbCallEntry, Submission, TaintReason, TrialLedger } from "../ledger.ts";
+import type { HarnessExitInfo, TrialCost, TrialRecord } from "../trial.ts";
+import type { ModelTokenUsage, UsageByModel } from "../usage.ts";
 
 const STATS_PROVENANCE = {
   wire_verified: true,
@@ -30,15 +33,15 @@ const SUBMISSION_KINDS = {
   sealed: true,
   answer_file: true,
   none: true,
-} as const satisfies Choices<T.Submission["kind"]>;
+} as const satisfies Choices<Submission["kind"]>;
 const TAINT_KINDS = {
   unauthorized_model: true,
   blocked_egress: true,
-} as const satisfies Choices<T.TaintReason["kind"]>;
-const COST_KINDS = { priced: true, unpriced: true } as const satisfies Choices<T.TrialCost["kind"]>;
+} as const satisfies Choices<TaintReason["kind"]>;
+const COST_KINDS = { priced: true, unpriced: true } as const satisfies Choices<TrialCost["kind"]>;
 
-function usageByModel(n: Node): T.UsageByModel {
-  const usage = (u: Node): T.ModelTokenUsage => ({
+function usageByModel(n: Node): UsageByModel {
+  const usage = (u: Node): ModelTokenUsage => ({
     uncachedInputTokens: num(u, "uncachedInputTokens"),
     cacheReadTokens: num(u, "cacheReadTokens"),
     cacheWriteTokens: num(u, "cacheWriteTokens"),
@@ -50,7 +53,7 @@ function usageByModel(n: Node): T.UsageByModel {
   return Object.fromEntries(Object.keys(n.value).map((model) => [model, usage(child(n, model))]));
 }
 
-function harnessExit(n: Node): T.HarnessExitInfo {
+function harnessExit(n: Node): HarnessExitInfo {
   const outcome = child(n, "outcome");
   const kind = oneOf(outcome, "kind", OUTCOME_KINDS);
   return {
@@ -59,7 +62,7 @@ function harnessExit(n: Node): T.HarnessExitInfo {
   };
 }
 
-function dbCall(n: Node): T.DbCallEntry {
+function dbCall(n: Node): DbCallEntry {
   return {
     offsetMs: num(n, "offsetMs"),
     endpoint: oneOf(n, "endpoint", GATE_ENDPOINTS),
@@ -73,7 +76,7 @@ function dbCall(n: Node): T.DbCallEntry {
   };
 }
 
-function ledger(n: Node): T.TrialLedger {
+function ledger(n: Node): TrialLedger {
   const sub = child(n, "submission");
   const kind = oneOf(sub, "kind", SUBMISSION_KINDS);
   const nodes = <V>(key: string, read: (item: Node) => V): readonly V[] =>
@@ -93,12 +96,12 @@ function ledger(n: Node): T.TrialLedger {
   };
 }
 
-function trialCost(n: Node): T.TrialCost {
+function trialCost(n: Node): TrialCost {
   if (oneOf(n, "kind", COST_KINDS) === "priced") return { kind: "priced", usd: num(n, "usd") };
   return { kind: "unpriced", models: list(n, "models", text) };
 }
 
-function trialRecord(n: Node): T.TrialRecord {
+function trialRecord(n: Node): TrialRecord {
   const runId = str(n, "runId");
   const taskId = str(n, "taskId");
   if (!isRunId(runId)) return fail(`${n.where}.runId`, "expected a run id");
@@ -119,4 +122,4 @@ function trialRecord(n: Node): T.TrialRecord {
 export const decodeTrials = (
   source: string,
   where: string,
-): T.Result<readonly T.TrialRecord[], string> => jsonLines(source, where, trialRecord);
+): T.Result<readonly TrialRecord[], string> => jsonLines(source, where, trialRecord);

@@ -1,18 +1,13 @@
 import type {
   CanonicalValue,
   Clock,
-  DbCallEntry,
   DbError,
   DialectAdapter,
   DialectId,
   ExecCaps,
   ExplainResult,
-  GateEndpoint,
-  GateError,
   Result,
   SqlRejection,
-  Submission,
-  TrialLedger,
 } from "../types.ts";
 import type {
   GateQueryData,
@@ -22,6 +17,13 @@ import type {
   TrialRegistration,
 } from "../types/gateway.ts";
 import { decodeJson, isJsonObject } from "../types/json.ts";
+import type {
+  DbCallEntry,
+  GateEndpoint,
+  GateError,
+  Submission,
+  TrialLedger,
+} from "../types/ledger.ts";
 
 const NS_PER_MS = 1_000_000;
 const MICROS_PER_MS = 1_000n;

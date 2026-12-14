@@ -5,6 +5,7 @@ import path from "node:path";
 import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import { instancesOf } from "../src/grader/synthetic-instances.ts";
 import * as T from "../src/types.ts";
+import type { GradeRecord } from "../src/types/grade.ts";
 
 const NAMES = ["Aaron Appindangoye", "Abdelaziz Barrada", "Abdou Diallo", "Abel Hernandez"];
 const MORE_NAMES = ["Adam Lallana", "Adrian Mariappa", "Alan Dzagoev", "Alex Song"];
@@ -85,7 +86,7 @@ test("a stored witness keeps the samples its instance was drawn from", async () 
   if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
   const failed = { ok: false, error: { kind: "timeout", message: "late" } } as const;
   const witness = { instance, gold: { columns: [], rows: [] }, candidate: failed };
-  const grade: T.GradeRecord = {
+  const grade: GradeRecord = {
     ...{ runId, taskId, agent: "claude", augmentation: "raw" },
     ...{ track: "functional", difficulty: "hard", featureTags: [], detail: null },
     correctness: { stage: "strict_ex", error: "coincidental_fp", witness },

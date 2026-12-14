@@ -1,5 +1,19 @@
-import type { ModelTokenUsage } from "../types.ts";
 import { isJsonObject } from "./json.ts";
+
+// The five token buckets are disjoint: outputTokens excludes reasoning and uncachedInputTokens
+// excludes cache reads and writes, whatever the provider's own usage fields overlap.
+export interface ModelTokenUsage {
+  readonly uncachedInputTokens: number;
+  readonly cacheReadTokens: number;
+  // cacheWriteTokens counts 5-minute cache writes. One-hour writes cost more, so they count apart.
+  readonly cacheWriteTokens: number;
+  readonly cacheWrite1hTokens: number;
+  readonly reasoningTokens: number;
+  readonly outputTokens: number;
+  readonly requestCount: number;
+}
+
+export type UsageByModel = Readonly<Record<string, ModelTokenUsage>>;
 
 export type TokenBuckets = Omit<ModelTokenUsage, "requestCount">;
 

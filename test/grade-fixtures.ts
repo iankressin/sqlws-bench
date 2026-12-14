@@ -1,6 +1,8 @@
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
+import type { TaintReason } from "../src/types/ledger.ts";
+import type { TrialRecord } from "../src/types/trial.ts";
 
 export function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -139,12 +141,12 @@ function task(id: string, efficiencyEligible: boolean): T.TaskSpec {
 }
 
 export const TASKS = [task("scored", true), task("plain", false)];
-const NO_TAINT: readonly T.TaintReason[] = [];
-export const TAINT: readonly T.TaintReason[] = [
+const NO_TAINT: readonly TaintReason[] = [];
+export const TAINT: readonly TaintReason[] = [
   { kind: "unauthorized_model", detail: "request for x" },
 ];
 
-export function trial(run: string, agent: string, sql: string | null, extra = {}): T.TrialRecord {
+export function trial(run: string, agent: string, sql: string | null, extra = {}): TrialRecord {
   const options = { taskId: "scored", taint: NO_TAINT, ...extra };
   return {
     runId: brand(isRunId, run),

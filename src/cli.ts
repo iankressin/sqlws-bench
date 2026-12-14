@@ -25,6 +25,7 @@ import type { SandboxRunner } from "./types/sandbox.ts";
 import { isRunId, isTrialToken } from "./types.ts";
 import { isMember } from "./types/json.ts";
 import { GATE_ENDPOINTS } from "./types/members.ts";
+import type { UsageByModel } from "./types/usage.ts";
 
 const USAGE = `Usage: sqlbench <command> [flags]
   prepare [--corpus-dir ../corpus] [--tracks 1,2,3,4]
@@ -289,7 +290,7 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
         gateway,
         harness: Trials.createAgentHarness(cli.sandbox, cli.fetch),
         clock: CLOCK,
-        costOf: (usage: T.UsageByModel) => Config.computeCostUsd(usage, settings.pricing),
+        costOf: (usage: UsageByModel) => Config.computeCostUsd(usage, settings.pricing),
         append: Trials.createTrialAppender(path.join(plan.dir, RUN_FILES.trials)),
       };
       const records = await Trials.runTrials(jobs, trialPorts, {

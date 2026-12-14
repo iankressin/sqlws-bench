@@ -15,6 +15,9 @@ import type {
 } from "../src/types/harness.ts";
 import type { SandboxRunner, StagedFile } from "../src/types/sandbox.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types.ts";
+import type { TrialLedger } from "../src/types/ledger.ts";
+import type { HarnessExitInfo } from "../src/types/trial.ts";
+import type { ModelTokenUsage } from "../src/types/usage.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -23,7 +26,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 
 const failureOf = (run: Promise<unknown>) => run.then(() => "resolved", String);
 
-function usage(...counts: readonly number[]): T.ModelTokenUsage {
+function usage(...counts: readonly number[]): ModelTokenUsage {
   const [uncachedInputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0] = counts;
   const [, , , reasoningTokens = 0, outputTokens = 0, requestCount = 1, oneHour = 0] = counts;
   const input = { uncachedInputTokens, cacheReadTokens, cacheWriteTokens };
@@ -52,11 +55,11 @@ const cli = (id: CliHarnessId): HarnessSpec => ({ kind: "cli", id });
 const API = preset("api", "openai", { kind: "api-agent", apiStyle: "openai-chat", maxTurns: 30 });
 const CLAUDE_USAGE = { "claude-x": usage(10, 5, 2, 0, 3, 1, 5), h: usage(1) };
 
-const EXIT: T.HarnessExitInfo = { outcome: { kind: "timed_out" }, cliReportedUsage: CLAUDE_USAGE };
+const EXIT: HarnessExitInfo = { outcome: { kind: "timed_out" }, cliReportedUsage: CLAUDE_USAGE };
 const REJECTED = { code: "sql_rejected", message: "writes are not allowed" } as const;
 const CALL = { offsetMs: 9, endpoint: "submit", sql: "DELETE", execMs: 0, rowCount: null } as const;
 const TIMINGS = { ttfsMs: null, ttfqMs: 30, llmNetworkMs: 20, dbExecMs: 1 };
-const LEDGER: T.TrialLedger = {
+const LEDGER: TrialLedger = {
   ...TIMINGS,
   usageByModel: { "m-1": usage(12, 0, 0, 0, 4) },
   trajectory: [{ ...CALL, error: REJECTED }],

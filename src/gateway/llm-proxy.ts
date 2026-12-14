@@ -1,18 +1,16 @@
-import type {
-  Clock,
-  FetchFn,
-  ModelTokenUsage,
-  ProviderId,
-  Result,
-  TaintReason,
-  TrialLedger,
-} from "../types.ts";
+import type { Clock, FetchFn, ProviderId, Result } from "../types.ts";
 import type { ProviderKeys } from "../types/gateway.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
-import { addTokenBuckets, NO_USAGE, SNAPSHOT_SUFFIX } from "../types/usage.ts";
+import {
+  addTokenBuckets,
+  NO_USAGE,
+  SNAPSHOT_SUFFIX,
+  type ModelTokenUsage,
+} from "../types/usage.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
 import { upstreamAuth } from "./upstream-auth.ts";
+import type { TaintReason, TrialLedger } from "../types/ledger.ts";
 
 const GEMINI_MODEL_PREFIX = /^models\//;
 const JSON_MEDIA_TYPE = /^application\/json\s*(?:;|$)/i;
