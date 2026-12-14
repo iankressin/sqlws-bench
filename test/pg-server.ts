@@ -10,6 +10,7 @@ const RO_PASSWORD = "ro_test_password";
 const CONTAINER_READY_TIMEOUT_MS = 60_000;
 const READY_POLL_INTERVAL_MS = 250;
 const BUILD_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_CONNECTIONS = 20;
 
 export interface TestServer extends T.DialectConnectionConfig {
   readonly build: (db: T.DbId, sql: string) => Promise<void>;
@@ -28,7 +29,10 @@ export function dbId(raw: string): T.DbId {
 }
 
 // The data directory lives in memory, so removing the container leaves no volume behind.
-export async function startServer(container: string): Promise<TestServer> {
+export async function startServer(
+  container: string,
+  maxConnections = DEFAULT_MAX_CONNECTIONS,
+): Promise<TestServer> {
   sh([
     ...`docker run -d --pull never --name ${container} -p 127.0.0.1::5432`.split(" "),
     ..."--tmpfs /var/lib/postgresql/data -e".split(" "),
@@ -36,7 +40,7 @@ export async function startServer(container: string): Promise<TestServer> {
     `--volume=${INIT_SCRIPT}:/docker-entrypoint-initdb.d/00-sqlbench-roles.sql:ro`,
     ...`-e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${ADMIN_PASSWORD}`.split(" "),
     ...`-e BENCH_PG_RO_PASSWORD=${RO_PASSWORD} postgres:17 -c shared_buffers=32MB`.split(" "),
-    ..."-c max_connections=20 -c autovacuum=off -c track_activities=off".split(" "),
+    ...`-c max_connections=${maxConnections} -c autovacuum=off -c track_activities=off`.split(" "),
   ]);
   const hostPort = sh(["docker", "port", container, "5432"]).split("\n")[0] ?? "";
   const adminUrl = `postgres://bench_admin:${ADMIN_PASSWORD}@${hostPort}/postgres`;
