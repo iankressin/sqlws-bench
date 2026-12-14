@@ -113,7 +113,7 @@ export interface SqlAstInfo {
   readonly hasLimit: boolean;
   readonly literals: readonly SqlLiteral[];
   readonly features: readonly SqlFeatureTag[];
-  readonly environmentReads?: readonly string[];
+  readonly environmentReads: readonly string[];
 }
 
 export interface SqlRejection {

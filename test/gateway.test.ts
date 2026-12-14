@@ -116,7 +116,7 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 const DB = brand(isDbId, "defog_academic");
-const NO_LISTS = { tables: [], orderByKeys: [], literals: [], features: [] };
+const NO_LISTS = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
 const STAMP = cell("timestamp_utc", "1700000000123456");
 const TABLE: T.CanonicalTable = {
   columns: ["id", "id", "raw"].map((name) => ({ name, kind: "text" })),

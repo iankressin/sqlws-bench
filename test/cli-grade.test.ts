@@ -81,7 +81,14 @@ function fakeAdapter(probe: Probe): T.DialectAdapter {
         return Promise.resolve({ ok: false, error: { reason: "syntax", message: `near ${sql}` } });
       }
       const tables = query.tables ?? ["t"];
-      const ast = { tables, orderByKeys: [], hasLimit: false, literals: [], features: [] };
+      const ast = {
+        tables,
+        orderByKeys: [],
+        hasLimit: false,
+        literals: [],
+        features: [],
+        environmentReads: [],
+      };
       return Promise.resolve({ ok: true, value: ast });
     },
     introspectSchema: () => Promise.resolve(CATALOG),

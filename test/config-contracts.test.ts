@@ -65,6 +65,7 @@ const AST: T.SqlAstInfo = {
   hasLimit: false,
   literals: [LITERAL],
   features: [TAG],
+  environmentReads: [],
 };
 const REJECTED: T.SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
 const TIMEOUT: T.DbError = { kind: "timeout", message: "canceled after 30000 ms" };

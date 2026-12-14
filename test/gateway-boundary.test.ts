@@ -39,7 +39,14 @@ const ADAPTER: T.DialectAdapter = {
   evalOnSyntheticInstance: unused,
   close: () => Promise.resolve(),
 };
-const SELECT_AST = { tables: [], orderByKeys: [], hasLimit: false, literals: [], features: [] };
+const SELECT_AST = {
+  tables: [],
+  orderByKeys: [],
+  hasLimit: false,
+  literals: [],
+  features: [],
+  environmentReads: [],
+};
 const CRASHING: T.DialectAdapter = {
   ...ADAPTER,
   parseAndValidateSelect: () => Promise.resolve({ ok: true, value: SELECT_AST }),

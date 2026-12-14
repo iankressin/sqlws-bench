@@ -123,7 +123,7 @@ const sqlShape = (sql: string): string =>
 function environmentReads({ ast, catalog }: ExecutedSubmission): string[] {
   const known = new Set(catalog.tables.flatMap(({ schema, name }) => [name, `${schema}.${name}`]));
   const foreign = ast.tables.filter((name) => !known.has(name)).map((name) => `relation ${name}`);
-  return [...new Set([...(ast.environmentReads ?? []), ...foreign])];
+  return [...new Set([...ast.environmentReads, ...foreign])];
 }
 
 export function auditSubmission(submission: ExecutedSubmission): AuditFailure | null {

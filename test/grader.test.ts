@@ -198,7 +198,14 @@ function ast(tables: string, literals = "", orderByKeys: T.OrderByKey[] = []): T
     return context === undefined ? [] : [{ kind, text, context, column: column || null }];
   });
   const names = tables.split(" ").filter((name) => name !== "");
-  return { tables: names, literals: parsed, orderByKeys, hasLimit: false, features: [] };
+  return {
+    tables: names,
+    literals: parsed,
+    orderByKeys,
+    hasLimit: false,
+    features: [],
+    environmentReads: [],
+  };
 }
 
 type Submission = funnel.ExecutedSubmission;
