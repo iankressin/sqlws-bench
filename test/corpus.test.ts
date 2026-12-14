@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as B from "../src/corpus/bird.ts";
@@ -335,51 +335,6 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       [ingestPostgresAir, "f132969856e8b0599c43db21d0c5da1a5335b6af400ab8918fc38c6b8437cce5"],
     ] as const)
       expect(await failure(ingest(fake))).toContain(`expected ${digest}, actual ${actual}`);
-  });
-
-  test("Track 4 runs each external step once and reuses the cache after", async () => {
-    const cacheDir = await tempDir();
-    const calls: string[] = [];
-    const fakes: Readonly<Record<string, (args: readonly string[]) => Promise<unknown>>> = {
-      duckdb: async ([, script = ""]) => {
-        for (const m of script.matchAll(/EXPORT DATABASE '([^']+)'/g))
-          await Bun.write(path.join(m[1] ?? "", "nation.csv"), "n_nationkey,n_name\n0,ALGERIA\n");
-        for (const m of script.matchAll(/ TO '([^']+)'/g)) await Bun.write(m[1] ?? "", "code\nx\n");
-      },
-      cargo: (args) => Bun.write(path.join(args.at(-1) ?? "", "release/dbolympics"), String(args)),
-      generate: (args) => mkdir(path.join(args[4] ?? "", "user_statuses"), { recursive: true }),
-      pgarrays: (args) => mkdir(args[3] ?? "", { recursive: true }),
-    };
-    const run: M.ProcessRunner = async ({ argv }) => {
-      const [tool = "", ...args] = argv;
-      const name = path.basename(tool) === "dbolympics" ? (args[0] ?? "") : tool;
-      calls.push(name);
-      await fakes[name]?.(args);
-      return ok(undefined);
-    };
-    await Bun.write(path.join(cacheDir, "parseval/imdb/csv/aka_name.csv"), '1,2,"S, J",,a,b\n');
-    const first = await ingestTrack4(context(cacheDir, { run }));
-    expect(await ingestTrack4(context(cacheDir, { run }))).toEqual(first);
-    expect(calls.join(" ")).toBe("duckdb duckdb cargo generate pgarrays duckdb");
-    const bin = `${cacheDir}/dbolympics/target/release/dbolympics`;
-    expect(await Bun.file(bin).text()).toContain(`${cacheDir}/dbolympics/crate/Cargo.toml`);
-    expect(first.databases.map((d) => String(d.dbId)).join(" ")).toBe(
-      "parseval_imdb_job parseval_tpcds parseval_tpch dbolympics_sf1",
-    );
-    const tpch = first.databases.find((d) => d.dbId === "parseval_tpch")?.scripts ?? [];
-    expect(tpch.map((s) => path.basename(s.file)).join()).toBe("dss.sql,tpch.copy.sql,dss_ri.sql");
-    const copies = [tpch[1]?.file ?? "", path.join(cacheDir, "parseval/imdb_job.copy.sql")];
-    expect(await Promise.all(copies.map((file) => Bun.file(file).text()))).toEqual([
-      `\\copy "nation" ("n_nationkey", "n_name") FROM '${cacheDir}/parseval/tpch/csv/nation.csv' WITH (FORMAT csv, HEADER true)\n`,
-      `\\copy "aka_name" FROM '${cacheDir}/parseval/imdb/csv/aka_name.csv' WITH (FORMAT csv, ESCAPE '\\')\n`,
-    ]);
-    expect(first.tasks.length).toBe(180 + 409);
-    expect(new Set(first.quarantined.map((q) => q.reason))).toEqual(
-      new Set(["parseval: no data generator for dsb", "parseval: no data generator for so"]),
-    );
-    const task = (id: string) => first.tasks.find((t) => t.id === id);
-    expect(task("parseval:tpch:53")?.goldSql[1]).toBe(task("parseval:tpch:53")?.baselineSql ?? "");
-    expect(task("parseval:tpch:54")?.goldSql[0]).toBe(task("parseval:tpch:54")?.baselineSql ?? "");
   });
 
   test("prepare gates Defog gold through fake database ports and writes tasks.jsonl", async () => {

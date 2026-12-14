@@ -63,6 +63,12 @@ const PARSEVAL_DATABASES: Readonly<
   imdb_job: { ddl: "imdb_job.sql", ri: null, data: "imdb" },
 };
 
+// DuckDB's dsdgen spells store.s_tax_percentage; ParSEval's DDL keeps the TPC-DS spec's misspelling.
+const DUCKDB_GENERATORS: Readonly<Record<string, string>> = {
+  tpch: "CALL dbgen(sf=1);",
+  tpcds: "CALL dsdgen(sf=1); ALTER TABLE store RENAME COLUMN s_tax_percentage TO s_tax_precentage;",
+};
+
 // dbolympics' standard-SQL defaults, keyed by signature as in its bench/src/dialect.rs. PostgreSQL
 // has no DISTINCT window aggregates, so count_distinct_over takes the dense-rank form shown there.
 const POSTGRES_DIALECT: Readonly<Record<string, string>> = {
@@ -162,9 +168,10 @@ async function parsevalData(
     });
     return { dir: csvDir, layout: "backslash_escaped" };
   }
-  const call = data === "tpch" ? "dbgen" : "dsdgen";
+  const generate = DUCKDB_GENERATORS[data];
+  if (generate === undefined) throw new Error(`parseval: no DuckDB generator for ${data}`);
   const csvDir = await cached(path.join(dir, "csv"), (tmp) => {
-    const sql = `INSTALL ${data}; LOAD ${data}; CALL ${call}(sf=1); EXPORT DATABASE ${quoteLiteral(tmp)} (FORMAT csv, HEADER true);`;
+    const sql = `INSTALL ${data}; LOAD ${data}; ${generate} EXPORT DATABASE ${quoteLiteral(tmp)} (FORMAT csv, HEADER true);`;
     return runChecked(context, {
       argv: ["duckdb", "-c", sql],
       cwd: dir,
