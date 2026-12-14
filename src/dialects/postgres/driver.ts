@@ -30,7 +30,6 @@ import { FROM_WIRE_TEXT, kindForOid, wireCell, wireReader } from "./wire-values.
 
 export type DbResult<T> = Promise<Result<T, DbError>>;
 
-const POOL_MAX_CONNECTIONS = 4;
 const POOL_IDLE_TIMEOUT_S = 30;
 const CONNECT_TIMEOUT_S = 10;
 const NANOS_PER_MS = 1_000_000;
@@ -91,7 +90,8 @@ export function quoteIdent(name: string): string {
 export function openPool(url: string, settings: Readonly<Record<string, string>> = {}): SQL {
   return new SQL({
     url,
-    max: POOL_MAX_CONNECTIONS,
+    // Bun opens every connection of a pool at once; sessions.ts opens more pools when callers overlap.
+    max: 1,
     idleTimeout: POOL_IDLE_TIMEOUT_S,
     connectionTimeout: CONNECT_TIMEOUT_S,
     prepare: false,

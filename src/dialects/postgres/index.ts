@@ -9,9 +9,10 @@ import {
   type TableSchema,
 } from "../../types.ts";
 import { openCopies } from "./copy.ts";
-import { executeReadOnly, introspectSchema, openPool, roleOf, withDatabase } from "./driver.ts";
+import { executeReadOnly, introspectSchema, roleOf, withDatabase } from "./driver.ts";
 import { parseAndValidateSelect } from "./parser.ts";
 import { explainOnly, profileEfficiency } from "./profiler.ts";
+import { openSessions } from "./sessions.ts";
 import { evalOnSyntheticInstance } from "./synthetic.ts";
 
 export { createPostgresAdmin } from "./admin.ts";
@@ -35,26 +36,22 @@ function sourceOf(instance: SyntheticInstance, readOnlyUrl: string): Result<DbId
 }
 
 export const createPostgresDialect: DialectFactory = (config) => {
-  const pools = new Map<DbId, SQL>();
-  const poolFor = (dbId: DbId): SQL => {
-    const existing = pools.get(dbId);
-    if (existing !== undefined) return existing;
-    const pool = openPool(withDatabase(config.readOnlyUrl, dbId), READ_ONLY_SESSION);
-    pools.set(dbId, pool);
-    return pool;
-  };
+  const reads = openSessions(READ_ONLY_SESSION);
+  const read = <T>(dbId: DbId, work: (client: SQL) => Promise<T>): Promise<T> =>
+    reads.use(withDatabase(config.readOnlyUrl, dbId), work);
   const copies = openCopies({ ...config, readOnlyRole: roleOf(config.readOnlyUrl) });
   return Promise.resolve({
     dialect: "postgres",
     parseAndValidateSelect,
     introspectSchema: async (dbId) => {
-      const catalog = await introspectSchema(poolFor(dbId), dbId);
+      const catalog = await read(dbId, (client) => introspectSchema(client, dbId));
       for (const table of catalog.tables) SOURCE.set(table, dbId);
       return catalog;
     },
-    executeReadOnly: (dbId, sql, caps) => executeReadOnly(poolFor(dbId), sql, caps),
-    explainOnly: (dbId, sql, timeoutMs) => explainOnly(poolFor(dbId), sql, timeoutMs),
-    profileEfficiency: (dbId, sql, options) => profileEfficiency(poolFor(dbId), sql, options),
+    executeReadOnly: (dbId, sql, caps) => read(dbId, (c) => executeReadOnly(c, sql, caps)),
+    explainOnly: (dbId, sql, timeoutMs) => read(dbId, (c) => explainOnly(c, sql, timeoutMs)),
+    profileEfficiency: (dbId, sql, options) =>
+      read(dbId, (c) => profileEfficiency(c, sql, options)),
     evalOnSyntheticInstance: async (instance, sqls, timeoutMs) => {
       const source = sourceOf(instance, config.readOnlyUrl);
       if (!source.ok) return source;
@@ -65,8 +62,7 @@ export const createPostgresDialect: DialectFactory = (config) => {
     },
     close: async () => {
       await copies.close();
-      await Promise.all([...pools.values()].map((pool) => pool.close()));
-      pools.clear();
+      await reads.close();
     },
   });
 };

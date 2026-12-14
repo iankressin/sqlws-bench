@@ -1,6 +1,7 @@
 import { type ReservedSQL, SQL } from "bun";
 import type { DbError, DbId, Result } from "../../types.ts";
-import { type DbResult, quoteIdent, toDbError, withDatabase } from "./driver.ts";
+import { type DbResult, openPool, quoteIdent, toDbError, withDatabase } from "./driver.ts";
+import { openSessions } from "./sessions.ts";
 
 export interface CopyTarget {
   readonly adminUrl: string;
@@ -26,19 +27,8 @@ const COPY_PREFIX = "bench_synth_";
 const MARK = "sqlbench synthetic copy";
 const UNFINISHED_MARK = `${MARK}, unfinished`;
 const MAX_IDENTIFIER_BYTES = 63;
-const SESSION_IDLE_TIMEOUT_S = 30;
-const SESSION_CONNECT_TIMEOUT_S = 10;
 const BUILD_STATEMENT_TIMEOUT_MS = 60_000;
 const DEFINITION_SAVEPOINT = "bench_definition";
-const MAX_IDLE_SESSIONS = 4;
-// The driver reads result text in this format, whatever the role or the database sets.
-const WIRE_SETTINGS = {
-  TimeZone: "UTC",
-  DateStyle: "ISO, MDY",
-  IntervalStyle: "postgres",
-  extra_float_digits: "1",
-  bytea_output: "hex",
-};
 const USER_SCHEMA = "n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%'";
 const NOT_FROM_EXTENSION = (catalog: string, oid: string): string =>
   `NOT EXISTS (SELECT FROM pg_depend x WHERE x.classid = '${catalog}'::regclass AND x.objid = ${oid} AND x.deptype = 'e')`;
@@ -81,20 +71,8 @@ const DEFINITIONS_SQL = `SELECT coalesce(json_agg(d.sql ORDER BY d.step, d.oid),
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE ${USER_SCHEMA} AND ${NOT_FROM_EXTENSION("pg_proc", "p.oid")} AND p.prokind IN ('f', 'p')) d`;
 
-// Bun opens every connection of a pool at once, and these sessions use one at a time.
-function openSession(url: string, settings: Readonly<Record<string, string>> = {}): SQL {
-  return new SQL({
-    url,
-    max: 1,
-    idleTimeout: SESSION_IDLE_TIMEOUT_S,
-    connectionTimeout: SESSION_CONNECT_TIMEOUT_S,
-    prepare: false,
-    connection: { ...WIRE_SETTINGS, ...settings },
-  });
-}
-
 async function inSession<T>(url: string, work: (conn: ReservedSQL) => Promise<T>): Promise<T> {
-  await using session = openSession(url, { statement_timeout: String(BUILD_STATEMENT_TIMEOUT_MS) });
+  await using session = openPool(url, { statement_timeout: String(BUILD_STATEMENT_TIMEOUT_MS) });
   const conn = await session.reserve();
   try {
     return await work(conn);
@@ -266,38 +244,19 @@ export interface Copies {
 // only the last few idle ones stay open, so a run over many databases holds few connections.
 export function openCopies(target: CopyTarget): Copies {
   const ensured = new Map<DbId, DbResult<SyntheticCopy>>();
-  const sessions: { readonly database: string; readonly client: SQL; busy: boolean }[] = [];
-  const trim = async (): Promise<void> => {
-    for (;;) {
-      const idle = sessions.filter((session) => !session.busy);
-      const [oldest] = idle;
-      if (oldest === undefined || idle.length <= MAX_IDLE_SESSIONS) return;
-      sessions.splice(sessions.indexOf(oldest), 1);
-      await oldest.client.close();
-    }
-  };
+  const sessions = openSessions();
   return {
     use: async (source, work) => {
       const pending = ensured.get(source) ?? ensureCopy(target, source);
       ensured.set(source, pending);
       const copy = await pending;
       if (!copy.ok) return copy;
-      const { database } = copy.value;
-      const idle = sessions.find((open) => open.database === database && !open.busy);
-      const url = withDatabase(target.readOnlyUrl, database);
-      const session = idle ?? { database, client: openSession(url), busy: false };
-      if (idle !== undefined) sessions.splice(sessions.indexOf(idle), 1);
-      sessions.push(session);
-      session.busy = true;
-      try {
-        return { ok: true, value: await work({ ...copy.value, client: session.client }) };
-      } finally {
-        session.busy = false;
-        await trim();
-      }
+      const url = withDatabase(target.readOnlyUrl, copy.value.database);
+      const value = await sessions.use(url, (client) => work({ ...copy.value, client }));
+      return { ok: true, value };
     },
     close: async () => {
-      for (const { client } of sessions.splice(0)) await client.close();
+      await sessions.close();
       ensured.clear();
     },
   };
