@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
-import { generateInstances } from "../src/grader/counterexample.ts";
+import { findCounterexample, generateInstances } from "../src/grader/counterexample.ts";
 import type * as T from "../src/types.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
@@ -62,6 +62,7 @@ CREATE TABLE typed (id uuid PRIMARY KEY, at time NOT NULL, atz timetz NOT NULL,
   days datemultirange NOT NULL, level grade NOT NULL, share tiny NOT NULL,
   rate numeric(5,4) NOT NULL, code varchar(3) NOT NULL, spot point NOT NULL);
 CREATE TABLE seen (at time, host inet);
+CREATE TABLE measured (x double precision);
 CREATE TABLE lenient (id integer PRIMARY KEY, n never);
 CREATE TABLE strict (id integer PRIMARY KEY, n never NOT NULL);
 `;
@@ -300,6 +301,25 @@ describe("synthetic instances on postgres:17", () => {
       ],
     ]);
     expect(await loaded("strict", unfit, ["SELECT * FROM strict"])).toEqual([[]]);
+  });
+
+  // keyed holds each u once. Of the five rows generated where the candidate first differs it keeps
+  // two, and the witness has to show those two, which are what both queries counted.
+  test("a witness lists the rows the loader kept", async () => {
+    if (catalog === null) throw new Error("integration setup did not finish");
+    const gold = await parsed("SELECT count(*) FROM keyed");
+    const candidate = await parsed("SELECT count(*) FROM keyed WHERE u <> 2");
+    const outcome = await findCounterexample(live(), { catalog, golds: [gold], candidate });
+    const witness = { instance: [{ rows: rowsOf("1 2") }], gold: { rows: rowsOf("2") } };
+    expect(outcome).toMatchObject({ kind: "refuted", witness });
+  });
+
+  test("a float that is no finite number loads and reads back as itself", async () => {
+    const values = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0.1];
+    const rows = values.map((value): T.CanonicalRow => [{ kind: "float", value }]);
+    expect(await loaded("measured", rows, ["SELECT x FROM measured"])).toEqual([
+      values.map((value) => [value]),
+    ]);
   });
 
   test("interval cells are equal exactly when PostgreSQL says the intervals are", async () => {
