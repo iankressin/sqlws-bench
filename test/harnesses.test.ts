@@ -21,9 +21,9 @@ const failureOf = (run: Promise<unknown>) => run.then(() => "resolved", String);
 
 function usage(...counts: readonly number[]): T.ModelTokenUsage {
   const [uncachedInputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0] = counts;
-  const [, , , reasoningTokens = 0, outputTokens = 0, requestCount = 1] = counts;
+  const [, , , reasoningTokens = 0, outputTokens = 0, requestCount = 1, oneHour = 0] = counts;
   const input = { uncachedInputTokens, cacheReadTokens, cacheWriteTokens };
-  return { ...input, reasoningTokens, outputTokens, requestCount };
+  return { ...input, cacheWrite1hTokens: oneHour, reasoningTokens, outputTokens, requestCount };
 }
 
 type Call = { readonly name: string; readonly args: Readonly<Record<string, unknown>> };
@@ -209,13 +209,13 @@ test("api-agent refuses a stdio MCP server before the trial registers", async ()
   expect([failure, ...fixture.log]).toEqual(["AggregateError: 1 of 1 trials failed"]);
 });
 
-const CLAUDE_TURN = `{"type":"assistant","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":2,"output_tokens":3}}}`;
+const CLAUDE_TURN = `{"type":"assistant","message":{"id":"m1","model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":5,"cache_creation_input_tokens":7,"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":5},"output_tokens":3}}}`;
 const HAIKU_TURN = `{"type":"assistant","message":{"id":"m2","model":"h","usage":{"input_tokens":1}}}`;
 const CODEX_TURN = `{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":30,"reasoning_output_tokens":10}}`;
 const GEMINI_RESULT = `{"type":"result","stats":{"input_tokens":50,"cached":20,"output_tokens":7}}`;
 const GROK_USAGE = `{"type":"usage","messageId":"r1","usage":{"input_tokens":8,"output_tokens":4,"cache_read_input_tokens":3,"reasoning_tokens":9}}`;
 const PI_END = `{"type":"message_end","message":{"role":"assistant","model":"m-1","usage":{"input":9,"output":6,"cacheRead":4,"cacheWrite":1,"reasoning":2}}}`;
-const CLAUDE_USAGE = { "claude-x": usage(10, 5, 2, 0, 3), h: usage(1) };
+const CLAUDE_USAGE = { "claude-x": usage(10, 5, 2, 0, 3, 1, 5), h: usage(1) };
 const STREAMS: Readonly<Record<string, readonly [string, T.UsageByModel]>> = {
   "claude-code": [[CLAUDE_TURN, CLAUDE_TURN, HAIKU_TURN].join("\n"), CLAUDE_USAGE],
   codex: [`${CODEX_TURN}\n${CODEX_TURN}`, { "m-1": usage(120, 80, 0, 20, 40, 2) }],

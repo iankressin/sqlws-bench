@@ -190,7 +190,9 @@ export interface DatabaseAdmin {
 export interface ModelTokenUsage {
   readonly uncachedInputTokens: number;
   readonly cacheReadTokens: number;
+  // cacheWriteTokens counts 5-minute cache writes. One-hour writes cost more, so they count apart.
   readonly cacheWriteTokens: number;
+  readonly cacheWrite1hTokens: number;
   readonly reasoningTokens: number;
   readonly outputTokens: number;
   readonly requestCount: number;

@@ -314,6 +314,7 @@ export function parsePricingToml(text: string): PricingTable {
       uncachedInputTokens: num(node, "input", usd),
       cacheReadTokens: num(node, "cache_read", usd),
       cacheWriteTokens: num(node, "cache_write", usd),
+      cacheWrite1hTokens: num(node, "cache_write_1h", usd),
       reasoningTokens: num(node, "reasoning", usd),
       outputTokens: num(node, "output", usd),
     };

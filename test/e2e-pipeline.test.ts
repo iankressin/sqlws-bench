@@ -98,6 +98,7 @@ const priced = (model: string): string => `[models."model-${model}"]
 input = 1.0
 cache_read = 0.1
 cache_write = 1.25
+cache_write_1h = 2.0
 reasoning = 5.0
 output = 5.0
 as_of = "2026-12-11"

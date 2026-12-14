@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { computeCostUsd, parsePricingToml } from "../src/config.ts";
 import { createWireMeter, proxyLlmRequest, readWireMeter } from "../src/gateway/llm-proxy.ts";
 import { UPSTREAM_BASES } from "../src/gateway/server.ts";
 import { isRecord } from "../src/gateway/sse-usage.ts";
@@ -17,6 +18,7 @@ const METERED = {
     uncachedInputTokens: 400,
     cacheReadTokens: 600,
     cacheWriteTokens: 0,
+    cacheWrite1hTokens: 0,
     reasoningTokens: 0,
     outputTokens: 300,
     requestCount: 1,
@@ -124,3 +126,38 @@ for (const [label, provider, sent, forwarded, shown] of rows) {
     });
   }
 }
+
+// Anthropic bills a one-hour cache write at twice the input rate and a 5-minute one at 1.25x.
+test("one-hour cache writes are metered apart from 5-minute ones and priced at their own rate", async () => {
+  const model = "claude-sonnet-4-6";
+  const pricing = parsePricingToml(
+    await Bun.file(new URL("../pricing.toml", import.meta.url)).text(),
+  );
+  const half = 500_000;
+  const writes = { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: half };
+  const usage = { input_tokens: 0, cache_creation_input_tokens: half, cache_creation: writes };
+  const start = { type: "message_start", message: { id: "msg_1", model, usage } };
+  const fetch: T.FetchFn = () =>
+    Promise.resolve(new Response(sse(start), { headers: { "content-type": "text/event-stream" } }));
+  const deps = { clock: { nowNs: () => 0n }, fetch, providerKeys: { anthropic: "real" } };
+  const meter = createWireMeter();
+  const upstreamUrl = new URL(`${UPSTREAM_BASES.anthropic}/v1/messages`);
+  for (const _call of [1, 2]) {
+    const request = new Request("http://gateway.test/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, stream: true }),
+    });
+    const call = { request, provider: "anthropic" as const, upstreamUrl, allowedModels: [model] };
+    const revoked = new AbortController().signal;
+    const response = await proxyLlmRequest(
+      { ...deps, upstreamBases: UPSTREAM_BASES },
+      { ...call, meter, revoked },
+    );
+    await response.text();
+  }
+  const { usageByModel, taintReasons } = readWireMeter(meter, 1n);
+  expect(taintReasons).toEqual([]);
+  expect(usageByModel[model]).toMatchObject({ cacheWriteTokens: 0, cacheWrite1hTokens: 2 * half });
+  expect(computeCostUsd(usageByModel, pricing)).toEqual({ kind: "priced", usd: 6 });
+});

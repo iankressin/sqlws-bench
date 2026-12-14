@@ -1,19 +1,20 @@
 # Model token prices for sqlbench, in USD per 1M tokens. See benchmark-scope.md Section 9.
 #
-# The five rates match the five disjoint token buckets the gateway meters:
-#   input        uncached input tokens
-#   cache_read   input tokens served from a prompt cache
-#   cache_write  input tokens written to a prompt cache
-#   reasoning    hidden reasoning or thinking tokens
-#   output       visible output tokens
+# The six rates match the six disjoint token buckets the gateway meters:
+#   input           uncached input tokens
+#   cache_read      input tokens served from a prompt cache
+#   cache_write     input tokens written to a prompt cache that lives 5 minutes
+#   cache_write_1h  input tokens written to a prompt cache that lives one hour
+#   reasoning       hidden reasoning or thinking tokens
+#   output          visible output tokens
 #
 # as_of is the date the rate was read from source, as a quoted "YYYY-MM-DD" string.
 #
 # Limits of this table:
 # - Each row is the base tier. Long-prompt surcharges are not modeled: OpenAI above 272K input
 #   tokens, xAI from 200K, Claude Haiku 5.5 above 100K.
-# - cache_write is the 5-minute rate for Anthropic. OpenAI, xAI, Google, and Moonshot list no
-#   cache write charge, so their cache_write equals input.
+# - Anthropic bills a 5-minute cache write at 1.25x input and a one-hour write at 2x input.
+#   OpenAI, xAI, Google, and Moonshot list no cache write charge, so both rates equal input.
 # - reasoning equals output on every row. Google states that output pricing includes thinking
 #   tokens. The other providers' price pages do not restate it, so those rows assume it.
 # - A model the gateway meters but this table lacks makes the trial cost "unpriced".
@@ -22,6 +23,7 @@
 input = 8.00
 cache_read = 0.20
 cache_write = 10.00
+cache_write_1h = 16.00
 reasoning = 40.00
 output = 40.00
 as_of = "2026-12-11"
@@ -31,6 +33,7 @@ source = "https://platform.claude.com/docs/en/about-claude/pricing"
 input = 4.00
 cache_read = 0.20
 cache_write = 5.00
+cache_write_1h = 8.00
 reasoning = 20.00
 output = 20.00
 as_of = "2026-12-11"
@@ -40,6 +43,7 @@ source = "https://platform.claude.com/docs/en/about-claude/pricing"
 input = 2.00
 cache_read = 0.10
 cache_write = 2.50
+cache_write_1h = 4.00
 reasoning = 10.00
 output = 10.00
 as_of = "2026-12-11"
@@ -49,6 +53,7 @@ source = "https://platform.claude.com/docs/en/about-claude/pricing"
 input = 0.10
 cache_read = 0.01
 cache_write = 0.125
+cache_write_1h = 0.20
 reasoning = 0.50
 output = 0.50
 as_of = "2026-12-11"
@@ -58,6 +63,7 @@ source = "https://platform.claude.com/docs/en/about-claude/pricing"
 input = 3.00
 cache_read = 0.30
 cache_write = 3.75
+cache_write_1h = 6.00
 reasoning = 15.00
 output = 15.00
 as_of = "2026-12-11"
@@ -67,6 +73,7 @@ source = "https://platform.claude.com/docs/en/about-claude/pricing"
 input = 1.00
 cache_read = 0.10
 cache_write = 1.25
+cache_write_1h = 2.00
 reasoning = 5.00
 output = 5.00
 as_of = "2026-12-11"
@@ -76,6 +83,7 @@ source = "https://platform.claude.com/docs/en/about-claude/pricing"
 input = 8.00
 cache_read = 0.40
 cache_write = 8.00
+cache_write_1h = 8.00
 reasoning = 40.00
 output = 40.00
 as_of = "2026-12-11"
@@ -85,6 +93,7 @@ source = "https://developers.openai.com/api/docs/pricing"
 input = 2.00
 cache_read = 0.10
 cache_write = 2.00
+cache_write_1h = 2.00
 reasoning = 10.00
 output = 10.00
 as_of = "2026-12-11"
@@ -94,6 +103,7 @@ source = "https://developers.openai.com/api/docs/pricing"
 input = 1.00
 cache_read = 0.05
 cache_write = 1.00
+cache_write_1h = 1.00
 reasoning = 5.00
 output = 5.00
 as_of = "2026-12-11"
@@ -103,6 +113,7 @@ source = "https://developers.openai.com/api/docs/pricing"
 input = 0.10
 cache_read = 0.01
 cache_write = 0.10
+cache_write_1h = 0.10
 reasoning = 0.50
 output = 0.50
 as_of = "2026-12-11"
@@ -112,6 +123,7 @@ source = "https://developers.openai.com/api/docs/pricing"
 input = 2.00
 cache_read = 0.50
 cache_write = 2.00
+cache_write_1h = 2.00
 reasoning = 6.00
 output = 6.00
 as_of = "2026-12-11"
@@ -121,6 +133,7 @@ source = "https://docs.grok.com/developers/pricing"
 input = 4.00
 cache_read = 0.20
 cache_write = 4.00
+cache_write_1h = 4.00
 reasoning = 20.00
 output = 20.00
 as_of = "2026-12-11"
@@ -130,6 +143,7 @@ source = "https://aistudio.google.com/docs/pricing"
 input = 3.00
 cache_read = 0.15
 cache_write = 3.00
+cache_write_1h = 3.00
 reasoning = 15.00
 output = 15.00
 as_of = "2026-12-11"
@@ -139,6 +153,7 @@ source = "https://aistudio.google.com/docs/pricing"
 input = 1.50
 cache_read = 0.075
 cache_write = 1.50
+cache_write_1h = 1.50
 reasoning = 7.50
 output = 7.50
 as_of = "2026-12-11"
@@ -149,6 +164,7 @@ source = "https://aistudio.google.com/docs/pricing"
 input = 0.75
 cache_read = 0.075
 cache_write = 0.75
+cache_write_1h = 0.75
 reasoning = 3.75
 output = 3.75
 as_of = "2026-12-11"
@@ -160,6 +176,7 @@ source = "https://aistudio.google.com/docs/pricing"
 input = 3.00
 cache_read = 0.30
 cache_write = 3.00
+cache_write_1h = 3.00
 reasoning = 15.00
 output = 15.00
 as_of = "2026-12-11"

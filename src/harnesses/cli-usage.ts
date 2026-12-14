@@ -28,11 +28,15 @@ function text(source: unknown, key: string): string | null {
   return typeof value === "string" && value !== "" ? value : null;
 }
 
+// cache_creation_input_tokens totals both cache lifetimes, and cache_creation splits them.
 function anthropicTokens(usage: unknown): TokenBuckets {
+  const writes = isJsonObject(usage) ? usage["cache_creation"] : undefined;
+  const oneHour = count(writes, "ephemeral_1h_input_tokens");
   return {
     uncachedInputTokens: count(usage, "input_tokens"),
     cacheReadTokens: count(usage, "cache_read_input_tokens"),
-    cacheWriteTokens: count(usage, "cache_creation_input_tokens"),
+    cacheWriteTokens: Math.max(0, count(usage, "cache_creation_input_tokens") - oneHour),
+    cacheWrite1hTokens: oneHour,
     reasoningTokens: count(usage, "reasoning_tokens"),
     outputTokens: count(usage, "output_tokens"),
   };
@@ -66,6 +70,7 @@ function openAiTokens(counts: OpenAiCounts): TokenBuckets {
     uncachedInputTokens: Math.max(0, counts.input - counts.cached),
     cacheReadTokens: counts.cached,
     cacheWriteTokens: 0,
+    cacheWrite1hTokens: 0,
     reasoningTokens: counts.reasoning,
     outputTokens: Math.max(0, counts.output - counts.reasoning),
   };
@@ -109,6 +114,7 @@ export const piFrames: FrameReader = (event, line, presetModel) => {
       uncachedInputTokens: count(usage, "input"),
       cacheReadTokens: count(usage, "cacheRead"),
       cacheWriteTokens: count(usage, "cacheWrite"),
+      cacheWrite1hTokens: 0,
       reasoningTokens: reasoning,
       outputTokens: Math.max(0, count(usage, "output") - reasoning),
     },
@@ -119,6 +125,7 @@ const NO_USAGE: T.ModelTokenUsage = {
   uncachedInputTokens: 0,
   cacheReadTokens: 0,
   cacheWriteTokens: 0,
+  cacheWrite1hTokens: 0,
   reasoningTokens: 0,
   outputTokens: 0,
   requestCount: 0,
@@ -134,6 +141,7 @@ function sumFrames(frames: Iterable<UsageFrame>): T.UsageByModel {
       uncachedInputTokens: prior.uncachedInputTokens + tokens.uncachedInputTokens,
       cacheReadTokens: prior.cacheReadTokens + tokens.cacheReadTokens,
       cacheWriteTokens: prior.cacheWriteTokens + tokens.cacheWriteTokens,
+      cacheWrite1hTokens: prior.cacheWrite1hTokens + tokens.cacheWrite1hTokens,
       reasoningTokens: prior.reasoningTokens + tokens.reasoningTokens,
       outputTokens: prior.outputTokens + tokens.outputTokens,
       requestCount: prior.requestCount + 1,

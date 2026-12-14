@@ -339,6 +339,7 @@ function usageByModel(n: Node): T.UsageByModel {
     uncachedInputTokens: num(u, "uncachedInputTokens"),
     cacheReadTokens: num(u, "cacheReadTokens"),
     cacheWriteTokens: num(u, "cacheWriteTokens"),
+    cacheWrite1hTokens: num(u, "cacheWrite1hTokens"),
     reasoningTokens: num(u, "reasoningTokens"),
     outputTokens: num(u, "outputTokens"),
     requestCount: num(u, "requestCount"),
