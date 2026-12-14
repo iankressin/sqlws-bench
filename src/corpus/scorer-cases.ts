@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { ScorerCase } from "../types/scorer.ts";
 import { brandDbId, type GatedScript, quoteLiteral, writeScript } from "./manifest.ts";
 import { gateScript } from "./postgres-air.ts";
 import {
@@ -33,25 +34,10 @@ interface ScorerDeps {
   readonly admin: T.DatabaseAdmin;
 }
 
-// seedDb names a loaded database on which both queries can also run. equivalent is the label.
-interface LabelledPair {
-  readonly dataset: string;
-  readonly id: string;
-  readonly catalog: T.SchemaCatalog;
-  readonly seedDb: T.DbId | null;
-  readonly referenceSql: string;
-  readonly candidateSql: string;
-  readonly equivalent: boolean;
-}
-
 interface Loaded {
-  readonly pairs: readonly LabelledPair[];
+  readonly pairs: readonly ScorerCase[];
   readonly notes: readonly string[];
 }
-
-// FLEX labels answers to a question, not equivalence to gold, so only these labels are proofs.
-// ParSEval's labels hold on its real data, not on every row its schema allows, so it only reports.
-const PROVEN_DATASETS: readonly string[] = ["sqleq"];
 
 const pairSchema = (index: number): string => `pair_${index}`;
 
@@ -82,7 +68,9 @@ async function buildSchemaDb(
   return deps.adapter.introspectSchema(dbId);
 }
 
-async function sqleqPairs(options: ScorerOptions, deps: ScorerDeps): Promise<LabelledPair[]> {
+// Only sqleq labels prove equivalence. FLEX labels answers to a question, and ParSEval's labels
+// hold on its real data, not on every row its schema allows, so those two only report.
+async function sqleqPairs(options: ScorerOptions, deps: ScorerDeps): Promise<ScorerCase[]> {
   const pairs = await readSqleqPairs(options.corpusDir);
   const file = path.join(options.cacheDir, "sqleq.sql");
   const catalog = await buildSchemaDb(deps, SQLEQ_DB, [
@@ -99,6 +87,7 @@ async function sqleqPairs(options: ScorerOptions, deps: ScorerDeps): Promise<Lab
     referenceSql: pair.q1,
     candidateSql: pair.q2,
     equivalent: pair.truth === "equivalent",
+    proven: true,
   }));
 }
 
@@ -120,14 +109,13 @@ async function parsevalPairs(options: ScorerOptions, deps: ScorerDeps): Promise<
     const dbId = brandDbId(`scorer_parseval_${database}`);
     catalogs.set(database, await buildSchemaDb(deps, dbId, scripts));
   }
-  const pairs = rows.flatMap((row): LabelledPair[] => {
+  const pairs = rows.flatMap((row): ScorerCase[] => {
     const catalog = catalogs.get(row.database);
     if (catalog === undefined) return [];
     const id = `${row.database}:${row.valId}`;
     const sqls = { referenceSql: row.originalSql, candidateSql: row.rewrittenSql };
-    return [
-      { dataset: "parseval", id, catalog, seedDb: null, ...sqls, equivalent: row.equivalent },
-    ];
+    const label = { equivalent: row.equivalent, proven: false };
+    return [{ dataset: "parseval", id, catalog, seedDb: null, ...sqls, ...label }];
   });
   return { pairs, notes };
 }
@@ -152,7 +140,7 @@ async function flexPairs(options: ScorerOptions, deps: ScorerDeps): Promise<Load
     if (loaded.has(dbId)) catalogs.set(birdDb, await deps.adapter.introspectSchema(dbId));
     else notes.push(`flex: ${dbId} is not loaded, so its pairs are left out; run prepare first`);
   }
-  const pairs = rows.flatMap((row): LabelledPair[] => {
+  const pairs = rows.flatMap((row): ScorerCase[] => {
     const catalog = catalogs.get(row.birdDb);
     if (catalog === undefined || row.verdict === "split") return [];
     return [
@@ -164,6 +152,7 @@ async function flexPairs(options: ScorerOptions, deps: ScorerDeps): Promise<Load
         referenceSql: row.goldSql.replaceAll("`", '"'),
         candidateSql: row.predictedSql.replaceAll("`", '"'),
         equivalent: row.verdict === "correct",
+        proven: false,
       },
     ];
   });
@@ -179,6 +168,5 @@ export async function loadScorerPairs(options: ScorerOptions, deps: ScorerDeps) 
   return {
     pairs: [...flex.pairs, ...sqleq, ...parseval.pairs],
     notes: [...flex.notes, ...parseval.notes],
-    provenDatasets: PROVEN_DATASETS,
   };
 }

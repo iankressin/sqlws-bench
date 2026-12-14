@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as T from "../types.ts";
+import type { ScorerCase } from "../types/scorer.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
 import { compareTables } from "./compare.ts";
 import { findCounterexample } from "./counterexample.ts";
@@ -289,17 +290,6 @@ export async function gradeRun(
   };
 }
 
-// seedDb names a loaded database on which both queries can also run, as FLEX pairs need.
-export interface ScorerCase {
-  readonly dataset: string;
-  readonly id: string;
-  readonly catalog: T.SchemaCatalog;
-  readonly seedDb: T.DbId | null;
-  readonly referenceSql: string;
-  readonly candidateSql: string;
-  readonly equivalent: boolean;
-}
-
 type CaseVerdict = "different" | "same" | "skipped";
 
 // A query in another dialect may fail to run here, which says nothing about the scorer.
@@ -363,6 +353,7 @@ export async function verifyScorerAgainstCorpus(
     const keptDifferent = pick(false, "same").length;
     return {
       dataset,
+      proven: own.some(({ scored }) => scored.proven),
       refutedEquivalent,
       keptEquivalent: pick(true, "same").length,
       refutedDifferent,

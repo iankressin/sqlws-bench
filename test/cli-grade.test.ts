@@ -3,9 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { writeTaskManifest } from "../src/corpus/manifest.ts";
-import { gradeRun, type ScorerCase, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
+import { gradeRun, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import type * as T from "../src/types.ts";
+import type { ScorerCase } from "../src/types/scorer.ts";
 import { isRunId } from "../src/types.ts";
 import {
   CATALOG,
@@ -219,6 +220,7 @@ describe("verifyScorerAgainstCorpus", () => {
       dataset: seeded ? "seeded" : "synthetic",
       id,
       equivalent,
+      proven: seeded,
       ...pair,
     } satisfies ScorerCase;
   };
@@ -240,6 +242,7 @@ describe("verifyScorerAgainstCorpus", () => {
     expect(await verifyScorerAgainstCorpus(cases, fakeAdapter(probe))).toEqual([
       {
         dataset: "synthetic",
+        proven: false,
         refutedEquivalent: ["same-refuted"],
         keptEquivalent: 1,
         refutedDifferent: 1,
@@ -250,6 +253,7 @@ describe("verifyScorerAgainstCorpus", () => {
       },
       {
         dataset: "seeded",
+        proven: true,
         refutedEquivalent: [],
         keptEquivalent: 2,
         refutedDifferent: 1,

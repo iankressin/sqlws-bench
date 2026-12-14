@@ -164,18 +164,17 @@ async function setupSandboxes(command: Command<"setup-sandboxes">, cli: Cli): Pr
 
 async function verifyScorer(command: Command<"verify-scorer">, cli: Cli): Promise<number> {
   const options = { corpusDir: at(cli, command.corpusDir), cacheDir: at(cli, SCORER_CACHE_DIR) };
-  const { tallies, provenDatasets } = await withDatabase(cli, async (db) => {
+  const tallies = await withDatabase(cli, async (db) => {
     const loaded = await loadScorerPairs(options, db);
     for (const note of loaded.notes) cli.write(`note: ${note}`);
-    const judged = await verifyScorerAgainstCorpus(loaded.pairs, db.adapter);
-    return { tallies: judged, provenDatasets: loaded.provenDatasets };
+    return verifyScorerAgainstCorpus(loaded.pairs, db.adapter);
   });
   let sound = true;
-  for (const { dataset, refutedEquivalent, ...counts } of tallies) {
+  for (const { dataset, proven, refutedEquivalent, ...counts } of tallies) {
     const unsoundRefutations = refutedEquivalent.length;
     cli.write(`${dataset}: ${JSON.stringify({ unsoundRefutations, ...counts })}`);
     for (const id of refutedEquivalent) cli.write(`${dataset}: refuted equivalent pair ${id}`);
-    if (provenDatasets.includes(dataset) && unsoundRefutations > 0) sound = false;
+    if (proven && unsoundRefutations > 0) sound = false;
   }
   return sound ? EXIT_OK : EXIT_FAILED;
 }
