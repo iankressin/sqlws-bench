@@ -1,5 +1,6 @@
 import type {
   CanonicalTable,
+  CanonicalValue,
   Correctness,
   DbError,
   OrderByKey,
@@ -54,8 +55,14 @@ interface Provenance {
   readonly enumValues: ReadonlySet<string>;
   readonly keyColumns: ReadonlySet<string>;
   readonly outputTexts: ReadonlySet<string>;
+  readonly outputNumbers: ReadonlySet<string>;
 }
 
+// A text or date cell reads in the output as a literal spells it.
+const isWritten = (cell: CanonicalValue): cell is CanonicalValue & { kind: "text" | "date" } =>
+  cell.kind === "text" || cell.kind === "date";
+// Sign and spelling aside, so 2, 2.0, '2' and -2 name one number.
+const magnitude = (number: string | number): string => String(Math.abs(Number(number)));
 const unqualified = (column: string): string => (column.split(".").at(-1) ?? column).toLowerCase();
 
 // Entity ids are single-column primary keys and foreign-key columns. Members of a composite key
@@ -76,15 +83,19 @@ function provenanceOf(submission: ExecutedSubmission): Provenance {
   const enumValues = catalog.tables.flatMap((table) =>
     table.columns.flatMap((column) => column.enumValues ?? []),
   );
-  const outputTexts = submission.table.rows.flatMap((row) =>
-    row.flatMap((cell) => (cell.kind === "text" ? [cell.value] : [])),
+  const cells = submission.table.rows.flat();
+  const outputNumbers = cells.flatMap((cell) =>
+    cell.kind === "int" || cell.kind === "decimal" || cell.kind === "float"
+      ? [magnitude(cell.value)]
+      : [],
   );
   return {
     text,
-    numbers: new Set((text.match(/\d+(?:\.\d+)?/g) ?? []).map((digits) => String(Number(digits)))),
+    numbers: new Set((text.match(/\b\d+(?:\.\d+)?\b/g) ?? []).map(magnitude)),
     enumValues: new Set(enumValues.map((value) => value.toLowerCase())),
     keyColumns: keyColumns(catalog),
-    outputTexts: new Set(outputTexts),
+    outputTexts: new Set(cells.flatMap((cell) => (isWritten(cell) ? [cell.value] : []))),
+    outputNumbers: new Set(outputNumbers),
   };
 }
 
@@ -97,20 +108,34 @@ function isExplainedText(text: string, provenance: Provenance): boolean {
 
 function isExplainedKey(text: string, provenance: Provenance): boolean {
   return /^-?\d+(?:\.\d+)?$/.test(text)
-    ? provenance.numbers.has(String(Math.abs(Number(text))))
+    ? provenance.numbers.has(magnitude(text))
     : isExplainedText(text, provenance);
+}
+
+// The prompt names a value when it holds it as a whole word, so "fl" inside "flight" names none.
+function isNamed(text: string, prompt: string): boolean {
+  const parts = prompt.split(text.toLowerCase());
+  const joins = parts.slice(1).map((after, at) => `${parts[at]?.at(-1) ?? ""}${after[0] ?? ""}`);
+  return joins.some((join) => !/[\p{L}\p{N}_]/u.test(join));
+}
+
+// A projection literal that an output cell equals is the answer as written, so only the prompt
+// explains it. A value list or a date explains a filter.
+function isPastedCell({ text }: SqlLiteral, provenance: Provenance): boolean {
+  const written = provenance.outputTexts.has(text) && !isNamed(text, provenance.text);
+  const number = magnitude(text);
+  // Zero stands for missing data and NaN for text that names no number.
+  if (number === "0" || number === "NaN") return written;
+  return written || (provenance.outputNumbers.has(number) && !provenance.numbers.has(number));
 }
 
 function isHardcoded(literal: SqlLiteral, provenance: Provenance): boolean {
   if (literal.kind === "null" || literal.kind === "boolean") return false;
+  if (literal.context === "projection") return isPastedCell(literal, provenance);
   const column = literal.column === null ? null : unqualified(literal.column);
-  if (literal.context === "predicate" && column !== null && provenance.keyColumns.has(column)) {
-    return !isExplainedKey(literal.text, provenance);
-  }
-  if (literal.kind !== "string" || isExplainedText(literal.text, provenance)) return false;
-  // A format string or separator never equals an output cell. A pasted answer does.
-  if (literal.context === "projection") return provenance.outputTexts.has(literal.text);
-  return literal.context === "predicate" && column !== null;
+  if (literal.context !== "predicate" || column === null) return false;
+  if (provenance.keyColumns.has(column)) return !isExplainedKey(literal.text, provenance);
+  return literal.kind === "string" && !isExplainedText(literal.text, provenance);
 }
 
 const sqlShape = (sql: string): string =>

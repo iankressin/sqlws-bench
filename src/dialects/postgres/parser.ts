@@ -11,9 +11,11 @@ import { environmentRead, type UseKind } from "./environment.ts";
 
 type AstRecord = Readonly<Record<string, unknown>>;
 type LiteralContext = SqlLiteral["context"];
+// clause is the context of the clause around a node, which an array hands back to its members.
 interface Frame {
   readonly context: LiteralContext;
   readonly column: string | null;
+  readonly clause: LiteralContext;
 }
 interface AstNode {
   readonly tag: string;
@@ -76,7 +78,7 @@ const UNTAGGED_FIELD_TAGS = new Map([
   ["FuncCall.over", "WindowDef"],
 ]);
 // A VALUES row and a FROM item that is not a table make rows from the query's own text, as a
-// target list does, so a literal there is a projection too.
+// target list does, so a literal there is a projection too. A CASE test filters as WHERE does.
 const CONTEXT_BY_FIELD = new Map<string, LiteralContext>([
   ["targetList", "projection"],
   ["valuesLists", "projection"],
@@ -85,6 +87,7 @@ const CONTEXT_BY_FIELD = new Map<string, LiteralContext>([
   ["havingClause", "predicate"],
   ["quals", "predicate"],
   ["agg_filter", "predicate"],
+  ["CaseWhen.expr", "predicate"],
   ["limitCount", "limit"],
   ["limitOffset", "limit"],
   ["groupClause", "other"],
@@ -92,7 +95,13 @@ const CONTEXT_BY_FIELD = new Map<string, LiteralContext>([
   ["distinctClause", "other"],
   ["windowClause", "other"],
 ]);
-const ROOT_FRAME: Frame = { context: "other", column: null };
+// A function and a subscript compute on a literal, as an operator does, so it reaches no output
+// cell as written. A projection literal is one that does.
+const COMPUTING_TAGS = new Set(["FuncCall", "A_Indices"]);
+const clauseFrame = (context: LiteralContext): Frame => {
+  return { context, column: null, clause: context };
+};
+const ROOT_FRAME = clauseFrame("other");
 
 export function isRecord(value: unknown): value is AstRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -147,12 +156,29 @@ function visitNode(tag: string, body: AstRecord, frame: Frame, out: AstNode[]): 
   }
 }
 
+const computed = (frame: Frame): Frame =>
+  frame.context === "projection" ? { ...frame, context: "other" } : frame;
+const compared = (frame: Frame, other: unknown): Frame => {
+  return { ...computed(frame), column: columnRefName(other) ?? frame.column };
+};
+const FRAME_BY_FIELD: Readonly<Record<string, (frame: Frame, body: AstRecord) => Frame>> = {
+  "A_Expr.lexpr": (frame, body) => compared(frame, body["rexpr"]),
+  "A_Expr.rexpr": (frame, body) => compared(frame, body["lexpr"]),
+  "SubLink.subselect": (frame, body) => compared(frame, body["testexpr"]),
+  "A_ArrayExpr.elements": (frame) => ({ ...frame, context: frame.clause }),
+  // The 5 and 1 of numeric(5, 1) size a type.
+  "TypeCast.typeName": computed,
+};
+
 function frameForField(tag: string, key: string, body: AstRecord, frame: Frame): Frame {
-  const context = CONTEXT_BY_FIELD.get(key);
-  if (context !== undefined) return { context, column: null };
-  if (tag !== "A_Expr" || (key !== "lexpr" && key !== "rexpr")) return frame;
-  const column = columnRefName(body[key === "lexpr" ? "rexpr" : "lexpr"]);
-  return column === null ? frame : { context: frame.context, column };
+  const field = `${tag}.${key}`;
+  const clause = CONTEXT_BY_FIELD.get(field) ?? CONTEXT_BY_FIELD.get(key);
+  // A subquery inside a predicate yields values to test, so its rows open no projection.
+  const tested = clause === "projection" && frame.clause === "predicate";
+  if (clause !== undefined) return tested ? frame : clauseFrame(clause);
+  const step = FRAME_BY_FIELD[field];
+  if (step !== undefined) return step(frame, body);
+  return COMPUTING_TAGS.has(tag) ? computed(frame) : frame;
 }
 
 function reject(reason: SqlRejection["reason"], message: string): Result<never, SqlRejection> {
@@ -257,7 +283,7 @@ function constLiteral(body: AstRecord): Pick<SqlLiteral, "kind" | "text"> {
 function literals(nodes: readonly AstNode[]): SqlLiteral[] {
   return nodes
     .filter((node) => node.tag === "A_Const")
-    .map(({ body, frame }) => ({ ...constLiteral(body), ...frame }));
+    .map(({ body, frame: { context, column } }) => ({ ...constLiteral(body), context, column }));
 }
 
 function joinCount(nodes: readonly AstNode[]): number {
