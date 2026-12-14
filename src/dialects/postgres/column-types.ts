@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import type { ColumnSchema, Result, SyntheticInstance, SyntheticTable } from "../../types.ts";
+import { isJsonList } from "../../types/json.ts";
 import { type DbResult, toDbError } from "./driver.ts";
 import type { PgType, PgTypes } from "./samples.ts";
 
@@ -62,9 +63,8 @@ async function withCanonicalTypes(
   return { ok: true, value: tables };
 }
 
-const isList = (raw: unknown): raw is readonly unknown[] => Array.isArray(raw);
 const isStrings = (raw: unknown): raw is readonly string[] =>
-  isList(raw) && raw.every((item) => typeof item === "string");
+  isJsonList(raw) && raw.every((item) => typeof item === "string");
 
 function decodeType(shape: unknown, detail: unknown): PgType {
   if (shape === "base") return { shape };
@@ -89,10 +89,10 @@ export async function resolveColumnTypes(
   const names = [...new Set(columns.map((column) => column.sqlType))];
   const found = await conn.unsafe<unknown[][]>(PARTS_SQL, [JSON.stringify(names)]).values();
   const parts: unknown = found[0]?.[0] ?? [];
-  if (!isList(parts)) throw new Error(`The type query returned ${JSON.stringify(parts)}`);
+  if (!isJsonList(parts)) throw new Error(`The type query returned ${JSON.stringify(parts)}`);
   const types = new Map<string, PgType>();
   for (const part of parts) {
-    const [name, shape, detail] = isList(part) ? part : [];
+    const [name, shape, detail] = isJsonList(part) ? part : [];
     if (typeof name === "string") types.set(name, decodeType(shape, detail));
   }
   return { ok: true, value: { instance: canonical.value, types } };
