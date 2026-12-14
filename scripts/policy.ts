@@ -39,7 +39,7 @@ const FOLDER_LAYERS = new Map<string, SimpleLayerKind>([
 ]);
 
 const ALLOWED_SIMPLE_DEPS: Readonly<Record<SimpleLayerKind, ReadonlySet<Layer["kind"]>>> = {
-  types: new Set(),
+  types: new Set(["types"]),
   config: new Set(["types", "config"]),
   "dialect-registry": new Set(["types", "dialect-registry", "dialect-impl"]),
   corpus: new Set(["types", "dialect-registry", "corpus"]),
