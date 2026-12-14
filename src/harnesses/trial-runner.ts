@@ -1,7 +1,7 @@
 import { appendFile } from "node:fs/promises";
 import type * as T from "../types.ts";
 import { isRunId, isTaskId, isTrialToken } from "../types.ts";
-import { bridgeMcpServers, createApiAgent } from "./api-agent.ts";
+import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
 import { decodeJson, isJsonList, isJsonObject } from "./mcp-client.ts";
 
@@ -81,6 +81,7 @@ function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
     explore,
     'Submit one final SELECT with sqlbench submit "<sql>" or sqlbench submit -f <file>.',
     "Only the first valid submission counts.",
+    AUDIT_RULE,
   ].join(" ");
 }
 
@@ -113,7 +114,7 @@ async function stage(
   const taskMd = taskMarkdown(task, withDdl ? job.ddl : null);
   if (sandbox === null) {
     // Throws now, before registration, for any MCP server the api-agent would run on the host.
-    bridgeMcpServers(augmentation.mcpServers, gatewayPort, token);
+    bridgeMcpServers(augmentation.mcpServers);
     return { ...trial, augmentation, prompt: taskMd };
   }
   const taskFile: T.StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };

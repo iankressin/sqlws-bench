@@ -238,7 +238,8 @@ export function parseAgentsToml(text: string): AgentsConfig {
 
 const MCP_PARSERS: Readonly<Record<T.McpServerSpec["transport"], (node: Node) => T.McpServerSpec>> =
   {
-    http: (node) => ({ transport: "http", url: str(node, "url") }),
+    http: (node) =>
+      fail(node, "transport", 'expected "stdio": the gateway has no /mcp/<trial_token>/ route'),
     stdio: (node) => ({
       transport: "stdio",
       command: str(node, "command"),

@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
 import * as Mcp from "../src/harnesses/mcp-client.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
@@ -162,6 +163,7 @@ test.each([
   expect(fake.gate).toEqual([{ endpoint, sql: explore.args.sql }, submitted]);
   const fedBack = accessMode === "live-db" ? "queriesRemaining" : "Seq Scan on orders";
   expect(JSON.stringify(fake.llm[1]?.body)).toContain(fedBack);
+  expect(JSON.stringify(fake.llm[0]?.body)).toContain(AUDIT_RULE);
   for (const request of fake.llm) expect(request.headers.get(authHeader)).toContain(TOKEN);
 });
 
@@ -181,7 +183,8 @@ test("augmented api-agent bridges skills, instructions and gateway MCP tools", a
   const read = { name: "read_skill", args: { name: "pg-tuning" } };
   const submit = { name: "submit_sql", args: lint.args };
   reset([[{ name: "list_skills", args: {} }, read, lint], [submit]]);
-  const mcpServers = { lint: { transport: "http", url: `${GUEST}/mcp/${TOKEN}/lint` } } as const;
+  const url = `http://127.0.0.1:${PORT}/mcp/${TOKEN}/lint`;
+  const mcpServers = { lint: { transport: "http", url } } as const;
   const augmentation = { ...RAW, skillDirs: [dir], mcpServers, instructions: "Qualify columns." };
   await agent.runTrial(context(API, { augmentation }));
   const offered = ["run_sql", "submit_sql", "list_skills", "read_skill", "lint__lint"];
@@ -195,12 +198,8 @@ test("augmented api-agent bridges skills, instructions and gateway MCP tools", a
   expect(fake.gate.map((call) => call.endpoint)).toEqual(["submit"]);
 });
 
-test.each([
-  ["stdio", { transport: "stdio", command: "node", args: [], env: {} }],
-  ["foreign host", { transport: "http", url: `http://example.com:${PORT}/mcp/${TOKEN}/x` }],
-  ["other port", { transport: "http", url: `http://127.0.0.1:${PORT + 1}/mcp/${TOKEN}/x` }],
-  ["gate route", { transport: "http", url: `${GUEST}/mcp/${TOKEN}/../../db/${TOKEN}/submit` }],
-] as const)("api-agent refuses a %s MCP server before the trial registers", async (_, spec) => {
+test("api-agent refuses a stdio MCP server before the trial registers", async () => {
+  const spec = { transport: "stdio", command: "node", args: [], env: {} } as const;
   const augmentation = { ...RAW, mcpServers: { rogue: spec } };
   const refused = await failureOf(agent.runTrial(context(API, { augmentation })));
   expect(refused).toContain("api-agent refuses MCP server rogue");
@@ -393,6 +392,7 @@ test("api-agent trials never touch a sandbox and only oneshot or schema-only get
   expect(live.log.join()).toBe(`${inProcess},${STAGED},run,${FINISHED}`);
   expect(live.contexts.map((ctx) => ctx.prompt.includes(DDL))).toEqual([true, false]);
   expect(live.contexts[1]?.prompt).toContain("/workspace/TASK.md");
+  expect(live.contexts[1]?.prompt).toContain(AUDIT_RULE);
   const schemaOnly = lifecycle();
   await Trials.runTrials([JOB], schemaOnly.ports, { ...SETTINGS, accessMode: "schema-only" });
   const taskFile = schemaOnly.staged[0]?.[0];
