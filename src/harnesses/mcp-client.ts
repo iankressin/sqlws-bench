@@ -85,14 +85,19 @@ function sseData(body: string): readonly string[] {
     .filter((data) => data !== "");
 }
 
-function transportFailure(error: unknown, timeoutMs: number): Result<never, string> {
+function transportFailure(
+  error: unknown,
+  timeoutMs: number,
+  deadline: AbortSignal,
+): Result<never, string> {
+  if (deadline.aborted) return err("aborted by the trial deadline");
   if (error instanceof DOMException && error.name === "TimeoutError") {
     return err(`timed out after ${timeoutMs} ms`);
   }
   return err(`transport failed: ${error instanceof Error ? error.message : "unknown error"}`);
 }
 
-function httpTransport(url: string, fetchFn: FetchFn): RpcSend {
+function httpTransport(url: string, fetchFn: FetchFn, deadline: AbortSignal): RpcSend {
   let sessionId: string | null = null;
   const post = async (message: RpcMessage, timeoutMs: number): Promise<Result<unknown, string>> => {
     const headers = new Headers({
@@ -102,7 +107,7 @@ function httpTransport(url: string, fetchFn: FetchFn): RpcSend {
     });
     if (sessionId !== null) headers.set("mcp-session-id", sessionId);
     const body = JSON.stringify(message);
-    const signal = AbortSignal.timeout(timeoutMs);
+    const signal = AbortSignal.any([deadline, AbortSignal.timeout(timeoutMs)]);
     const response = await fetchFn(postRequest(url, { headers, body, signal }));
     sessionId = response.headers.get("mcp-session-id") ?? sessionId;
     const text = await response.text();
@@ -112,7 +117,9 @@ function httpTransport(url: string, fetchFn: FetchFn): RpcSend {
     return replyFor(isSse ? sseData(text) : [text], message.id);
   };
   return (message, timeoutMs) =>
-    post(message, timeoutMs).catch((error: unknown) => transportFailure(error, timeoutMs));
+    post(message, timeoutMs).catch((error: unknown) =>
+      transportFailure(error, timeoutMs, deadline),
+    );
 }
 
 function parseTools(result: unknown): Result<readonly McpTool[], string> {
@@ -147,8 +154,9 @@ export async function connectMcp(
   url: string,
   fetchFn: FetchFn,
   timeoutMs: number,
+  deadline: AbortSignal,
 ): Promise<Result<McpSession, string>> {
-  const send = httpTransport(url, fetchFn);
+  const send = httpTransport(url, fetchFn, deadline);
   let lastId = 0;
   const request = (method: string, params: JsonObject, callTimeoutMs: number) => {
     lastId += 1;

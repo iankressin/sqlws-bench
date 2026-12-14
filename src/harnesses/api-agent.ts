@@ -319,7 +319,7 @@ export function bridgeMcpServers(
 async function mcpTools(ctx: T.TrialContext, run: RunState) {
   const tools: AgentTool[] = [];
   for (const [server, url] of bridgeMcpServers(ctx.augmentation.mcpServers)) {
-    const connected = await connectMcp(url, run.fetch, MCP_CONNECT_TIMEOUT_MS);
+    const connected = await connectMcp(url, run.fetch, MCP_CONNECT_TIMEOUT_MS, run.deadline);
     if (!connected.ok) throw new Error(`MCP server ${server}: ${connected.error}`);
     const session = connected.value;
     for (const remote of session.tools) {

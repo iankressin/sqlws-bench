@@ -21,7 +21,8 @@ afterAll(async () => {
 });
 
 test("host-side MCP calls refuse a redirect instead of following it off the gateway", async () => {
-  const session = await connectMcp(`http://127.0.0.1:${gateway.port}/mcp/t/lint`, fetch, 2_000);
+  const url = `http://127.0.0.1:${gateway.port}/mcp/t/lint`;
+  const session = await connectMcp(url, fetch, 2_000, new AbortController().signal);
   expect(session.ok).toBe(false);
   expect(reached).toEqual([]);
 });
