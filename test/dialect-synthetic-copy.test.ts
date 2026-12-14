@@ -304,18 +304,18 @@ describe("the synthetic copy of a task database on postgres:17", () => {
     }
   });
 
-  test("closing the adapter vacuums the catalog of each copy it used", async () => {
-    const fresh = await createPostgresDialect(lab());
-    const notes = table((await fresh.introspectSchema(DB)).tables, "notes");
-    const ran = await fresh.evalOnSyntheticInstance(
-      [{ table: notes, rows: [] }],
-      [],
-      QUERY_TIMEOUT_MS,
-    );
-    expect(ran.ok).toBe(true);
+  // Rolled-back tables leave dead catalog rows, and the benchmark server runs no autovacuum.
+  test("an adapter vacuums the catalog of a copy that exists before it first uses it", async () => {
     await using copy = admin(`bench_synth_${DB}`);
     const clock = await copy.unsafe<unknown[][]>("SELECT clock_timestamp()::text").values();
-    await fresh.close();
+    const fresh = await createPostgresDialect(lab());
+    try {
+      const notes = table((await fresh.introspectSchema(DB)).tables, "notes");
+      const instance = [{ table: notes, rows: [] }];
+      expect((await fresh.evalOnSyntheticInstance(instance, [], QUERY_TIMEOUT_MS)).ok).toBe(true);
+    } finally {
+      await fresh.close();
+    }
     const vacuumed = await copy
       .unsafe<unknown[][]>(
         "SELECT last_vacuum > $1::timestamptz FROM pg_stat_sys_tables WHERE relname = 'pg_attribute'",

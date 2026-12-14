@@ -195,6 +195,12 @@ async function build(target: CopyTarget, database: string, script: BuildScript):
   await inSession(copyAsAdmin, run(script.handOver));
 }
 
+// Each evaluation rolls its tables back, which leaves dead catalog rows that autovacuum, off on
+// the benchmark server, never clears. Every adapter clears them once, before it first uses a copy.
+async function vacuumCopy(adminUrl: string, database: string): Promise<void> {
+  await inSession(withDatabase(adminUrl, database), (conn) => conn.unsafe("VACUUM"));
+}
+
 // A database without the mark is not this module's to drop. The session lock lets one process
 // build at a time, and the finished mark goes on last, so a build that died halfway runs again.
 async function converge(
@@ -214,7 +220,10 @@ async function converge(
       .values();
     const [existing] = found;
     const comment = existing?.[0];
-    if (comment === mark) return { ok: true, value: undefined };
+    if (comment === mark) {
+      await vacuumCopy(target.adminUrl, database);
+      return { ok: true, value: undefined };
+    }
     if (existing !== undefined && !(typeof comment === "string" && comment.startsWith(MARK))) {
       const message = `Database ${database} exists and is not a synthetic copy. Drop or rename it.`;
       return { ok: false, error: { kind: "rejected", message } };
@@ -242,12 +251,6 @@ async function ensureCopy(target: CopyTarget, source: DbId): DbResult<SyntheticC
   } catch (error) {
     return { ok: false, error: toDbError(error) };
   }
-}
-
-// Each evaluation rolls its tables back, which leaves dead catalog rows that autovacuum, off on
-// the benchmark server, never clears.
-async function vacuumCopy(adminUrl: string, database: string): Promise<void> {
-  await inSession(withDatabase(adminUrl, database), (conn) => conn.unsafe("VACUUM"));
 }
 
 export interface CopySession extends SyntheticCopy {
@@ -295,10 +298,6 @@ export function openCopies(target: CopyTarget): Copies {
     },
     close: async () => {
       for (const { client } of sessions.splice(0)) await client.close();
-      for (const settled of await Promise.allSettled(ensured.values())) {
-        if (settled.status !== "fulfilled" || !settled.value.ok) continue;
-        await vacuumCopy(target.adminUrl, settled.value.value.database);
-      }
       ensured.clear();
     },
   };
