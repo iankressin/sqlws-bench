@@ -79,7 +79,7 @@ function graded(spec: Spec): GradedTrial {
 
 function report(rows: readonly GradedTrial[]): ReportStats {
   const result = buildReportStats(
-    CONFIG,
+    [CONFIG],
     rows.map((row) => row.trial),
     rows.map((row) => row.grade),
   );

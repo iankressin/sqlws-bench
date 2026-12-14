@@ -62,7 +62,11 @@ export type CliCommand =
       readonly allowUnproxiedOauth: boolean;
     }
   | { readonly kind: "grade"; readonly runDir: string; readonly compareRunDirs: readonly string[] }
-  | { readonly kind: "report"; readonly runDir: string };
+  | {
+      readonly kind: "report";
+      readonly runDir: string;
+      readonly compareRunDirs: readonly string[];
+    };
 
 // A Node is one TOML table or the parsed argv flags. seen records the keys a parser read, so
 // finish can reject a misspelled key instead of ignoring it.
@@ -363,7 +367,11 @@ const COMMANDS: Readonly<Record<Exclude<CliCommand["kind"], "help">, CommandPars
     runDir: str(flags, "run"),
     compareRunDirs: csv(flags, "compare-runs") ?? [],
   }),
-  report: (flags) => ({ kind: "report", runDir: str(flags, "run") }),
+  report: (flags) => ({
+    kind: "report",
+    runDir: str(flags, "run"),
+    compareRunDirs: csv(flags, "compare-runs") ?? [],
+  }),
 };
 
 function parseFlags(args: readonly string[]): Node {

@@ -43,7 +43,7 @@ interface GradedRun {
   readonly grades: readonly GradeRecord[];
 }
 
-export async function readGradedRun(dir: string): Promise<T.Result<GradedRun, GradeRunError>> {
+async function readGradedRun(dir: string): Promise<T.Result<GradedRun, GradeRunError>> {
   const config = await readRunFile(dir, "config");
   if (!config.ok) return config;
   const grades = await readRunFile(dir, "grades");
@@ -56,6 +56,42 @@ export async function readGradedRun(dir: string): Promise<T.Result<GradedRun, Gr
   return { ok: true, value: { config: config.value, trials: trials.value, grades: grades.value } };
 }
 
+// A compared run must have run the same task manifest as the run it joins.
+async function readComparedRun(
+  dir: string,
+  manifestSha256: string,
+): Promise<T.Result<GradedRun, GradeRunError>> {
+  const other = await readGradedRun(dir);
+  if (!other.ok || other.value.config.manifestSha256 === manifestSha256) return other;
+  return refuse("manifest_mismatch", `${dir} ran a different task manifest than this run`);
+}
+
+interface JoinedRuns {
+  readonly configs: readonly [RunConfigSnapshot, ...RunConfigSnapshot[]];
+  readonly trials: readonly TrialRecord[];
+  readonly grades: readonly GradeRecord[];
+}
+
+// The report reads the run first, then each compared run, and joins their trials and grades.
+export async function readJoinedRuns(
+  runDir: string,
+  compareRunDirs: readonly string[],
+): Promise<T.Result<JoinedRuns, GradeRunError>> {
+  const run = await readGradedRun(runDir);
+  if (!run.ok) return run;
+  const configs: [RunConfigSnapshot, ...RunConfigSnapshot[]] = [run.value.config];
+  const trials = [...run.value.trials];
+  const grades = [...run.value.grades];
+  for (const dir of compareRunDirs) {
+    const other = await readComparedRun(dir, run.value.config.manifestSha256);
+    if (!other.ok) return other;
+    configs.push(other.value.config);
+    trials.push(...other.value.trials);
+    grades.push(...other.value.grades);
+  }
+  return { ok: true, value: { configs, trials, grades } };
+}
+
 // A compared run adds the work of its verified, untainted submissions to each task's pool.
 async function readCompareWorks(
   config: GradeConfig,
@@ -63,11 +99,8 @@ async function readCompareWorks(
 ): Promise<T.Result<LoadedRun["compareWorks"], GradeRunError>> {
   const works = new Map<T.TaskId, T.WorkMetrics[]>();
   for (const dir of config.compareRunDirs) {
-    const other = await readGradedRun(dir);
+    const other = await readComparedRun(dir, manifestSha256);
     if (!other.ok) return other;
-    if (other.value.config.manifestSha256 !== manifestSha256) {
-      return refuse("manifest_mismatch", `${dir} ran a different task manifest than this run`);
-    }
     const tainted = new Set(other.value.trials.filter(isTainted).map(trialKeyText));
     for (const grade of other.value.grades) {
       if (grade.efficiency.kind !== "profiled" || tainted.has(trialKeyText(grade))) continue;

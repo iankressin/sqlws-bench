@@ -90,7 +90,7 @@ describe("stats", () => {
       [[one.trial], [one.grade, one.grade], "duplicate_grade", one],
     ];
     for (const [trials, grades, kind, culprit] of cases) {
-      const result = buildReportStats(CONFIG, trials, grades);
+      const result = buildReportStats([CONFIG], trials, grades);
       const error = result.ok ? null : [result.error.kind, result.error.key.taskId];
       expect(error).toEqual([kind, culprit.trial.taskId]);
     }

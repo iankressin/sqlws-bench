@@ -20,7 +20,7 @@ import { ensureMitmCa } from "./gateway/mitm-ca.ts";
 import { startGatewayServer, UPSTREAM_BASES } from "./gateway/server.ts";
 import { gradeRun, verifyScorerAgainstCorpus } from "./grader/pipeline.ts";
 import { openRunDir, readDbSettings, readRunFile, RUN_FILES } from "./grader/run-files.ts";
-import { readGradedRun } from "./grader/run-loader.ts";
+import { readJoinedRuns } from "./grader/run-loader.ts";
 import { probeHarnessVersions } from "./harnesses/cli-presets.ts";
 import * as Trials from "./harnesses/trial-runner.ts";
 import { renderHtml } from "./report/html.ts";
@@ -43,7 +43,7 @@ const USAGE = `Usage: sqlbench <command> [flags]
   run --agents <list> [--profile smoke|core|full] [--augmentation raw|<name>]
       [--mode live-db|schema-only] [--concurrency 4] [--resume <run-dir>] [--allow-unproxied-oauth]
   grade --run <run-dir> [--compare-runs <dir,...>]
-  report --run <run-dir>
+  report --run <run-dir> [--compare-runs <dir,...>]
   query|explain|submit <sql> or -f <file>, inside a sandbox`;
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -271,9 +271,10 @@ async function grade(command: Command<"grade">, cli: Cli): Promise<number> {
 
 async function report(command: Command<"report">, cli: Cli): Promise<number> {
   const runDir = at(cli, command.runDir);
-  const graded = await readGradedRun(runDir);
-  if (!graded.ok) throw new CommandError(`${graded.error.kind}: ${graded.error.message}`);
-  const stats = buildReportStats(graded.value.config, graded.value.trials, graded.value.grades);
+  const compared = command.compareRunDirs.map((dir) => at(cli, dir));
+  const joined = await readJoinedRuns(runDir, compared);
+  if (!joined.ok) throw new CommandError(`${joined.error.kind}: ${joined.error.message}`);
+  const stats = buildReportStats(joined.value.configs, joined.value.trials, joined.value.grades);
   if (!stats.ok) throw new CommandError(`${stats.error.kind}: ${JSON.stringify(stats.error.key)}`);
   await Bun.write(path.join(runDir, "report.md"), renderMarkdown(stats.value));
   await Bun.write(path.join(runDir, "report.html"), renderHtml(stats.value));

@@ -38,7 +38,7 @@ interface Metric {
 const NOTE_VERIFIED_CELL = "Cells show Verified EX % (trials).";
 // A subscription token bills no tokens, so a cost there prices the same calls at API rates.
 const NOTE_SUBSCRIPTION =
-  "This run used a Claude subscription, so its Anthropic model costs are estimates at API prices, not money spent.";
+  "Anthropic model costs from a run on a Claude subscription are estimates at API prices, not money spent.";
 const NOTE_DELTA_CELL = "Cells read baseline to compared (change).";
 
 const HEADS = {
@@ -245,36 +245,47 @@ const verifiedCell = (summary: Summary | null): string =>
     ? NOT_AVAILABLE
     : `${formatReading(VERIFIED_EX, summary.verifiedExRate)} (${summary.trialCount})`;
 
+type RunConfig = ReportStats["configs"][number];
+
 function runTable(stats: ReportStats): ReportTable {
-  const { config } = stats;
-  const pairs = (prefix: string, map: Readonly<Record<string, string>>): string[][] =>
-    Object.entries(map)
-      .sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([key, value]) => [`${prefix} ${key}`, value]);
+  const { configs } = stats;
+  // A field the runs agree on shows once; otherwise each run shows its own value, so a mix stays visible.
+  const field = (read: (config: RunConfig) => string): string => {
+    const first = read(configs[0]);
+    const values = configs.map(read);
+    if (values.every((value) => value === first)) return first;
+    return configs.map(({ runId }, index) => `${runId}: ${values[index]}`).join("; ");
+  };
+  const pairs = (prefix: string, read: (config: RunConfig) => Readonly<Record<string, string>>) =>
+    [...new Set(configs.flatMap((config) => Object.keys(read(config))))]
+      .sort((a, b) => (a < b ? -1 : 1))
+      .map((key) => [`${prefix} ${key}`, field((config) => read(config)[key] ?? NOT_AVAILABLE)]);
   return {
     ...HEADS.run,
     columns: ["Field", "Value"],
     rows: [
-      ["Run ID", config.runId],
+      ["Run ID", configs[0].runId],
       ["Runs in report", stats.runIds.join(", ")],
-      ["Started (UTC)", config.startedAtIso],
-      ["Execution profile", config.executionProfile],
-      ["Access mode", config.accessMode],
-      ["Anthropic credential", config.anthropicCredential ?? "none"],
-      ["Augmentation", `${config.augmentation.profile} (${config.augmentation.digestSha256})`],
-      ["Manifest SHA-256", config.manifestSha256],
-      ["Pricing SHA-256", config.pricingSha256],
-      ["sbx version", config.sbxVersion],
-      ["Template digest", config.templateDigest],
+      ["Started (UTC)", field((config) => config.startedAtIso)],
+      ["Execution profile", field((config) => config.executionProfile)],
+      ["Access mode", field((config) => config.accessMode)],
+      ["Anthropic credential", field((config) => config.anthropicCredential ?? "none")],
+      ["Augmentation", field(({ augmentation: a }) => `${a.profile} (${a.digestSha256})`)],
+      ["Manifest SHA-256", field((config) => config.manifestSha256)],
+      ["Pricing SHA-256", field((config) => config.pricingSha256)],
+      ["sbx version", field((config) => config.sbxVersion)],
+      ["Template digest", field((config) => config.templateDigest)],
       ["Tainted trials", String(stats.tainted.length)],
-      ...pairs("Harness version", config.harnessVersions),
-      ...pairs("DB setting", config.dbSettings),
+      ...pairs("Harness version", (config) => config.harnessVersions),
+      ...pairs("DB setting", (config) => config.dbSettings),
     ],
   };
 }
 
-function leaderboardHead({ config }: ReportStats): TableHead {
-  if (config.anthropicCredential !== "subscription") return HEADS.leaderboard;
+function leaderboardHead({ configs }: ReportStats): TableHead {
+  if (!configs.some((config) => config.anthropicCredential === "subscription")) {
+    return HEADS.leaderboard;
+  }
   return { ...HEADS.leaderboard, note: `${HEADS.leaderboard.note} ${NOTE_SUBSCRIPTION}` };
 }
 

@@ -7,7 +7,7 @@ import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/gra
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { HarnessExitInfo, TrialCost, TrialRecord } from "../src/types/trial.ts";
 
-function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
+export function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
   return raw;
 }
@@ -147,7 +147,7 @@ export function joined(
   grades: readonly GradeRecord[],
   config = CONFIG,
 ): ReportStats {
-  const result = buildReportStats(config, trials, grades);
+  const result = buildReportStats([config], trials, grades);
   if (!result.ok) throw new Error(`unexpected input error: ${result.error.kind}`);
   return result.value;
 }

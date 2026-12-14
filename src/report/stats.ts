@@ -1,5 +1,5 @@
 import type * as T from "../types.ts";
-import type { AgentPreset, HarnessSpec } from "../types/harness.ts";
+import type { HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialKey, type TrialRecord } from "../types/trial.ts";
 import { charged, TAINTED } from "./taint.ts";
@@ -81,7 +81,7 @@ type Breakdown = Grid<Summary | null>;
 export type WorkRatio = { readonly geomean: number; readonly sharedTasks: number };
 
 export interface ReportStats {
-  readonly config: RunConfigSnapshot;
+  readonly configs: NonEmpty<RunConfigSnapshot>;
   readonly runIds: readonly T.RunId[];
   readonly leaderboard: readonly Entry[];
   readonly unverified: readonly Entry[];
@@ -324,8 +324,9 @@ function harnessClass(harness: HarnessSpec): HarnessClass {
 
 function harnessDeltas(
   entries: readonly Entry[],
-  presets: readonly AgentPreset[],
+  configs: NonEmpty<RunConfigSnapshot>,
 ): readonly DeltaRow[] {
+  const presets = configs.flatMap((config) => config.agents);
   const presetByName = new Map(presets.map((preset) => [preset.name, preset]));
   const classified = entries.flatMap((entry) => {
     const preset = presetByName.get(entry.agent);
@@ -408,7 +409,7 @@ function errorCategories({ trial, grade }: GradedTrial): readonly string[] {
 }
 
 export function buildReportStats(
-  config: RunConfigSnapshot,
+  configs: NonEmpty<RunConfigSnapshot>,
   trials: readonly TrialRecord[],
   grades: readonly GradeRecord[],
 ): T.Result<ReportStats, ReportInputError> {
@@ -433,12 +434,12 @@ export function buildReportStats(
   return {
     ok: true,
     value: {
-      config,
+      configs,
       runIds: [...new Set(joined.value.map(({ trial }) => trial.runId))].sort(compareText),
       leaderboard,
       unverified,
       augmentationDeltas: augmentationDeltas(entries),
-      harnessDeltas: harnessDeltas(entries, config.agents),
+      harnessDeltas: harnessDeltas(entries, configs),
       breakdowns,
       workRatios: workRatioGrid(ordered),
       tainted: joined.value.filter(({ trial }) => isTainted(trial)),

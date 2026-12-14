@@ -137,7 +137,7 @@ describe("config", () => {
     ["setup-sandboxes", { kind: "setup-sandboxes", agents: null }],
     ["verify-scorer --corpus-dir /c", { kind: "verify-scorer", corpusDir: "/c" }],
     ["grade --run r1 --compare-runs r2,r3", { runDir: "r1", compareRunDirs: ["r2", "r3"] }],
-    ["report --run r1", { kind: "report", runDir: "r1" }],
+    ["report --run r1 --compare-runs r2", { runDir: "r1", compareRunDirs: ["r2"] }],
   ];
   test.each(commands)("parseCliArgs reads %p", (argv, expected) => {
     const command: config.CliCommand = config.parseCliArgs(argv.split(" "));
