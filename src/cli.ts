@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import * as Config from "./config.ts";
+import { parseHostEnv } from "./config/host-env.ts";
 import { createDownloader, createProcessRunner, readTaskManifest } from "./corpus/manifest.ts";
 import { prepareCorpus } from "./corpus/prepare.ts";
 import { loadScorerPairs } from "./corpus/scorer-cases.ts";
@@ -103,7 +104,7 @@ function pick<V extends { readonly name: string }>(
 }
 
 async function withDatabase<V>(cli: Cli, work: (db: Database) => Promise<V>): Promise<V> {
-  const { db } = Config.parseHostEnv(cli.env);
+  const { db } = parseHostEnv(cli.env);
   if (db === null) {
     const names = "BENCH_PG_ADMIN_URL and BENCH_PG_READONLY_URL";
     throw new Config.ConfigError(`env: ${names}: expected both database URLs, got neither`);
@@ -192,7 +193,7 @@ async function selectRun(command: Command<"run">, cli: Cli) {
   if (profile === undefined || firstPreset === undefined || firstTask === undefined) {
     throw new CommandError(`no task in ${TASKS_FILE} belongs to profile ${command.profile}`);
   }
-  const { providerKeys } = Config.parseHostEnv(cli.env);
+  const { providerKeys } = parseHostEnv(cli.env);
   const keyless = presets.find((preset) => providerKeys[preset.provider] === undefined);
   if (keyless !== undefined) {
     const variable = `${keyless.provider.toUpperCase()}_API_KEY`;

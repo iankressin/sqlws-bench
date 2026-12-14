@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import * as config from "../src/config.ts";
 import type * as T from "../src/types.ts";
-import type { ProviderKeys } from "../src/types/gateway.ts";
 import type {
   AugmentationProfile,
   CliHarnessId,
@@ -29,10 +28,6 @@ const tokens = (parts: Partial<T.ModelTokenUsage>): T.ModelTokenUsage => {
   return { ...zero, requestCount: 1, ...parts };
 };
 const priced = (usd: number): T.TrialCost => ({ kind: "priced", usd });
-const CONN: T.DialectConnectionConfig = {
-  adminUrl: "postgres://h/a",
-  readOnlyUrl: "postgres://h/r",
-};
 const AGENT_TOML =
   'trial_timeout_ms = 1000\nquery_budget = 25\n[agents.a]\nkind = "cli"\nharness = "codex"\nprovider = "openai"\nmodel = "m"\n';
 const PRICE_TOML =
@@ -133,22 +128,6 @@ describe("config", () => {
     const backward = config.computeCostUsd({ c: one, b: one, a: one }, pricing);
     expect(forward).toEqual(priced((0.1 + 0.2 + 0.3) / 1_000_000));
     expect(backward).toEqual(forward);
-  });
-
-  test("parseHostEnv keeps provider keys, pairs the database URLs, and withholds values", () => {
-    const urls = { BENCH_PG_ADMIN_URL: CONN.adminUrl, BENCH_PG_READONLY_URL: CONN.readOnlyUrl };
-    const env: config.HostEnv = config.parseHostEnv({
-      XAI_API_KEY: "k",
-      OPENAI_API_KEY: "",
-      ...urls,
-    });
-    const keys: ProviderKeys = { xai: "k" };
-    expect(env).toEqual({ providerKeys: keys, db: CONN });
-    expect(config.parseHostEnv({})).toEqual({ providerKeys: {}, db: null });
-    const lone = messageOf(() => config.parseHostEnv({ BENCH_PG_ADMIN_URL: CONN.adminUrl }));
-    expect(lone).toStartWith("env: BENCH_PG_READONLY_URL: ");
-    const leak = messageOf(() => config.parseHostEnv({ ...urls, BENCH_PG_ADMIN_URL: "hunter2" }));
-    expect(leak).toBe("env: BENCH_PG_ADMIN_URL: expected a postgres:// URL (value withheld)");
   });
 
   const commands: readonly (readonly [string, object])[] = [

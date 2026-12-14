@@ -1,7 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type * as T from "./types.ts";
-import type { ProviderKeys } from "./types/gateway.ts";
 import type {
   AgentPreset,
   AugmentationProfile,
@@ -31,7 +30,6 @@ const MAX_AGENT_TURNS = 200;
 const MAX_USD_PER_MTOK = 10_000;
 const TOKENS_PER_MTOK = 1_000_000;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const POSTGRES_URL = /^postgres(?:ql)?:\/\/\S+$/;
 // Providers echo dated snapshot ids such as claude-haiku-4-5-20251001 or gpt-5-2025-08-07.
 const SNAPSHOT_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
@@ -46,11 +44,6 @@ export interface AgentsConfig {
   readonly trialTimeoutMs: number;
   readonly queryBudget: number;
   readonly agents: readonly AgentPreset[];
-}
-
-export interface HostEnv {
-  readonly providerKeys: ProviderKeys;
-  readonly db: T.DialectConnectionConfig | null;
 }
 
 export type CliCommand =
@@ -89,7 +82,7 @@ function fail(node: Node, key: string, problem: string): never {
   throw new ConfigError(`${node.file}: ${node.prefix}${key}: ${problem}, got ${got}`);
 }
 
-function keysOf<K extends string>(table: Readonly<Record<K, unknown>>): readonly K[] {
+export function keysOf<K extends string>(table: Readonly<Record<K, unknown>>): readonly K[] {
   const keys: K[] = [];
   for (const key in table) keys.push(key);
   return keys;
@@ -321,32 +314,6 @@ export function computeCostUsd(usageByModel: T.UsageByModel, pricing: PricingTab
   }
   if (unpriced.length > 0) return { kind: "unpriced", models: unpriced };
   return { kind: "priced", usd: usdTimesMTok / TOKENS_PER_MTOK };
-}
-
-// Env values are credentials, so these errors name the variable and never echo its value.
-function envDbUrl(env: Readonly<Record<string, string | undefined>>, key: string): string | null {
-  const value = env[key];
-  if (value === undefined || value === "") return null;
-  if (!POSTGRES_URL.test(value) || !URL.canParse(value)) {
-    throw new ConfigError(`env: ${key}: expected a postgres:// URL (value withheld)`);
-  }
-  return value;
-}
-
-export function parseHostEnv(env: Readonly<Record<string, string | undefined>>): HostEnv {
-  const providerKeys: Partial<Record<T.ProviderId, string>> = {};
-  for (const provider of keysOf(PROVIDER_IDS)) {
-    const value = env[`${provider.toUpperCase()}_API_KEY`];
-    if (value !== undefined && value !== "") providerKeys[provider] = value;
-  }
-  const adminUrl = envDbUrl(env, "BENCH_PG_ADMIN_URL");
-  const readOnlyUrl = envDbUrl(env, "BENCH_PG_READONLY_URL");
-  if ((adminUrl === null) !== (readOnlyUrl === null)) {
-    const missing = adminUrl === null ? "BENCH_PG_ADMIN_URL" : "BENCH_PG_READONLY_URL";
-    throw new ConfigError(`env: ${missing}: expected both database URLs or neither, got one`);
-  }
-  const db = adminUrl !== null && readOnlyUrl !== null ? { adminUrl, readOnlyUrl } : null;
-  return { providerKeys, db };
 }
 
 function csv(node: Node, key: string): readonly string[] | null {
