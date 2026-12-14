@@ -20,11 +20,11 @@ import {
 } from "./manifest.ts";
 import { CODE, type LexState, scanSql, stripLeadingComments } from "./verify-datasets.ts";
 
-// The S3 mirror answered 403 when the other downloads were pinned, so no digest could be
-// verified; the ingester refuses the zip and prints its digest until someone pins it here.
+// The author's Google Drive copy, linked from github.com/hettie-d/postgres_air. Without
+// confirm=t, Drive answers 200 with an HTML virus-scan warning instead of the zip.
 const DUMP_ZIP: PinnedUrl = {
-  url: "https://popsql-misc.s3.us-east-1.amazonaws.com/postgres_air_2024.sql.zip",
-  sha256: null,
+  url: "https://drive.usercontent.google.com/download?id=1C7PVxeYvLDr6n_7qjdA2k0vahv__jMEo&export=download&confirm=t",
+  sha256: "f132969856e8b0599c43db21d0c5da1a5335b6af400ab8918fc38c6b8437cce5",
 };
 const UNZIP_TIMEOUT_MS = 20 * 60_000;
 const EVAL_REPO = "timescale/text-to-sql-eval";

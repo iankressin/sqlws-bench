@@ -318,7 +318,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       `COMMENT ON TABLE "postgres_air"."booking_leg" IS 'Each row in booking_leg represents an individual flight segment tied to a booking and flight.';`,
     );
     const failing = context(await tempDir(), { download: () => Promise.reject(new Error("403")) });
-    expect(await failure(ingestPostgresAir(failing))).toContain("sql.zip instead");
+    expect(await failure(ingestPostgresAir(failing))).toContain("&confirm=t failed");
   });
 
   test("downloads must match their pinned SHA-256; an unpinned one prints its digest", async () => {
@@ -326,13 +326,15 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const fake = context(dir, { download: fakeDownload });
     const actual = M.sha256Hex("fake");
     expect(await M.fetchPinned(fake, { url: "u", sha256: actual }, `${dir}/u`)).toBe(`${dir}/u`);
+    const unpinned = M.fetchPinned(fake, { url: "v", sha256: null }, `${dir}/v`);
+    expect(await failure(unpinned)).toContain(`set sha256: "${actual}"`);
     await Bun.write(path.join(dir, "bird/minidev.zip"), "fake");
     for (const [ingest, digest] of [
       [B.ingestBird, "cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f"],
       [ingestTrack4, "25f9d893c54f903366e0c263f88db0d429dbc2b159d4987ebc1e203242a7e988"],
+      [ingestPostgresAir, "f132969856e8b0599c43db21d0c5da1a5335b6af400ab8918fc38c6b8437cce5"],
     ] as const)
       expect(await failure(ingest(fake))).toContain(`expected ${digest}, actual ${actual}`);
-    expect(await failure(ingestPostgresAir(fake))).toContain(`set sha256: "${actual}"`);
   });
 
   test("Track 4 runs each external step once and reuses the cache after", async () => {
