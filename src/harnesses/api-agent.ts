@@ -1,5 +1,6 @@
 import path from "node:path";
 import type * as T from "../types.ts";
+import { gatePath, llmPath } from "../types/gateway-paths.ts";
 import type {
   AgentHarness,
   ApiStyle,
@@ -256,7 +257,7 @@ interface JsonPost {
 }
 
 async function postJson(ctx: TrialContext, run: RunState, post: JsonPost) {
-  const url = `${HOST_GATEWAY_ORIGIN}:${ctx.gatewayPort}/${post.path}`;
+  const url = `${HOST_GATEWAY_ORIGIN}:${ctx.gatewayPort}${post.path}`;
   const headers = { "content-type": "application/json", ...post.headers };
   const signal = AbortSignal.any([run.deadline, AbortSignal.timeout(post.timeoutMs)]);
   const body = JSON.stringify(post.payload);
@@ -266,7 +267,7 @@ async function postJson(ctx: TrialContext, run: RunState, post: JsonPost) {
 }
 
 async function callGate(ctx: TrialContext, run: RunState, endpoint: T.GateEndpoint, sql: string) {
-  const path = `db/${ctx.token}/${endpoint}`;
+  const path = gatePath(ctx.token, endpoint);
   const post = { path, headers: {}, payload: { sql }, timeoutMs: GATE_REQUEST_TIMEOUT_MS };
   const { response, body } = await postJson(ctx, run, post);
   if (at(body, "ok") === true) return renderGateValue(endpoint, at(body, "value"));
@@ -370,7 +371,7 @@ async function runCall(tools: ReadonlyMap<string, AgentTool>, call: ToolCall): P
 }
 
 async function callLlm(ctx: TrialContext, codec: Codec, turn: TurnRequest, run: RunState) {
-  const path = `llm/${ctx.token}/${ctx.preset.provider}${codec.path(turn.model)}`;
+  const path = llmPath(ctx.token, ctx.preset.provider, codec.path(turn.model));
   const headers = codec.auth(ctx.token);
   const post = { path, headers, payload: codec.body(turn), timeoutMs: LLM_REQUEST_TIMEOUT_MS };
   const { response, body } = await postJson(ctx, run, post);

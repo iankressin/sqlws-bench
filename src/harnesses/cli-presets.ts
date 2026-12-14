@@ -1,4 +1,5 @@
 import type * as T from "../types.ts";
+import { llmPath } from "../types/gateway-paths.ts";
 import type {
   AgentHarness,
   AgentPreset,
@@ -23,35 +24,35 @@ const VERSION_PROBE_TIMEOUT_MS = 30_000;
 
 // Each env name was confirmed in at least one CLI on this host: claude, codex, grok, hermes or pi.
 interface ProviderRoute {
-  readonly path: string;
+  readonly basePath: string;
   readonly baseUrlEnv: readonly string[];
   readonly keyEnv: readonly string[];
 }
 
 const PROVIDER_ROUTES: Readonly<Record<T.ProviderId, ProviderRoute>> = {
   anthropic: {
-    path: "anthropic",
+    basePath: "",
     baseUrlEnv: ["ANTHROPIC_BASE_URL"],
     keyEnv: ["ANTHROPIC_API_KEY"],
   },
   openai: {
-    path: "openai/v1",
+    basePath: "/v1",
     baseUrlEnv: ["OPENAI_BASE_URL"],
     keyEnv: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   },
   xai: {
-    path: "xai/v1",
+    basePath: "/v1",
     baseUrlEnv: ["XAI_BASE_URL", "GROK_XAI_API_BASE_URL"],
     keyEnv: ["XAI_API_KEY"],
   },
-  gemini: { path: "gemini", baseUrlEnv: ["GOOGLE_GEMINI_BASE_URL"], keyEnv: ["GEMINI_API_KEY"] },
+  gemini: { basePath: "", baseUrlEnv: ["GOOGLE_GEMINI_BASE_URL"], keyEnv: ["GEMINI_API_KEY"] },
   moonshot: {
-    path: "moonshot/v1",
+    basePath: "/v1",
     baseUrlEnv: ["KIMI_BASE_URL"],
     keyEnv: ["MOONSHOT_API_KEY", "KIMI_API_KEY"],
   },
   openrouter: {
-    path: "openrouter/v1",
+    basePath: "/v1",
     baseUrlEnv: ["OPENROUTER_BASE_URL"],
     keyEnv: ["OPENROUTER_API_KEY"],
   },
@@ -208,7 +209,7 @@ function buildInvocation(input: TrialContext) {
   // The gateway reads the proxy user to learn which trial a refused CONNECT belongs to.
   const proxyUrl = gateUrl.replace("//", `//${token}:x@`);
   const route = PROVIDER_ROUTES[preset.provider];
-  const llmBaseUrl = `${gateUrl}/llm/${token}/${route.path}`;
+  const llmBaseUrl = `${gateUrl}${llmPath(token, preset.provider, route.basePath)}`;
   const call = { prompt: input.prompt, model: preset.model, provider: preset.provider, llmBaseUrl };
   const env: Record<string, string> = {
     HTTPS_PROXY: proxyUrl,

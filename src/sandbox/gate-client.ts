@@ -1,5 +1,6 @@
 import type { FetchFn, GateEndpoint, GateError, Result } from "../types.ts";
 import type { GateQueryData, GateSqlRequest } from "../types/gateway.ts";
+import { gatePath } from "../types/gateway-paths.ts";
 import { decodeJson, isJsonObject, isMember } from "../types/json.ts";
 import { GATE_ERROR_CODES } from "../types/members.ts";
 
@@ -150,7 +151,7 @@ async function callGate(
   options: GateClientOptions & { readonly gateUrl: string; readonly token: string },
 ): Promise<number> {
   const body: GateSqlRequest = { sql };
-  const url = `${options.gateUrl.replace(/\/+$/, "")}/db/${encodeURIComponent(options.token)}/${verb}`;
+  const url = `${options.gateUrl.replace(/\/+$/, "")}${gatePath(options.token, verb)}`;
   const request = new Request(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
