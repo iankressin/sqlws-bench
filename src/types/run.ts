@@ -1,4 +1,5 @@
 import type { AccessMode, ExecutionProfile, RunId, TrialCost, UsageByModel } from "../types.ts";
+import type { AnthropicCredential } from "./gateway.ts";
 import type { AgentPreset } from "./harness.ts";
 
 export type CostFn = (usageByModel: UsageByModel) => TrialCost;
@@ -16,4 +17,5 @@ export interface RunConfigSnapshot {
   readonly templateDigest: string;
   readonly harnessVersions: Readonly<Record<string, string>>;
   readonly dbSettings: Readonly<Record<string, string>>;
+  readonly anthropicCredential: AnthropicCredential["kind"] | null;
 }

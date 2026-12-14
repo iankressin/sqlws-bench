@@ -141,6 +141,7 @@ test("a throw costs one trial its grade, and grading again retries only unfinish
     templateDigest: "not used",
     harnessVersions: {},
     dbSettings: {},
+    anthropicCredential: null,
   });
   const failed = "PostgreSQL failed outside the query";
   expect(await grade(["fault", "gold2"])).toEqual({

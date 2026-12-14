@@ -25,6 +25,7 @@ const BUILD_TIMEOUT_MS = 60_000;
 const NS_PER_MS = 1_000_000;
 const ORDER_ROWS = 30_000;
 const REAL_KEY = "real-anthropic-key";
+const REAL_TOKEN = "sk-ant-oat01-real-subscription";
 const TEMPLATE_DIGEST = `sha256:${"ab".repeat(32)}`;
 const DOCKER_RUN = [
   ...`docker run -d --pull never --name ${CONTAINER} -p 127.0.0.1::5432 -e`.split(" "),
@@ -287,6 +288,7 @@ describe("run, grade and report against postgres:17", () => {
       sbxVersion: "sbx version v0.56.0 fixture",
       templateDigest: TEMPLATE_DIGEST,
       harnessVersions: { "claude-code": "2.1.346" },
+      anthropicCredential: "api_key",
     });
     expect(config.dbSettings["server_version"]).toStartWith("17");
 
@@ -367,5 +369,37 @@ describe("run, grade and report against postgres:17", () => {
     output.length = 0;
     expect(await cli("run", "--agents", "f", "--profile", "core")).toBe(0);
     expect(output.at(-1)).toStartWith("ran 7 of 7 trials");
+  });
+
+  test("under a subscription token the run records its kind and the sandbox never sees it", async () => {
+    const crossed: string[] = [];
+    const watched: SandboxRunner = {
+      ...sandbox,
+      copyIn: (handle, files) => {
+        crossed.push(JSON.stringify(files));
+        return sandbox.copyIn(handle, files);
+      },
+      exec: (handle, command) => {
+        crossed.push(JSON.stringify([command.argv, command.env, command.cwd]));
+        return sandbox.exec(handle, command);
+      },
+    };
+    const env = { ...ports.env, ANTHROPIC_API_KEY: undefined, CLAUDE_CODE_OAUTH_TOKEN: REAL_TOKEN };
+    const before = new Set(await runDirs());
+    output.length = 0;
+    const subscribed = { ...ports, env, sandbox: watched };
+    expect(await runCli(["run", "--agents", "e"], (line) => output.push(line), subscribed)).toBe(0);
+    const runDir = (await runDirs()).find((dir) => !before.has(dir)) ?? "";
+    const config = await readRunConfig(path.join(runDir, RUN_FILES.config));
+    const names = await Array.fromAsync(new Bun.Glob("**/*").scan({ cwd: runDir }));
+    const kept = await Promise.all(names.map((name) => Bun.file(path.join(runDir, name)).text()));
+    expect([config.anthropicCredential, crossed.length, names.length > 2]).toEqual([
+      "subscription",
+      3,
+      true,
+    ]);
+    expect([...crossed, ...kept, ...output].filter((text) => text.includes(REAL_TOKEN))).toEqual(
+      [],
+    );
   });
 });

@@ -20,6 +20,7 @@ import {
 } from "../types/json.ts";
 import {
   ACCESS_MODES,
+  ANTHROPIC_CREDENTIAL_KINDS,
   API_STYLES,
   CLI_HARNESS_IDS,
   EXECUTION_PROFILES,
@@ -89,6 +90,9 @@ function runConfig(n: Node): RunConfigSnapshot {
     templateDigest: str(n, "templateDigest"),
     harnessVersions: stringMap(child(n, "harnessVersions")),
     dbSettings: stringMap(child(n, "dbSettings")),
+    anthropicCredential: nullable(n, "anthropicCredential", (m, key) =>
+      oneOf(m, key, ANTHROPIC_CREDENTIAL_KINDS),
+    ),
   };
 }
 

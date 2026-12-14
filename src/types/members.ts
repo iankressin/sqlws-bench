@@ -8,6 +8,7 @@ import type {
   SqlFeatureTag,
   TrackId,
 } from "../types.ts";
+import type { AnthropicCredential } from "./gateway.ts";
 import type { ApiStyle, CliHarnessId } from "./harness.ts";
 import type { Choices } from "./json.ts";
 
@@ -42,6 +43,10 @@ export const PROVIDER_IDS: Choices<ProviderId> = {
   gemini: true,
   moonshot: true,
   openrouter: true,
+};
+export const ANTHROPIC_CREDENTIAL_KINDS: Choices<AnthropicCredential["kind"]> = {
+  api_key: true,
+  subscription: true,
 };
 export const CLI_HARNESS_IDS: Choices<CliHarnessId> = {
   "claude-code": true,
