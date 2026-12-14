@@ -30,6 +30,7 @@ import { createAugmentationMaterializer, fsBundleReader } from "./sandbox/augmen
 import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
 import { type DbId, isRunId, isTrialToken } from "./types/ids.ts";
+import type { DialectAdapter } from "./types/dialect.ts";
 import type * as T from "./types.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
 import { isMember } from "./types/json.ts";
@@ -154,7 +155,7 @@ async function snapshotRun(
   cli: Cli,
   command: Command<"run">,
   chosen: Selection,
-  live: { readonly adapter: T.DialectAdapter; readonly gatewayPort: number },
+  live: { readonly adapter: DialectAdapter; readonly gatewayPort: number },
 ): Promise<RunConfigSnapshot> {
   const { profile, presets, first } = chosen;
   const { gatewayPort } = live;

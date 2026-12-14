@@ -13,16 +13,16 @@ import type {
   TableSchema,
 } from "../src/types/schema.ts";
 import type { OrderByKey, SqlAstInfo, SqlLiteral } from "../src/types/sql-ast.ts";
-import type * as T from "../src/types.ts";
+import type { DbError } from "../src/types/dialect.ts";
 
 type Db = SyntheticInstance;
-type Evaluated = Result<CanonicalTable, T.DbError>;
+type Evaluated = Result<CanonicalTable, DbError>;
 type Outcome = counterexample.CounterexampleOutcome;
 type Request = counterexample.CounterexampleRequest;
 type Refuted = Extract<Outcome, { readonly kind: "refuted" }>;
 
 const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
-const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
+const fail = (kind: DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
 const int = (name: string, notNull: boolean): ColumnSchema => {
   return { name, sqlType: "integer", kind: "int", notNull, comment: null, enumValues: null };

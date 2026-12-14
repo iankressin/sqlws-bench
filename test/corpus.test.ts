@@ -14,6 +14,7 @@ import * as V from "../src/corpus/verify-datasets.ts";
 import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
 import type { Result } from "../src/types/result.ts";
 import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
+import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
 import type * as T from "../src/types.ts";
 import { decodeTaskManifest } from "../src/types/artifacts/tasks.ts";
 
@@ -342,7 +343,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
   test("prepare gates Defog gold through fake database ports and writes tasks.jsonl", async () => {
     const cacheDir = await tempDir();
     const builds: string[] = [];
-    const admin: T.DatabaseAdmin = {
+    const admin: DatabaseAdmin = {
       buildDatabase: async (dbId, scripts) => {
         builds.push(dbId, ...scripts.filter((f) => !existsSync(f) || !f.startsWith(cacheDir)));
         return ok(undefined);
@@ -352,7 +353,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
     const rows = (dbId: string): CanonicalRow[] =>
       dbId === "defog_broker" ? [] : [[{ kind: "int", value: "1" }]];
     const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       dialect: "postgres",
       parseAndValidateSelect: async () => ok({ ...none, hasLimit: false }),
       executeReadOnly: async (dbId, sql) =>
@@ -382,7 +383,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
   test("prepare reports drops in draft order when a track's databases interleave", async () => {
     const cacheDir = await tempDir();
     const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       dialect: "postgres",
       parseAndValidateSelect: async () => ok({ ...none, hasLimit: false }),
       executeReadOnly: async (_db, sql) =>
@@ -395,7 +396,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       evalOnSyntheticInstance: refuse,
       close: async () => {},
     };
-    const admin: T.DatabaseAdmin = {
+    const admin: DatabaseAdmin = {
       buildDatabase: async () => ok(undefined),
       close: async () => {},
     };

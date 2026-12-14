@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createPostgresAdmin } from "../src/dialects/postgres/index.ts";
 import { type DbId, isDbId } from "../src/types/ids.ts";
-import type * as T from "../src/types.ts";
+import type { DialectConnectionConfig } from "../src/types/dialect.ts";
 
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
 const ADMIN_PASSWORD = "admin_test_password";
@@ -13,7 +13,7 @@ const READY_POLL_INTERVAL_MS = 250;
 const BUILD_TIMEOUT_MS = 60_000;
 const DEFAULT_MAX_CONNECTIONS = 20;
 
-export interface TestServer extends T.DialectConnectionConfig {
+export interface TestServer extends DialectConnectionConfig {
   readonly build: (db: DbId, sql: string) => Promise<void>;
   readonly stop: () => Promise<void>;
 }

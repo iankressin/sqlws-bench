@@ -28,6 +28,20 @@ import type {
   SqlLiteral,
   SqlRejection,
 } from "../src/types/sql-ast.ts";
+import type {
+  DatabaseAdmin,
+  DbError,
+  DialectAdapter,
+  DialectConnectionConfig,
+  DialectFactory,
+  DialectId,
+  ExecCaps,
+  ExplainResult,
+  PlanWarning,
+  ProfileOptions,
+  QueryResult,
+  WorkMetrics,
+} from "../src/types/dialect.ts";
 import type * as T from "../src/types.ts";
 import type {
   GateQueryData,
@@ -88,7 +102,7 @@ const TASK: TaskId = brand(isTaskId, "defog:academic:12");
 const RUN: RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
 const TOKEN: TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
 const KEY: TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
-const DIALECT: T.DialectId = "postgres";
+const DIALECT: DialectId = "postgres";
 const TRACK: T.TrackId = "functional";
 const MODE: T.AccessMode = "live-db";
 const HARD: T.Difficulty = "hard";
@@ -126,28 +140,28 @@ const AST: SqlAstInfo = {
   environmentReads: [],
 };
 const REJECTED: SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
-const TIMEOUT: T.DbError = { kind: "timeout", message: "canceled after 30000 ms" };
-const ROWS: T.QueryResult = { table: IDS, truncated: false, execMs: 2 };
-const PLAN: T.ExplainResult = { planSummary: "Seq Scan on author", execMs: 1 };
-const SORT: T.PlanWarning = "external_sort";
-const WORK: T.WorkMetrics = {
+const TIMEOUT: DbError = { kind: "timeout", message: "canceled after 30000 ms" };
+const ROWS: QueryResult = { table: IDS, truncated: false, execMs: 2 };
+const PLAN: ExplainResult = { planSummary: "Seq Scan on author", execMs: 1 };
+const SORT: PlanWarning = "external_sort";
+const WORK: WorkMetrics = {
   logicalWork: 12,
   workUnit: "pages_8kb",
   execMs: 1.5,
   diskSpill: true,
   planWarnings: [SORT],
 };
-const CONN: T.DialectConnectionConfig = {
+const CONN: DialectConnectionConfig = {
   adminUrl: "postgres://h/a",
   readOnlyUrl: "postgres://h/r",
 };
-const dialect: T.DialectAdapter = {
+const dialect: DialectAdapter = {
   dialect: DIALECT,
   parseAndValidateSelect: (sql) => Promise.resolve(sql === SQL.sql ? ok(AST) : err(REJECTED)),
   introspectSchema: () => Promise.resolve(CATALOG),
-  executeReadOnly: (_db, _sql, _caps: T.ExecCaps) => Promise.resolve(ok(ROWS)),
+  executeReadOnly: (_db, _sql, _caps: ExecCaps) => Promise.resolve(ok(ROWS)),
   explainOnly: () => Promise.resolve(ok(PLAN)),
-  profileEfficiency: (_db, _sql, _runs: T.ProfileOptions) => Promise.resolve(ok(WORK)),
+  profileEfficiency: (_db, _sql, _runs: ProfileOptions) => Promise.resolve(ok(WORK)),
   evalOnSyntheticInstance: (_dbId, _instance, sqls) => Promise.resolve(ok(sqls.map(() => ok(IDS)))),
   close: () => Promise.resolve(),
 };
@@ -161,7 +175,7 @@ const priced = (usd: number): TrialCost => ({ kind: "priced", usd });
 const USAGE: UsageByModel = { m: tokens({ uncachedInputTokens: 1_000_000 }) };
 const BUSY: GateError = { code: "budget_exhausted", message: "25 of 25 queries used" };
 const GATE_SEAL: GateSubmitData = { sealedAtNs: "7000000000" };
-type GateReply = GateResponse<GateQueryData | GateSubmitData | T.ExplainResult>;
+type GateReply = GateResponse<GateQueryData | GateSubmitData | ExplainResult>;
 const REPLIES: readonly GateReply[] = [ok(GATE_SEAL), ok(PLAN), err(BUSY)];
 const CALL: DbCallEntry = {
   offsetMs: 120,
@@ -280,8 +294,8 @@ describe("contracts", () => {
   });
 
   test("createDialect hands the connection to the registered factory and names a gap", async () => {
-    const seen: T.DialectConnectionConfig[] = [];
-    const factory: T.DialectFactory = (connection) => {
+    const seen: DialectConnectionConfig[] = [];
+    const factory: DialectFactory = (connection) => {
       seen.push(connection);
       return Promise.resolve(dialect);
     };
@@ -310,7 +324,7 @@ describe("contracts", () => {
     expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[SandboxHandle, SandboxCommand]>();
     expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<ExecOutcome>>();
     expectTypeOf<Parameters<AgentHarness["runTrial"]>>().toEqualTypeOf<[TrialContext]>();
-    expectTypeOf<Parameters<T.DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
+    expectTypeOf<Parameters<DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
       [DbId, readonly string[], number]
     >();
     expectTypeOf<AugmentationMaterializer>().parameters.toEqualTypeOf<[AugmentationRequest]>();

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { renderMarkdown } from "../src/report/markdown.ts";
 import { buildReportStats, type GradedTrial, type ReportStats } from "../src/report/stats.ts";
 import { isRunId, isTaskId } from "../src/types/ids.ts";
+import type { WorkMetrics } from "../src/types/dialect.ts";
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
@@ -98,7 +99,7 @@ function cell(markdown: string, title: string, rowLabel: string, column: string)
 }
 
 function profiled(score: number, extra: { mostEfficient: boolean; baselinePages: number | null }) {
-  const work = (logicalWork: number): T.WorkMetrics => ({
+  const work = (logicalWork: number): WorkMetrics => ({
     logicalWork,
     workUnit: "pages_8kb",
     execMs: 1,

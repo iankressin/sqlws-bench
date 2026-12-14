@@ -1,6 +1,7 @@
 import type { CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
 import type { ColumnSchema, SchemaCatalog, TableSchema } from "../src/types/schema.ts";
+import type { DbError, DialectAdapter, ProfileOptions } from "../src/types/dialect.ts";
 import type * as T from "../src/types.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import type { TaintReason } from "../src/types/ledger.ts";
@@ -15,13 +16,13 @@ export function brand<B extends string>(guard: (raw: string) => raw is B, raw: s
 interface FakeQuery {
   readonly rows: readonly string[];
   readonly synthetic?: readonly string[];
-  readonly error?: T.DbError;
+  readonly error?: DbError;
   readonly pages?: number;
   readonly tables?: readonly string[];
 }
 
 export const DB = brand(isDbId, "shop");
-const TIMEOUT: T.DbError = { kind: "timeout", message: "ran past 30 s" };
+const TIMEOUT: DbError = { kind: "timeout", message: "ran past 30 s" };
 const QUERIES: Readonly<Record<string, FakeQuery>> = {
   gold: { rows: ["Alice"], pages: 40 },
   fast: { rows: ["Alice"], pages: 10 },
@@ -69,10 +70,10 @@ export interface Probe {
   profiled: string[];
   inFlight: number;
   maxInFlight: number;
-  options: T.ProfileOptions[];
+  options: ProfileOptions[];
 }
 
-export function fakeAdapter(probe: Probe): T.DialectAdapter {
+export function fakeAdapter(probe: Probe): DialectAdapter {
   const unused = (): Promise<never> => Promise.reject(new Error("the grader must not call this"));
   const known = (sql: string): FakeQuery | undefined => QUERIES[sql];
   return {

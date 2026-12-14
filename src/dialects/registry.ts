@@ -4,7 +4,7 @@ import type {
   DialectConnectionConfig,
   DialectFactory,
   DialectId,
-} from "../types.ts";
+} from "../types/dialect.ts";
 import { createPostgresAdmin, createPostgresDialect } from "./postgres/index.ts";
 
 export type DialectFactories = Readonly<Record<DialectId, DialectFactory | null>>;

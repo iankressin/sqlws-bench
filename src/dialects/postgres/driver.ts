@@ -4,7 +4,7 @@ import type { DbId } from "../../types/ids.ts";
 import type { Result } from "../../types/result.ts";
 import type { SchemaCatalog } from "../../types/schema.ts";
 import type { SqlAstInfo } from "../../types/sql-ast.ts";
-import type { DbError, ExecCaps, QueryResult } from "../../types.ts";
+import type { DbError, ExecCaps, QueryResult } from "../../types/dialect.ts";
 import {
   type ByteGuard,
   fetchCapBytes,

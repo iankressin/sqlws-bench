@@ -9,7 +9,7 @@ import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
 import { type DbId, isDbId } from "../src/types/ids.ts";
 import type { SyntheticInstance } from "../src/types/schema.ts";
-import type * as T from "../src/types.ts";
+import type { DialectAdapter, ExecCaps, QueryResult } from "../src/types/dialect.ts";
 
 const CONTAINER = `sqlbench-test-1a-postgres-${process.pid}`;
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
@@ -44,8 +44,8 @@ const LEAK_REFUSAL =
 const INTROSPECTION_SQL = `SELECT oid::regprocedure::text FROM pg_proc WHERE proname
   ~ '^pg_stat_get_(activity$|backend_)' AND has_function_privilege('bench_ro', oid, 'EXECUTE')`;
 const LEFTOVERS_SQL = "SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE 'bench_synth%'";
-const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
-const SHORT_CAPS: T.ExecCaps = { ...ROOMY_CAPS, timeoutMs: SHORT_TIMEOUT_MS };
+const ROOMY_CAPS: ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
+const SHORT_CAPS: ExecCaps = { ...ROOMY_CAPS, timeoutMs: SHORT_TIMEOUT_MS };
 const SHORT_PROFILE = { warmupRuns: 1, measuredRuns: 40, timeoutMs: SHORT_TIMEOUT_MS };
 const BOOK_ROWS = 20_000;
 const DOCKER_RUN = [
@@ -100,13 +100,13 @@ CREATE FUNCTION quote_ident(name) RETURNS text LANGUAGE sql AS $$ COPY (SELECT 1
 
 describe("postgres:17 integration", () => {
   let [fixtureDir, adminUrl, roDbUrl] = ["", "", ""];
-  let adapter: T.DialectAdapter | null = null;
+  let adapter: DialectAdapter | null = null;
 
-  const live = (): T.DialectAdapter => {
+  const live = (): DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };
-  const query = async (sql: string, caps: T.ExecCaps = ROOMY_CAPS): Promise<T.QueryResult> => {
+  const query = async (sql: string, caps: ExecCaps = ROOMY_CAPS): Promise<QueryResult> => {
     const result = await live().executeReadOnly(DB, sql, caps);
     if (!result.ok) throw new Error(`${sql} failed: ${result.error.message}`);
     return result.value;
@@ -266,7 +266,7 @@ describe("postgres:17 integration", () => {
 
   test("row and byte caps truncate and say so", async () => {
     const sql = "SELECT g FROM generate_series(1, 100) g ORDER BY g";
-    const caps: Partial<T.ExecCaps>[] = [{ maxRows: 10 }, { maxRows: 100 }, { maxBytes: 20 }];
+    const caps: Partial<ExecCaps>[] = [{ maxRows: 10 }, { maxRows: 100 }, { maxBytes: 20 }];
     const reads = await Promise.all(caps.map((cap) => query(sql, { ...ROOMY_CAPS, ...cap })));
     const got = reads.map((r) => `${r.table.rows.length} ${r.truncated}`);
     expect(got).toEqual(["10 true", "100 false", "14 true"]);

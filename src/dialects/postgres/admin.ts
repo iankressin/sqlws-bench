@@ -1,7 +1,7 @@
 import type { SQL } from "bun";
 import type { DbId } from "../../types/ids.ts";
 import type { Result } from "../../types/result.ts";
-import type { DatabaseAdmin, DbError, DialectConnectionConfig } from "../../types.ts";
+import type { DatabaseAdmin, DbError, DialectConnectionConfig } from "../../types/dialect.ts";
 import {
   type DbResult,
   elapsedMs,

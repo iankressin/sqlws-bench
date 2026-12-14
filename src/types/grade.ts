@@ -2,7 +2,8 @@ import type { CanonicalTable } from "./canonical.ts";
 import type { Result } from "./result.ts";
 import type { SyntheticInstance } from "./schema.ts";
 import type { SqlFeatureTag } from "./sql-ast.ts";
-import type { DbError, Difficulty, TrackId, WorkMetrics } from "../types.ts";
+import type { DbError, WorkMetrics } from "./dialect.ts";
+import type { Difficulty, TrackId } from "../types.ts";
 import type { TrialKey } from "./trial.ts";
 
 export type MismatchCategory =

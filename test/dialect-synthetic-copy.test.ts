@@ -5,7 +5,7 @@ import { findCounterexample } from "../src/grader/counterexample.ts";
 import type { CanonicalValue } from "../src/types/canonical.ts";
 import type { SchemaCatalog, SyntheticTable, TableSchema } from "../src/types/schema.ts";
 import type { SqlAstInfo } from "../src/types/sql-ast.ts";
-import type * as T from "../src/types.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
 const CONTAINER = `sqlbench-test-3s-copy-${process.pid}`;
@@ -93,14 +93,14 @@ const int = (value: number): CanonicalValue => ({ kind: "int", value: String(val
 
 describe("the synthetic copy of a task database on postgres:17", () => {
   let server: TestServer | null = null;
-  let adapter: T.DialectAdapter | null = null;
+  let adapter: DialectAdapter | null = null;
   let catalog: SchemaCatalog | null = null;
 
   const lab = (): TestServer => {
     if (server === null) throw new Error("integration setup did not finish");
     return server;
   };
-  const live = (): T.DialectAdapter => {
+  const live = (): DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };

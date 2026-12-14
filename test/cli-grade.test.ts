@@ -7,7 +7,7 @@ import { gradeRun, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
 import type { CanonicalValue } from "../src/types/canonical.ts";
 import { isRunId } from "../src/types/ids.ts";
-import type * as T from "../src/types.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
 import type { ScorerCase } from "../src/types/scorer.ts";
 import {
   CATALOG,
@@ -203,7 +203,7 @@ describe("run files", () => {
     const columns = ["name", "setting"].map((name) => ({ name, kind: "text" as const }));
     const answer = { table: { columns, rows }, truncated: false, execMs: 1 };
     const seen: string[] = [];
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       ...fakeAdapter(probe),
       executeReadOnly: (dbId, sql) => {
         seen.push(`${dbId}: ${sql.split(" WHERE")[0]}`);

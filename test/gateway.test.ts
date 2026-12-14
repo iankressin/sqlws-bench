@@ -7,6 +7,7 @@ import { type GatewayServer, startGatewayServer, UPSTREAM_BASES } from "../src/g
 import type { CanonicalTable } from "../src/types/canonical.ts";
 import { isDbId, isTrialToken } from "../src/types/ids.ts";
 import type { Result } from "../src/types/result.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
 import type * as T from "../src/types.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { UsageByModel } from "../src/types/usage.ts";
@@ -122,7 +123,7 @@ const RENDERED = [
 function fakeDb(clock: { ms: number }) {
   const idle: Promise<unknown> = Promise.resolve();
   const db = { executed: new Array<string>(), parsing: 0, parseHold: idle, executeHold: idle };
-  const adapter: T.DialectAdapter = {
+  const adapter: DialectAdapter = {
     dialect: "postgres",
     async parseAndValidateSelect(sql) {
       db.parsing += 1;

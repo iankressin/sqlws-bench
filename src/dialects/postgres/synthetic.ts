@@ -2,7 +2,7 @@ import { SQL } from "bun";
 import type { CanonicalRow, CanonicalTable } from "../../types/canonical.ts";
 import type { Result } from "../../types/result.ts";
 import type { SyntheticInstance, SyntheticTable, TableSchema } from "../../types/schema.ts";
-import type { DbError } from "../../types.ts";
+import type { DbError } from "../../types/dialect.ts";
 import { cellText } from "./cells.ts";
 import { type ResolvedTypes, resolveColumnTypes } from "./column-types.ts";
 import type { CopySession } from "./copy.ts";

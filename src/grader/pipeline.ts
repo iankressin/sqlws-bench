@@ -4,8 +4,14 @@ import type { DbId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
 import type { SchemaCatalog } from "../types/schema.ts";
 import type { OrderByKey, SqlAstInfo } from "../types/sql-ast.ts";
+import {
+  type DbError,
+  type DialectAdapter,
+  type ExecCaps,
+  SUBMISSION_EXEC_TIMEOUT_MS,
+  type WorkMetrics,
+} from "../types/dialect.ts";
 import type * as T from "../types.ts";
-import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { type ExecutedSubmission, type FunnelVerdict, gradeCorrectness } from "./anti-cheat.ts";
@@ -27,15 +33,15 @@ const SUBMISSION_PROFILE_TIMEOUT_MS = 3 * 60_000;
 const REFERENCE_PROFILE_TIMEOUT_MS = 30 * 60_000;
 
 const RESULT_CAPS = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_BYTES };
-const SUBMISSION_CAPS: T.ExecCaps = { ...RESULT_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
-const GOLD_CAPS: T.ExecCaps = { ...RESULT_CAPS, timeoutMs: GOLD_EXEC_TIMEOUT_MS };
+const SUBMISSION_CAPS: ExecCaps = { ...RESULT_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
+const GOLD_CAPS: ExecCaps = { ...RESULT_CAPS, timeoutMs: GOLD_EXEC_TIMEOUT_MS };
 const EXPLAIN_RUNS = { warmupRuns: WARMUP_EXPLAIN_RUNS, measuredRuns: MEASURED_EXPLAIN_RUNS };
-const OVER_CAPS: T.DbError = {
+const OVER_CAPS: DbError = {
   kind: "runtime",
   message: `the result exceeds ${MAX_RESULT_ROWS} rows or ${MAX_RESULT_BYTES} bytes`,
 };
 
-type Profile = Result<T.WorkMetrics, T.DbError>;
+type Profile = Result<WorkMetrics, DbError>;
 type Settled = Extract<FunnelVerdict, { readonly kind: "graded" }>;
 
 // funnelMs covers parsing, execution, comparison, the audit and the counterexample search.
@@ -85,7 +91,7 @@ interface Measured extends Judged {
 }
 
 interface GradeContext {
-  readonly adapter: T.DialectAdapter;
+  readonly adapter: DialectAdapter;
   readonly clock: T.Clock;
   readonly catalogs: Map<DbId, SchemaCatalog>;
 }
@@ -126,7 +132,7 @@ async function loadReference(ctx: GradeContext, task: T.TaskSpec): Promise<Refer
 }
 
 async function runFunnel(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   task: T.TaskSpec,
   reference: Reference,
   submitted: Submission,
@@ -176,20 +182,20 @@ async function gradeEfficiency(
   ctx: GradeContext,
   task: T.TaskSpec,
   judged: readonly Judged[],
-  compareWorks: readonly T.WorkMetrics[],
+  compareWorks: readonly WorkMetrics[],
 ): Promise<readonly Measured[]> {
   const unmeasured = (kind: "ineligible" | "unverified"): Measured[] =>
     judged.map((entry) => ({ ...entry, efficiency: { kind }, profileMs: 0 }));
   if (!task.efficiencyEligible) return unmeasured("ineligible");
   if (judged.every((entry) => verifiedSql(entry) === null)) return unmeasured("unverified");
   const profile = serialProfiler(ctx, task);
-  const reference = async (sql: string): Promise<T.WorkMetrics> => {
+  const reference = async (sql: string): Promise<WorkMetrics> => {
     const work = await profile(sql, REFERENCE_PROFILE_TIMEOUT_MS);
     if (work.ok) return work.value;
     throw new Error(`task ${task.id}: reference profile failed: ${work.error.message}`);
   };
   const [firstGold, ...otherGolds] = task.goldSql;
-  const referenceWorks: [T.WorkMetrics, ...T.WorkMetrics[]] = [await reference(firstGold)];
+  const referenceWorks: [WorkMetrics, ...WorkMetrics[]] = [await reference(firstGold)];
   for (const sql of otherGolds) referenceWorks.push(await reference(sql));
   const baselineWork = task.baselineSql === null ? null : await reference(task.baselineSql);
   const entries: (Judged & { profile: Profile | null; profileMs: number })[] = [];
@@ -212,7 +218,7 @@ async function gradeEfficiency(
 async function gradeTask(
   ctx: GradeContext,
   { task, trials }: TaskGroup,
-  compareWorks: readonly T.WorkMetrics[],
+  compareWorks: readonly WorkMetrics[],
 ): Promise<TaskGrades> {
   const reference = await loadReference(ctx, task);
   const judged: Judged[] = [];
@@ -295,7 +301,7 @@ type CaseVerdict = "different" | "same" | "skipped";
 
 // A query in another dialect may fail to run here, which says nothing about the scorer.
 async function compareOnSeed(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   seedDb: DbId,
   scored: ScorerCase,
   orderByKeys: readonly OrderByKey[],
@@ -307,7 +313,7 @@ async function compareOnSeed(
   return compared.strictEx ? "same" : "different";
 }
 
-async function judgeCase(adapter: T.DialectAdapter, scored: ScorerCase): Promise<CaseVerdict> {
+async function judgeCase(adapter: DialectAdapter, scored: ScorerCase): Promise<CaseVerdict> {
   const { catalog, seedDb, referenceSql, candidateSql } = scored;
   const reference = await adapter.parseAndValidateSelect(referenceSql);
   const candidate = await adapter.parseAndValidateSelect(candidateSql);
@@ -339,7 +345,7 @@ function rate(hits: number, misses: number): number | null {
 // apart. precision and recall rate the scorer at telling apart the pairs labelled different.
 export async function verifyScorerAgainstCorpus(
   cases: readonly ScorerCase[],
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
 ) {
   const judged: { readonly scored: ScorerCase; readonly verdict: CaseVerdict }[] = [];
   for (const scored of cases) judged.push({ scored, verdict: await judgeCase(adapter, scored) });

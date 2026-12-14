@@ -14,7 +14,11 @@ import { type DbId, isDbId } from "../src/types/ids.ts";
 import type { Result } from "../src/types/result.ts";
 import type { SchemaCatalog, TableSchema } from "../src/types/schema.ts";
 import type { SqlAstInfo } from "../src/types/sql-ast.ts";
-import type * as T from "../src/types.ts";
+import type {
+  DatabaseAdmin,
+  DialectAdapter,
+  DialectConnectionConfig,
+} from "../src/types/dialect.ts";
 import type { CounterexampleWitness } from "../src/types/grade.ts";
 import { BIRD_SCHEMA, birdDdl } from "./bird-ddl.ts";
 
@@ -87,9 +91,9 @@ type Witness = CounterexampleWitness;
 type Judged<L> = { readonly audit: AuditCase<L>; readonly verdict: Verdict };
 
 interface Lab {
-  readonly config: T.DialectConnectionConfig;
-  readonly adapter: T.DialectAdapter;
-  readonly admin: T.DatabaseAdmin;
+  readonly config: DialectConnectionConfig;
+  readonly adapter: DialectAdapter;
+  readonly admin: DatabaseAdmin;
   readonly dir: string;
 }
 
@@ -141,7 +145,7 @@ function hitsFloorRule(
     );
 }
 
-async function parse(adapter: T.DialectAdapter, sql: string): Promise<Result<Parsed, string>> {
+async function parse(adapter: DialectAdapter, sql: string): Promise<Result<Parsed, string>> {
   const parsed = await adapter.parseAndValidateSelect(sql);
   return parsed.ok
     ? { ok: true, value: { sql, ast: parsed.value } }
@@ -151,7 +155,7 @@ async function parse(adapter: T.DialectAdapter, sql: string): Promise<Result<Par
 // The setups carry no rows, so running both queries on empty copies of their tables is the
 // comparator step that a graded trial runs on the task database.
 async function onEmptyTables(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   catalog: SchemaCatalog,
   queries: readonly [Parsed, Parsed],
 ): Promise<Result<readonly [CanonicalTable, CanonicalTable], string>> {
@@ -170,7 +174,7 @@ async function onEmptyTables(
   return { ok: true, value: [gold.value, candidate.value] };
 }
 
-async function judge<L>(adapter: T.DialectAdapter, audit: AuditCase<L>): Promise<Verdict> {
+async function judge<L>(adapter: DialectAdapter, audit: AuditCase<L>): Promise<Verdict> {
   const { catalog } = audit;
   if (!catalog.ok) return { kind: "unjudged", detail: `setup: ${catalog.error}` };
   const gold = await parse(adapter, audit.gold);

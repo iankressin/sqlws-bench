@@ -1,6 +1,7 @@
 import type { DbId, TrialToken } from "./ids.ts";
 import type { Result } from "./result.ts";
-import type { AccessMode, DialectId, ProviderId } from "../types.ts";
+import type { DialectId } from "./dialect.ts";
+import type { AccessMode, ProviderId } from "../types.ts";
 import type { GateError, TrialLedger } from "./ledger.ts";
 
 export type AnthropicCredential =

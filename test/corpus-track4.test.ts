@@ -7,7 +7,7 @@ import type * as M from "../src/corpus/manifest.ts";
 import * as P from "../src/corpus/prepare.ts";
 import { copyPatchedCrate, ingestTrack4 } from "../src/corpus/track4.ts";
 import type { Result } from "../src/types/result.ts";
-import type * as T from "../src/types.ts";
+import type { DatabaseAdmin, DbError, DialectAdapter, WorkMetrics } from "../src/types/dialect.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const scratch: string[] = [];
@@ -64,11 +64,11 @@ const NO_FEATURES = {
   environmentReads: [],
   hasLimit: false,
 };
-const TIMEOUT: Result<never, T.DbError> = {
+const TIMEOUT: Result<never, DbError> = {
   ok: false,
   error: { kind: "timeout", message: "canceling statement" },
 };
-const PAGES = (logicalWork: number, execMs = 1): T.WorkMetrics => ({
+const PAGES = (logicalWork: number, execMs = 1): WorkMetrics => ({
   logicalWork,
   workUnit: "pages_8kb",
   execMs,
@@ -76,7 +76,7 @@ const PAGES = (logicalWork: number, execMs = 1): T.WorkMetrics => ({
   planWarnings: [],
 });
 
-function fakeAdapter(ports: Partial<T.DialectAdapter>): T.DialectAdapter {
+function fakeAdapter(ports: Partial<DialectAdapter>): DialectAdapter {
   return {
     dialect: "postgres",
     parseAndValidateSelect: async () => ok(NO_FEATURES),
@@ -96,12 +96,12 @@ const goldOf = (drafts: readonly M.TaskDraft[], id: string): readonly string[] =
 
 // Ingests Track 4 into a fresh cache, then prepares it through the given adapter.
 async function prepareTrack4(
-  adapter: (drafts: readonly M.TaskDraft[]) => T.DialectAdapter,
+  adapter: (drafts: readonly M.TaskDraft[]) => DialectAdapter,
 ): Promise<{ drafts: readonly M.TaskDraft[]; report: P.PrepareReport }> {
   const cacheDir = await tempDir();
   const run = fakeTools(cacheDir);
   const { tasks: drafts } = await ingestTrack4(context(cacheDir, { run }));
-  const admin: T.DatabaseAdmin = {
+  const admin: DatabaseAdmin = {
     buildDatabase: async () => ok(undefined),
     close: async () => {},
   };

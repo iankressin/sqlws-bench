@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { ConfigError } from "../src/config.ts";
 import { type HostEnv, parseHostEnv } from "../src/config/host-env.ts";
-import type * as T from "../src/types.ts";
+import type { DialectConnectionConfig } from "../src/types/dialect.ts";
 import type { ProviderKeys } from "../src/types/gateway.ts";
 
-const CONN: T.DialectConnectionConfig = {
+const CONN: DialectConnectionConfig = {
   adminUrl: "postgres://h/a",
   readOnlyUrl: "postgres://h/r",
 };

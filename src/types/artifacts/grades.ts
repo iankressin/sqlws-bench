@@ -2,7 +2,7 @@ import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../canonical.
 import { isRunId, isTaskId } from "../ids.ts";
 import type { Result } from "../result.ts";
 import type { ColumnSchema, ForeignKey, SyntheticTable, TableSchema } from "../schema.ts";
-import type * as T from "../../types.ts";
+import type { DbError, PlanWarning, WorkMetrics } from "../dialect.ts";
 import {
   bool,
   child,
@@ -38,7 +38,7 @@ const VALUE_KINDS: Choices<CanonicalValue["kind"]> = {
   timestamp_utc: true,
   json: true,
 };
-const DB_ERROR_KINDS: Choices<T.DbError["kind"]> = {
+const DB_ERROR_KINDS: Choices<DbError["kind"]> = {
   syntax: true,
   catalog: true,
   timeout: true,
@@ -75,12 +75,12 @@ const EFFICIENCY_KINDS: Choices<EfficiencyGrade["kind"]> = {
   profile_failed: true,
   profiled: true,
 };
-const WORK_UNITS: Choices<T.WorkMetrics["workUnit"]> = {
+const WORK_UNITS: Choices<WorkMetrics["workUnit"]> = {
   pages_8kb: true,
   bytes_scanned: true,
   rows_scanned: true,
 };
-const PLAN_WARNINGS: Choices<T.PlanWarning> = {
+const PLAN_WARNINGS: Choices<PlanWarning> = {
   external_sort: true,
   multi_batch_hash: true,
   cartesian_nested_loop: true,
@@ -119,7 +119,7 @@ function canonicalTable(n: Node): CanonicalTable {
   return { columns: list(n, "columns", column), rows: list(n, "rows", canonicalRow) };
 }
 
-function dbError(n: Node): T.DbError {
+function dbError(n: Node): DbError {
   return { kind: oneOf(n, "kind", DB_ERROR_KINDS), message: str(n, "message") };
 }
 
@@ -193,7 +193,7 @@ function correctness(n: Node): Correctness {
   }
 }
 
-function workMetrics(n: Node): T.WorkMetrics {
+function workMetrics(n: Node): WorkMetrics {
   return {
     logicalWork: num(n, "logicalWork"),
     workUnit: oneOf(n, "workUnit", WORK_UNITS),

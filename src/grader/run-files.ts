@@ -2,6 +2,7 @@ import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { DbId, RunId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
+import type { DialectAdapter, DialectId, ExecCaps } from "../types/dialect.ts";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { decodeGrades } from "../types/artifacts/grades.ts";
@@ -78,16 +79,16 @@ export async function appendGradeRecords(
   await appendFile(file, gradeLines(grades));
 }
 
-const SETTINGS_CAPS: T.ExecCaps = { timeoutMs: 10_000, maxRows: 100, maxBytes: 64 * 1024 };
+const SETTINGS_CAPS: ExecCaps = { timeoutMs: 10_000, maxRows: 100, maxBytes: 64 * 1024 };
 // Each query returns name and value rows for the settings that shape plans, timings and page counts.
-const SETTINGS_SQL: Readonly<Record<T.DialectId, string>> = {
+const SETTINGS_SQL: Readonly<Record<DialectId, string>> = {
   postgres: `SELECT name, setting FROM pg_settings WHERE name IN ('server_version', 'shared_buffers',
     'work_mem', 'max_parallel_workers_per_gather', 'random_page_cost', 'jit', 'autovacuum',
     'track_activities', 'TimeZone') ORDER BY name`,
 };
 
 export async function readDbSettings(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   dbId: DbId,
 ): Promise<Readonly<Record<string, string>>> {
   const read = await adapter.executeReadOnly(dbId, SETTINGS_SQL[adapter.dialect], SETTINGS_CAPS);

@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { TaskId } from "../types/ids.ts";
 import type { Result } from "../types/result.ts";
+import type { DialectAdapter, WorkMetrics } from "../types/dialect.ts";
 import type * as T from "../types.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
@@ -8,7 +9,7 @@ import { readRunFile, RUN_FILES, type RunFileError } from "./run-files.ts";
 import type { GradeRecord } from "../types/grade.ts";
 
 export interface GradeConfig {
-  readonly adapter: T.DialectAdapter;
+  readonly adapter: DialectAdapter;
   readonly clock: T.Clock;
   readonly compareRunDirs: readonly string[];
 }
@@ -31,7 +32,7 @@ export interface TaskGroup {
 
 interface LoadedRun {
   readonly groups: readonly TaskGroup[];
-  readonly compareWorks: ReadonlyMap<TaskId, readonly T.WorkMetrics[]>;
+  readonly compareWorks: ReadonlyMap<TaskId, readonly WorkMetrics[]>;
 }
 
 const refuse = (kind: GradeRunError["kind"], message: string): Result<never, GradeRunError> => ({
@@ -99,7 +100,7 @@ async function readCompareWorks(
   config: GradeConfig,
   manifestSha256: string,
 ): Promise<Result<LoadedRun["compareWorks"], GradeRunError>> {
-  const works = new Map<TaskId, T.WorkMetrics[]>();
+  const works = new Map<TaskId, WorkMetrics[]>();
   for (const dir of config.compareRunDirs) {
     const other = await readComparedRun(dir, manifestSha256);
     if (!other.ok) return other;

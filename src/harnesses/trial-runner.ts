@@ -1,5 +1,6 @@
 import { appendFile } from "node:fs/promises";
 import { isTrialToken, type RunId, type TrialToken } from "../types/ids.ts";
+import type { DialectId } from "../types/dialect.ts";
 import type * as T from "../types.ts";
 import type { TrialGatewayPort } from "../types/gateway.ts";
 import type {
@@ -19,7 +20,7 @@ const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
 const TRIAL_TOKEN_BYTES = 16;
 const SANDBOX_NAME_SUFFIX_CHARS = 12;
-const DIALECT_NAMES: Readonly<Record<T.DialectId, string>> = { postgres: "PostgreSQL" };
+const DIALECT_NAMES: Readonly<Record<DialectId, string>> = { postgres: "PostgreSQL" };
 
 export interface TrialJob {
   readonly task: T.TaskSpec;

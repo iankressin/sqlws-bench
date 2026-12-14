@@ -2,13 +2,13 @@ import type { CanonicalValue } from "../types/canonical.ts";
 import type { Result } from "../types/result.ts";
 import type { SqlRejection } from "../types/sql-ast.ts";
 import type {
-  Clock,
   DbError,
   DialectAdapter,
   DialectId,
   ExecCaps,
   ExplainResult,
-} from "../types.ts";
+} from "../types/dialect.ts";
+import type { Clock } from "../types.ts";
 import type {
   GateQueryData,
   GateResponse,

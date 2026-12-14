@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { DbId } from "../types/ids.ts";
 import type { SchemaCatalog } from "../types/schema.ts";
-import type * as T from "../types.ts";
+import type { DatabaseAdmin, DialectAdapter, ExecCaps } from "../types/dialect.ts";
 import type { ScorerCase } from "../types/scorer.ts";
 import { brandDbId, type GatedScript, quoteLiteral, writeScript } from "./manifest.ts";
 import { gateScript } from "./postgres-air.ts";
@@ -13,7 +13,7 @@ import {
 } from "./verify-datasets.ts";
 
 const BUILD_SCHEMA_TIMEOUT_MS = 10 * 60_000;
-const LIST_DATABASES_CAPS: T.ExecCaps = { timeoutMs: 10_000, maxRows: 10_000, maxBytes: 1 << 20 };
+const LIST_DATABASES_CAPS: ExecCaps = { timeoutMs: 10_000, maxRows: 10_000, maxBytes: 1 << 20 };
 const QUOTE_TAG_BYTES = 8;
 const SQLEQ_DB = brandDbId("scorer_sqleq");
 const PARSEVAL_SCHEMA_DIR = "sfu-db/ParSEval/example/postgres/schema";
@@ -32,8 +32,8 @@ interface ScorerOptions {
 }
 
 interface ScorerDeps {
-  readonly adapter: T.DialectAdapter;
-  readonly admin: T.DatabaseAdmin;
+  readonly adapter: DialectAdapter;
+  readonly admin: DatabaseAdmin;
 }
 
 interface Loaded {

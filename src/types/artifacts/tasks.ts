@@ -1,5 +1,6 @@
 import { isDbId, isTaskId, type TaskId } from "../ids.ts";
 import type { Result } from "../result.ts";
+import type { DialectId } from "../dialect.ts";
 import type * as T from "../../types.ts";
 import {
   bool,
@@ -17,7 +18,7 @@ import {
 } from "../json.ts";
 import { DIFFICULTIES, EXECUTION_PROFILES, SQL_FEATURE_TAGS, TRACK_IDS } from "../members.ts";
 
-const DIALECTS: Choices<T.DialectId> = { postgres: true };
+const DIALECTS: Choices<DialectId> = { postgres: true };
 const TASK_KEYS = [
   "id",
   "track",

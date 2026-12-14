@@ -5,14 +5,14 @@ import { findCounterexample, generateInstances } from "../src/grader/counterexam
 import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
 import type { SchemaCatalog, SyntheticInstance, TableSchema } from "../src/types/schema.ts";
 import type { SqlAstInfo } from "../src/types/sql-ast.ts";
-import type * as T from "../src/types.ts";
+import type { DialectAdapter, ExecCaps } from "../src/types/dialect.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
 const CONTAINER = `sqlbench-test-3s-${process.pid}`;
 const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
 const QUERY_TIMEOUT_MS = 10_000;
-const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
+const ROOMY_CAPS: ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
 
 // The first seven tables are the setups of the sqleq pairs the grader refuted without their rules.
 const FIXTURE_SQL = `
@@ -77,7 +77,7 @@ const INTERVALS = [
   "-1 mons +3 days -04:05:06.5",
 ];
 
-type Evaluator = Pick<T.DialectAdapter, "evalOnSyntheticInstance">;
+type Evaluator = Pick<DialectAdapter, "evalOnSyntheticInstance">;
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
@@ -97,11 +97,11 @@ const text = (value: CanonicalValue | undefined): unknown =>
 
 describe("synthetic instances on postgres:17", () => {
   let server: TestServer | null = null;
-  let adapter: T.DialectAdapter | null = null;
+  let adapter: DialectAdapter | null = null;
   let catalog: SchemaCatalog | null = null;
   let typed: SchemaCatalog | null = null;
 
-  const live = (): T.DialectAdapter => {
+  const live = (): DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };

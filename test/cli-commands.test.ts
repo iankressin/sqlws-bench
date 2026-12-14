@@ -7,6 +7,7 @@ import type { CliPorts } from "../src/cli/context.ts";
 import { createDownloader, writeTaskManifest } from "../src/corpus/manifest.ts";
 import { RUN_FILES, writeRunConfig } from "../src/grader/run-files.ts";
 import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
 import type * as T from "../src/types.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
 
@@ -234,7 +235,7 @@ describe("prepare", () => {
       return Promise.resolve();
     };
     const unused = refuse("query the database");
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       dialect: "postgres",
       parseAndValidateSelect: unused,
       introspectSchema: unused,
@@ -244,8 +245,8 @@ describe("prepare", () => {
       evalOnSyntheticInstance: unused,
       close: close("adapter"),
     };
-    const admin: T.DatabaseAdmin = { buildDatabase: unused, close: close("admin") };
-    const openDatabase = (): Promise<{ adapter: T.DialectAdapter; admin: T.DatabaseAdmin }> =>
+    const admin: DatabaseAdmin = { buildDatabase: unused, close: close("admin") };
+    const openDatabase = (): Promise<{ adapter: DialectAdapter; admin: DatabaseAdmin }> =>
       Promise.resolve({ adapter, admin });
     const argv = ["prepare", "--corpus-dir", "no-such-corpus", "--tracks", "1"];
     const failure = await cli(argv, { env: DB_ENV, openDatabase }).then(

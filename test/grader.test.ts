@@ -12,7 +12,7 @@ import type {
   TableSchema,
 } from "../src/types/schema.ts";
 import type { OrderByKey, SqlAstInfo, SqlLiteral } from "../src/types/sql-ast.ts";
-import type * as T from "../src/types.ts";
+import type { DbError } from "../src/types/dialect.ts";
 import type { Correctness, CounterexampleWitness, MismatchCategory } from "../src/types/grade.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -20,7 +20,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
   return raw;
 }
 const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
-const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
+const fail = (kind: DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
 const PREFIXED: Readonly<Record<string, (text: string) => CanonicalValue>> = {
   d: (value) => ({ kind: "decimal", value }),
@@ -287,7 +287,7 @@ const ran = (submission: Submission, outcome?: Outcome): funnel.FunnelEvidence =
   return { reached: "counterexample_checked", submission, outcome };
 };
 const got = (spec: string): funnel.FunnelEvidence => ran({ ...HONEST, table: rows(spec) });
-const crashed = (kind: T.DbError["kind"]): funnel.FunnelEvidence => {
+const crashed = (kind: DbError["kind"]): funnel.FunnelEvidence => {
   return { reached: "exec_failed", error: { kind, message: `${kind}!` } };
 };
 const mismatch = (error: MismatchCategory, relaxedEx = false): Correctness => {
@@ -397,7 +397,7 @@ const wrote1999 = (db: Db): CanonicalTable => {
   const aids = written.flatMap((row) => /^(\d+) 1999$/.exec(row)?.[1] ?? []);
   return authors(db, aids);
 };
-const QUERIES: Readonly<Record<string, (db: Db) => Result<CanonicalTable, T.DbError>>> = {
+const QUERIES: Readonly<Record<string, (db: Db) => Result<CanonicalTable, DbError>>> = {
   gold: (db) => ok(wrote1999(db)),
   alice: () => ok(ALICE),
   keys: (db) => ok(authors(db, ["3", "7"])),

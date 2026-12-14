@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import * as efficiency from "../src/grader/efficiency.ts";
 import type { Result } from "../src/types/result.ts";
-import type * as T from "../src/types.ts";
+import type { DbError, WorkMetrics } from "../src/types/dialect.ts";
 import type { EfficiencyGrade } from "../src/types/grade.ts";
 
 const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
-const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
+const fail = (kind: DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
-const work = (logicalWork: number, execMs = logicalWork / 10): T.WorkMetrics => {
+const work = (logicalWork: number, execMs = logicalWork / 10): WorkMetrics => {
   return { logicalWork, workUnit: "pages_8kb", execMs, diskSpill: false, planWarnings: [] };
 };
-type Trial = Result<T.WorkMetrics, T.DbError> | null;
+type Trial = Result<WorkMetrics, DbError> | null;
 function grades(golds: efficiency.TaskPool["referenceWorks"], ...trials: Trial[]) {
   const pool = trials.flatMap((trial) => (trial?.ok === true ? [trial.value] : []));
   const grade = efficiency.efficiencyGrader({ referenceWorks: golds, baselineWork: null, pool });

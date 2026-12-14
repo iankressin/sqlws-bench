@@ -1,3 +1,4 @@
+import type { DialectConnectionConfig } from "../types/dialect.ts";
 import type * as T from "../types.ts";
 import type { ProviderKeys } from "../types/gateway.ts";
 import type { AgentPreset } from "../types/harness.ts";
@@ -9,7 +10,7 @@ const SUBSCRIPTION_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 
 export interface HostEnv {
   readonly providerKeys: ProviderKeys;
-  readonly db: T.DialectConnectionConfig | null;
+  readonly db: DialectConnectionConfig | null;
 }
 
 // Env values are credentials, so these errors name the variable and never echo its value.
