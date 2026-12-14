@@ -28,7 +28,7 @@ const HEADROOM_PROFILE: T.ProfileOptions = {
   measuredRuns: 3,
   timeoutMs: 5 * 60_000,
 };
-const ONE_RUN_PROFILE: T.ProfileOptions = { ...HEADROOM_PROFILE, warmupRuns: 0, measuredRuns: 1 };
+const ONE_WARM_RUN_PROFILE: T.ProfileOptions = { ...HEADROOM_PROFILE, measuredRuns: 1 };
 const HEADROOM_MIN_PAGES = 500;
 const GOLD_CONCURRENCY = 4;
 const HEADROOM_MIN_EXEC_MS = 25;
@@ -205,13 +205,13 @@ async function profileBaseline(
   return work.ok ? work : { ok: false, error: `baseline profile failed: ${work.error.message}` };
 }
 
-// Page counts barely depend on the cache, so one cold run settles the page half; only the time
-// half needs warm runs.
+// A cold run can read a few more pages than a warm one, so the page check warms up as the full
+// profile does; only the time half needs the full profile's three runs.
 async function passesHeadroom(
   adapter: T.DialectAdapter,
   draft: TaskDraft,
 ): Promise<T.Result<void, string>> {
-  const once = await profileBaseline(adapter, draft, ONE_RUN_PROFILE);
+  const once = await profileBaseline(adapter, draft, ONE_WARM_RUN_PROFILE);
   if (!once.ok) return once;
   if (once.value.logicalWork >= HEADROOM_MIN_PAGES) return { ok: true, value: undefined };
   const warm = await profileBaseline(adapter, draft, HEADROOM_PROFILE);

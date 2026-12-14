@@ -226,13 +226,26 @@ describe.if(existsSync(path.join(CORPUS, "dbolympics")))("against the upstream c
       }),
     );
     const tokens = calls.map((c) => c.token).join(" ");
-    expect(tokens).toMatch(/^((many:0\+1|few:0\+1 few:1\+3)( |$))+$/);
-    expect([tokens.includes("many:0+1"), tokens.includes("few:1+3")]).toEqual([true, true]);
+    expect(tokens).toMatch(/^((many:1\+1|few:1\+1 few:1\+3)( |$))+$/);
+    expect([tokens.includes("many:1+1"), tokens.includes("few:1+3")]).toEqual([true, true]);
     const warm = calls.flatMap((c, i) =>
       c.token === "few:1+3" ? [calls[i - 1]?.sql === c.sql] : [],
     );
     expect(warm.every(Boolean)).toBe(true);
     expect(report.quarantined.filter((q) => q.reason.includes("headroom"))).toEqual([]);
+  });
+
+  test("headroom counts warm pages: 505 cold and 498 warm falls short of 500", async () => {
+    const { report } = await prepareTrack4(() =>
+      fakeAdapter({
+        // A profile's first run reads 505 pages cold; the runs after it read 498 warm.
+        profileEfficiency: async (_db, _sql, options) =>
+          ok(PAGES(options.warmupRuns > 0 ? 498 : 505)),
+      }),
+    );
+    expect(report.manifest.tasks.map((t) => t.id)).toEqual([]);
+    const reasons = report.quarantined.map((q) => q.reason);
+    expect(reasons).toContain("baseline below headroom: 498 pages, 1 ms");
   });
 
   test("prepare runs 4 gold checks at once, times only alone, and reports drops in draft order", async () => {
