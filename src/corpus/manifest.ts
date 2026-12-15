@@ -265,26 +265,34 @@ async function fileSha256(file: string): Promise<string> {
   return hasher.digest("hex");
 }
 
-// Hashes the cached file on every use, so a file an operator placed by hand is checked too.
-export async function fetchPinned(
-  context: IngestContext,
-  pin: PinnedUrl,
-  dest: string,
-): Promise<string> {
-  const file = await cached(dest, async (tmp) => {
-    try {
-      await context.download(pin.url, tmp);
-    } catch (cause) {
-      throw new Error(`download ${pin.url} failed; place the file at ${dest} instead`, { cause });
-    }
-  });
+async function checkPin(file: string, pin: PinnedUrl): Promise<void> {
   const actual = await fileSha256(file);
   if (actual !== pin.sha256) {
     throw new Error(
       `${file}: SHA-256 mismatch for ${pin.url}: expected ${pin.sha256}, actual ${actual}`,
     );
   }
-  return file;
+}
+
+// Hashes a download before it takes its final name, so a bad one is never kept, and hashes the
+// cached file on every later use, so a file an operator placed by hand is checked too.
+export async function fetchPinned(
+  context: IngestContext,
+  pin: PinnedUrl,
+  dest: string,
+): Promise<string> {
+  if (existsSync(dest)) {
+    await checkPin(dest, pin);
+    return dest;
+  }
+  return cached(dest, async (tmp) => {
+    try {
+      await context.download(pin.url, tmp);
+    } catch (cause) {
+      throw new Error(`download ${pin.url} failed; place the file at ${dest} instead`, { cause });
+    }
+    await checkPin(tmp, pin);
+  });
 }
 
 export async function runChecked(context: IngestContext, spec: ProcessSpec): Promise<void> {
