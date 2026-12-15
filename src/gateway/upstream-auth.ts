@@ -4,6 +4,16 @@ type HeaderPair = readonly [name: string, value: string];
 
 const OAUTH_BETA = "oauth-2025-04-20";
 
+// Beside the operator's key, these would let the sandbox pick the account, project or session a
+// call runs under, so the gateway forwards none of them.
+export const ACCOUNT_HEADERS = [
+  "openai-organization",
+  "openai-project",
+  "x-goog-user-project",
+  "anthropic-workspace-id",
+  "cookie",
+];
+
 const bearer = (key: string): HeaderPair => ["authorization", `Bearer ${key}`];
 const KEY_HEADER: Readonly<Record<Exclude<ProviderId, "anthropic">, (key: string) => HeaderPair>> =
   {

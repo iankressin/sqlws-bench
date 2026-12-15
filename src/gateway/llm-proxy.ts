@@ -11,7 +11,7 @@ import {
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
 import { withoutHostedTools } from "./hosted-tools.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
-import { upstreamAuth } from "./upstream-auth.ts";
+import { ACCOUNT_HEADERS, upstreamAuth } from "./upstream-auth.ts";
 import type { TaintReason, TrialLedger } from "../types/ledger.ts";
 
 const GEMINI_MODEL_PREFIX = /^models\//;
@@ -334,7 +334,9 @@ function upstreamRequest(
   const url = new URL(call.upstreamUrl);
   url.searchParams.delete(KEY_QUERY_PARAM);
   const headers = new Headers(call.request.headers);
-  for (const name of [...CREDENTIAL_HEADERS, ...HOP_REQUEST_HEADERS]) headers.delete(name);
+  for (const name of [...CREDENTIAL_HEADERS, ...HOP_REQUEST_HEADERS, ...ACCOUNT_HEADERS]) {
+    headers.delete(name);
+  }
   // An identity body keeps the usage frames readable and the forwarded headers truthful.
   headers.set("accept-encoding", "identity");
   for (const [name, value] of auth) headers.set(name, value);
