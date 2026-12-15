@@ -6,7 +6,9 @@ import {
   type DatabaseAdmin,
   type DialectAdapter,
   type ExecCaps,
+  GOLD_CAPS,
   type ProfileOptions,
+  SUBMISSION_CAPS,
   SUBMISSION_EXEC_TIMEOUT_MS,
   type WorkMetrics,
 } from "../types/dialect.ts";
@@ -35,9 +37,6 @@ import { referenceMismatch } from "./reference.ts";
 import { ingestTrack4 } from "./track4.ts";
 
 const BUILD_DATABASE_TIMEOUT_MS = 2 * 60 * 60_000;
-const GOLD_CAPS: ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 100_000, maxBytes: 64 << 20 };
-// goldSql[0] is the fastest gold. If the grader would cancel it, no submission can pass the task.
-const FASTEST_GOLD_CAPS: ExecCaps = { ...GOLD_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
 const SLOW_FASTEST_GOLD = `gold 1 runs past the grader's ${SUBMISSION_EXEC_TIMEOUT_MS} ms submission limit`;
 const COUNT_CAPS: ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 1, maxBytes: 1 << 10 };
 const HEADROOM_PROFILE: ProfileOptions = {
@@ -175,7 +174,8 @@ async function runGold(adapter: DialectAdapter, draft: TaskDraft): Promise<Resul
   for (const [i, sql] of draft.goldSql.entries()) {
     const parsed = await adapter.parseAndValidateSelect(sql);
     if (!parsed.ok) return { ok: false, error: `gold ${i + 1} rejected: ${parsed.error.message}` };
-    const caps = i === 0 ? FASTEST_GOLD_CAPS : GOLD_CAPS;
+    // goldSql[0] is the fastest gold. If the grader would cancel it, no submission can pass the task.
+    const caps = i === 0 ? SUBMISSION_CAPS : GOLD_CAPS;
     const run = await adapter.executeReadOnly(draft.dbId, sql, caps);
     if (!run.ok && i === 0 && run.error.kind === "timeout") {
       return { ok: false, error: SLOW_FASTEST_GOLD };

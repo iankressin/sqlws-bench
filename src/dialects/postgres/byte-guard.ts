@@ -41,9 +41,11 @@ export async function guardedCursorSql(cursor: string, sql: string, guard: ByteG
   // it fails on syntax even when the marker starts with ten digits.
   const fail = `('bench_rows ${guard.marker} passed ' || current_setting('${cap}'))::int IS NULL`;
   // The statement may end in a line comment, so the closing parenthesis starts a new line.
-  return `DECLARE ${cursor} NO SCROLL CURSOR FOR SELECT ${row}.* FROM (
-${text.subarray(start, end).toString()}
-) ${row} WHERE CASE WHEN ${sum}::bigint <= current_setting('${cap}')::bigint THEN true ELSE ${fail} END`;
+  const statementRows = `SELECT * FROM (\n${text.subarray(start, end).toString()}\n) ${row}`;
+  // OFFSET 0 keeps the planner from merging the statement with the guard, which would then count
+  // rows the statement drops. It sits a level out because the statement may end in its own LIMIT.
+  return `DECLARE ${cursor} NO SCROLL CURSOR FOR SELECT ${row}.* FROM (${statementRows} OFFSET 0) ${row}
+WHERE CASE WHEN ${sum}::bigint <= current_setting('${cap}')::bigint THEN true ELSE ${fail} END`;
 }
 
 export function passedCap(error: unknown, guard: ByteGuard): boolean {

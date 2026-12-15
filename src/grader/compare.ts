@@ -4,10 +4,17 @@ import type { MismatchCategory } from "../types/grade.ts";
 
 const RELATIVE_TOLERANCE = 1e-5;
 const ABSOLUTE_TOLERANCE = 1e-6;
-// Enough for five judged mappings over 50,000 rows. Spending it all measured 0.2 to 0.6 s. Larger
-// tables get five judged mappings too, so the row count alone cannot cut a correct result off.
+// PostgreSQL prints a numeric division with at least 16 significant digits and no fewer decimals
+// than either input, so one quotient computed in two orders can print at two scales.
+const DIVISION_MIN_SIGNIFICANT_DIGITS = 16;
+// Two printings of one number differ by under 1e-15 of it. Screening on floats first compared
+// 50,000 mixed-scale rows in 108 ms, against 254 ms on digits alone.
+const SAME_NUMBER_SCREEN = 1e-12;
+// Spending it all measured 0.4 to 0.6 s.
 const MIN_COLUMN_MAPPING_ROW_COMPARISONS = 250_000;
-const MIN_JUDGED_MAPPINGS = 5;
+// Four look-alike columns take at most 15 judgments, and every table gets that many, so the row
+// count alone cuts no such result off. Spending them all on 100,000 rows measured 2.9 s.
+const MIN_JUDGED_MAPPINGS = 15;
 
 export type TableComparison =
   | { readonly strictEx: true; readonly relaxedEx: true }
@@ -19,7 +26,7 @@ export type TableComparison =
     };
 
 // Equal tokens mean equal cells. approx is set only for finite numbers. Tolerance absorbs float
-// rounding, so two exact numbers, whose tokens are canonical, match only by token.
+// rounding, so two exact numbers match by token or as one number printed at two scales.
 interface Cell {
   readonly token: string;
   readonly approx: number | null;
@@ -84,12 +91,32 @@ function prepare(table: CanonicalTable): Prepared {
   return { width: table.columns.length, rows: table.rows.map((row) => row.map(toCell)) };
 }
 
+function decimalsOf(token: string): number {
+  const point = token.indexOf(".");
+  return point < 0 ? 0 : token.length - point - 1;
+}
+
+// The longer printing must lie within half a unit of the shorter one's last digit, ends included.
+// The shorter one counts as exact to its 16th significant digit, so 12.34 is not 12.3401.
+function sameNumberAtTwoScales(a: string, b: string): boolean {
+  const [short, long] = decimalsOf(a) < decimalsOf(b) ? [a, b] : [b, a];
+  const [shortScale, longScale] = [decimalsOf(short), decimalsOf(long)];
+  const [whole = "", fraction = ""] = short.slice(short.search(/\d/)).split(".");
+  const firstDigitAt = whole === "0" ? -fraction.search(/[1-9]|$/) : whole.length;
+  const judgedScale = Math.max(shortScale, DIVISION_MIN_SIGNIFICANT_DIGITS - firstDigitAt);
+  if (longScale <= judgedScale) return false;
+  const units = (token: string): bigint => BigInt(token.slice(2).replace(".", ""));
+  const gap = units(short) * 10n ** BigInt(longScale - shortScale) - units(long);
+  return 2n * (gap < 0n ? -gap : gap) <= 10n ** BigInt(longScale - judgedScale);
+}
+
 function cellsEqual(a: Cell, b: Cell): boolean {
   if (a.token === b.token) return true;
   if (a.approx === null || b.approx === null) return false;
-  if (a.exact && b.exact) return false;
+  const gap = Math.abs(a.approx - b.approx);
   const scale = Math.max(Math.abs(a.approx), Math.abs(b.approx));
-  return Math.abs(a.approx - b.approx) <= ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * scale;
+  if (!a.exact || !b.exact) return gap <= ABSOLUTE_TOLERANCE + RELATIVE_TOLERANCE * scale;
+  return gap <= SAME_NUMBER_SCREEN * Math.max(1, scale) && sameNumberAtTwoScales(a.token, b.token);
 }
 
 // Cells within tolerance sort as ties, so float noise cannot reorder rows that later cells tell apart.
@@ -251,18 +278,21 @@ function judgeWithinBudget(search: MappingSearch, mapping: Mapping): Verdict {
 // Matching rows under some column permutation is graph-isomorphism hard in general. Look-alike
 // columns are pruned as soon as the mapped prefix stops matching, and the budget caps the rest.
 function explore(search: MappingSearch, mapping: Mapping): void {
-  const options = search.candidates[mapping.length];
-  if (options === undefined) {
+  const candidates = search.candidates[mapping.length];
+  if (candidates === undefined) {
     const verdict = judgeWithinBudget(search, mapping);
     if (verdict !== "rows_differ") search.best = verdict;
     return;
   }
+  const options = candidates.filter((column) => !mapping.includes(column));
+  // A prefix is judged only where that can prune a choice. One column always matches, one option
+  // is no choice, and the last column completes a mapping that is judged in full next.
+  const lastColumn = mapping.length + 1 === search.gold.width;
+  const pruned = mapping.length > 0 && options.length > 1 && !lastColumn;
   for (const column of options) {
     if (search.best === "match" || search.rowComparisonsLeft < 0) return;
-    if (mapping.includes(column)) continue;
     const next = [...mapping, column];
-    const viable = options.length === 1 || judgeWithinBudget(search, next) !== "rows_differ";
-    if (viable) explore(search, next);
+    if (!pruned || judgeWithinBudget(search, next) !== "rows_differ") explore(search, next);
   }
 }
 

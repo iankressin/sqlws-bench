@@ -247,11 +247,19 @@ export interface Copies {
 export function openCopies(target: CopyTarget): Copies {
   const ensured = new Map<DbId, DbResult<SyntheticCopy>>();
   const sessions = openSessions();
+  // Callers at once share one build. Only a built copy stays, so a failed build runs again.
+  const converged = (source: DbId): DbResult<SyntheticCopy> => {
+    const cached = ensured.get(source);
+    if (cached !== undefined) return cached;
+    const pending = ensureCopy(target, source);
+    ensured.set(source, pending);
+    const forget = (): void => void ensured.delete(source);
+    void pending.then((copy) => (copy.ok ? undefined : forget()), forget);
+    return pending;
+  };
   return {
     use: async (source, work) => {
-      const pending = ensured.get(source) ?? ensureCopy(target, source);
-      ensured.set(source, pending);
-      const copy = await pending;
+      const copy = await converged(source);
       if (!copy.ok) return copy;
       const url = withDatabase(target.readOnlyUrl, copy.value.database);
       const value = await sessions.use(url, (client) => work({ ...copy.value, client }));
