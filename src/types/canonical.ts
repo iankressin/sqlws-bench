@@ -38,8 +38,9 @@ function civilDate(days: bigint): readonly [date: string, era: string] {
   return [`${pad(shown, 4)}-${pad(month, 2)}-${pad(day, 2)}`, year > 0n ? "" : " BC"];
 }
 
-// Epoch microseconds as timestamp text in UTC, which every date and time type takes as input.
-export function timestampText(epochMicros: string): string {
+// Epoch microseconds as PostgreSQL's timestamp text in UTC, which every date and time type takes as
+// input. A Date cannot do this: it ends at year 275760 and writes BC years with a sign.
+export function timestampText(epochMicros: string, offset: "+00" | ""): string {
   const micros = BigInt(epochMicros);
   const seconds = floorDiv(micros, MICROS_PER_SECOND);
   const days = floorDiv(seconds, SECONDS_PER_DAY);
@@ -47,5 +48,5 @@ export function timestampText(epochMicros: string): string {
   const clock = [inDay / 3_600n, (inDay / 60n) % 60n, inDay % 60n].map((part) => pad(part, 2));
   const [date, era] = civilDate(days);
   const fraction = pad(micros - seconds * MICROS_PER_SECOND, 6);
-  return `${date} ${clock.join(":")}.${fraction}+00${era}`;
+  return `${date} ${clock.join(":")}.${fraction}${offset}${era}`;
 }

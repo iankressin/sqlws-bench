@@ -1,11 +1,11 @@
-import type { CanonicalTable, CanonicalValue } from "../types/canonical.ts";
+import { type CanonicalTable, type CanonicalValue, timestampText } from "../types/canonical.ts";
 import type { Result } from "../types/result.ts";
 import { decodeJson } from "../types/json.ts";
 
 const INTEGER = /^[+-]?\d+$/;
 const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const TIMESTAMP =
-  /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?([+-]\d{2}(?::?\d{2})?)?$/;
+  /^(\d{4,}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?((?:[+-]\d{2}(?::?\d{2})?)?(?: BC)?)$/;
 const REFERENCE_TOLERANCE = 1e-4;
 const TRUTH: ReadonlyMap<string, boolean> = new Map([
   ["t", true],
@@ -18,7 +18,7 @@ function timestampKey(text: string): string | null {
   const match = TIMESTAMP.exec(text);
   if (match === null) return null;
   const fraction = (match[3] ?? "").replace(/0+$/, "");
-  return `${match[1]} ${match[2]}${fraction === "" ? "" : `.${fraction}`}${match[4] ?? ""}`;
+  return `${match[1]} ${match[2]}${fraction === "" ? "" : `.${fraction}`}${match[4]}`;
 }
 
 function close(expected: number, actual: number): boolean {
@@ -70,13 +70,6 @@ function referenceValueMatches(expected: string, actual: string): boolean {
   return false;
 }
 
-function timestampText(micros: bigint): string {
-  const seconds = micros >= 0n ? micros / 1_000_000n : -((-micros + 999_999n) / 1_000_000n);
-  const fraction = String(micros - seconds * 1_000_000n).padStart(6, "0");
-  const iso = new Date(Number(seconds) * 1000).toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 19)}.${fraction}`;
-}
-
 function referenceText(value: CanonicalValue): string {
   switch (value.kind) {
     case "null":
@@ -86,7 +79,7 @@ function referenceText(value: CanonicalValue): string {
     case "float":
       return String(value.value);
     case "timestamp_utc":
-      return timestampText(BigInt(value.value));
+      return timestampText(value.value, "");
     case "int":
     case "decimal":
     case "text":

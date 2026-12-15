@@ -12,7 +12,7 @@ export function cellText(value: CanonicalValue): string | null {
     case "bytes":
       return `\\x${value.value}`;
     case "timestamp_utc":
-      return timestampText(value.value);
+      return timestampText(value.value, "+00");
     case "int":
     case "decimal":
     case "text":
