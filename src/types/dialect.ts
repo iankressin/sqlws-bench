@@ -19,6 +19,11 @@ export interface ExecCaps {
 
 // The grader cancels a submitted query after this long, so prepare holds the fastest gold to it.
 export const SUBMISSION_EXEC_TIMEOUT_MS = 30_000;
+const GOLD_EXEC_TIMEOUT_MS = 5 * 60_000;
+const RESULT_CAPS = { maxRows: 100_000, maxBytes: 64 * 1024 * 1024 };
+// Prepare and the grader share these, so prepare keeps no gold whose result the grader would cut.
+export const GOLD_CAPS: ExecCaps = { ...RESULT_CAPS, timeoutMs: GOLD_EXEC_TIMEOUT_MS };
+export const SUBMISSION_CAPS: ExecCaps = { ...RESULT_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
 
 export interface QueryResult {
   readonly table: CanonicalTable;

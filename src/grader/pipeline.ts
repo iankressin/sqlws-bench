@@ -7,8 +7,8 @@ import type { OrderByKey, SqlAstInfo } from "../types/sql-ast.ts";
 import {
   type DbError,
   type DialectAdapter,
-  type ExecCaps,
-  SUBMISSION_EXEC_TIMEOUT_MS,
+  GOLD_CAPS,
+  SUBMISSION_CAPS,
   type WorkMetrics,
 } from "../types/dialect.ts";
 import type { TaskSpec } from "../types/task.ts";
@@ -25,21 +25,15 @@ import type { EfficiencyGrade, GradeRecord } from "../types/grade.ts";
 import type { Submission } from "../types/ledger.ts";
 
 const NS_PER_MS = 1_000_000;
-const GOLD_EXEC_TIMEOUT_MS = 5 * 60_000;
-const MAX_RESULT_ROWS = 100_000;
-const MAX_RESULT_BYTES = 64 * 1024 * 1024;
 const WARMUP_EXPLAIN_RUNS = 1;
 const MEASURED_EXPLAIN_RUNS = 5;
 const SUBMISSION_PROFILE_TIMEOUT_MS = 3 * 60_000;
 const REFERENCE_PROFILE_TIMEOUT_MS = 30 * 60_000;
 
-const RESULT_CAPS = { maxRows: MAX_RESULT_ROWS, maxBytes: MAX_RESULT_BYTES };
-const SUBMISSION_CAPS: ExecCaps = { ...RESULT_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
-const GOLD_CAPS: ExecCaps = { ...RESULT_CAPS, timeoutMs: GOLD_EXEC_TIMEOUT_MS };
 const EXPLAIN_RUNS = { warmupRuns: WARMUP_EXPLAIN_RUNS, measuredRuns: MEASURED_EXPLAIN_RUNS };
 const OVER_CAPS: DbError = {
   kind: "runtime",
-  message: `the result exceeds ${MAX_RESULT_ROWS} rows or ${MAX_RESULT_BYTES} bytes`,
+  message: `the result exceeds ${SUBMISSION_CAPS.maxRows} rows or ${SUBMISSION_CAPS.maxBytes} bytes`,
 };
 
 type Profile = Result<WorkMetrics, DbError>;
