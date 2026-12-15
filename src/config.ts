@@ -17,6 +17,7 @@ import {
   CLI_HARNESS_IDS,
   EXECUTION_PROFILES,
   PROVIDER_IDS,
+  TRACK_IDS,
 } from "./types/members.ts";
 import type { TrialCost } from "./types/trial.ts";
 
@@ -34,7 +35,7 @@ const MAX_USD_PER_MTOK = 10_000;
 const TOKENS_PER_MTOK = 1_000_000;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-const TRACKS: readonly TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
+const TRACKS = keysOf(TRACK_IDS);
 const STRING_FLAGS =
   "corpus-dir tracks agents profile augmentation mode concurrency resume run compare-runs";
 
@@ -353,7 +354,8 @@ const COMMANDS: Readonly<Record<Exclude<CliCommand["kind"], "help">, CommandPars
   prepare: (flags) => {
     const numbers = csv(flags, "tracks");
     const pick = (number: string): TrackId =>
-      TRACKS[Number(number) - 1] ?? fail(flags, "tracks", "expected numbers from 1 to 4");
+      TRACKS[Number(number) - 1] ??
+      fail(flags, "tracks", `expected numbers from 1 to ${TRACKS.length}`);
     const corpusDir = optStr(flags, "corpus-dir") ?? DEFAULT_CORPUS_DIR;
     return { kind: "prepare", corpusDir, tracks: numbers === null ? TRACKS : numbers.map(pick) };
   },
