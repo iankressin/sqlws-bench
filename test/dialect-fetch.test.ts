@@ -15,6 +15,7 @@ const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
 const QUERY_TIMEOUT_MS = 10_000;
 const ROOMY_CAPS: ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
+const SUBMISSION_SIZED_CAPS: ExecCaps = { ...ROOMY_CAPS, maxRows: 100_000, maxBytes: 64 << 20 };
 const PEAK_CAP_BYTES = 1 << 20;
 // One FETCH may carry twice the cap plus 5 bytes a row; the rest is room for the runtime.
 const MAX_PEAK_GROWTH_MB = 32;
@@ -30,6 +31,43 @@ const read = await Driver.executeReadOnly(pool, Bun.env.READ_SQL ?? "", caps);
 const grownMb = (process.resourceUsage().maxRSS - before) / 1024;
 console.log(read.ok ? \`\${read.value.table.rows.length} \${read.value.truncated} \${grownMb}\` : read.error.message);
 await pool.close();`;
+// Every row of big is about 110 bytes of record text, 3.3 MB in all, and 3 rows join the one
+// wanted row of small. narrow holds no wide column, so only the guard's time per row shows.
+const BIG_ROWS = 30_000;
+const NARROW_ROWS = 400_000;
+const FIXTURE = `
+CREATE TABLE small (id int PRIMARY KEY, tag text NOT NULL);
+INSERT INTO small SELECT g, CASE WHEN g = 7 THEN 'wanted' ELSE 'other' END FROM generate_series(1, 1000) g;
+CREATE TABLE big (id int NOT NULL, grp int NOT NULL, pad text NOT NULL);
+INSERT INTO big SELECT g, 1 + g % 10000, repeat('x', 100) FROM generate_series(1, ${BIG_ROWS}) g;
+CREATE TABLE narrow (id int NOT NULL, grp int NOT NULL);
+INSERT INTO narrow SELECT g, 1 + g % 100000 FROM generate_series(1, ${NARROW_ROWS}) g;
+ANALYZE`;
+const WANTED = "FROM big b JOIN small s ON s.id = b.grp WHERE s.tag = 'wanted'";
+const HITS = `SELECT b.id, b.pad ${WANTED}`;
+const CORRELATED = `SELECT b.id, b.pad FROM big b
+  WHERE b.grp = (SELECT max(s.id) FROM small s WHERE s.id = b.grp AND s.tag = 'wanted')`;
+// The first FETCH fails past 2 * 100,000 + 8 * 4,994 bytes of record text, a 14th of big.
+const DROPPED_ROWS_CAPS: ExecCaps = { ...ROOMY_CAPS, maxBytes: 100_000 };
+// Each query scans all of big and returns the ids listed first. Only ORDER BY promises an order.
+const FENCED_CASES: readonly (readonly [string, string, string, string])[] = [
+  ["a join", HITS, "id pad", "6 10006 20006"],
+  ["a correlated filter", CORRELATED, "id pad", "6 10006 20006"],
+  [
+    "ORDER BY, LIMIT and OFFSET",
+    `${HITS} ORDER BY b.id DESC LIMIT 2 OFFSET 1`,
+    "id pad",
+    "10006 6",
+  ],
+  ["a set operation", `${HITS} UNION ALL ${HITS}`, "id pad", "6 6 10006 10006 20006 20006"],
+  ["a CTE", `WITH hit AS (${HITS}) SELECT hit.id AS n, hit.pad FROM hit`, "n pad", "6 10006 20006"],
+  ["duplicate names", `SELECT b.id, b.id, b.pad AS id ${WANTED}`, "id id id", "6 10006 20006"],
+  ["VALUES", `VALUES (3, 'c'), ((SELECT count(*) FROM big), 'n')`, "column1 column2", "3 30000"],
+];
+const NARROW_SQL = `SELECT n.id FROM narrow n JOIN small s ON s.id = n.grp WHERE s.tag = 'wanted'`;
+// A guard on every scanned row measured 16 times the plain query. On the 4 result rows, 1 to 1.7.
+const MAX_GUARD_COST_RATIO = 4;
+const TIMED_RUNS = 3;
 const DOCKER_RUN = [
   ...`docker run -d --pull never --name ${CONTAINER} --tmpfs /var/lib/postgresql/data`.split(" "),
   ...`-p 127.0.0.1::5432 -e POSTGRES_USER=bench_admin -e POSTGRES_PASSWORD=${PASSWORD}`.split(" "),
@@ -56,6 +94,8 @@ describe("postgres:17 reads", () => {
       if (Bun.nanoseconds() > deadline) throw new Error(`${CONTAINER} never accepted TCP`);
       await Bun.sleep(READY_POLL_INTERVAL_MS);
     }
+    await using admin = new SQL({ url, max: 1 });
+    await admin.unsafe(FIXTURE);
   }, SETUP_TIMEOUT_MS);
 
   afterAll(() => {
@@ -95,6 +135,44 @@ describe("postgres:17 reads", () => {
     ]);
   });
 
+  test.each(FENCED_CASES)(
+    "the byte guard counts only result rows: %s",
+    async (_name, sql, names, ids) => {
+      await using pool = Driver.openPool(url);
+      const read = await Driver.executeReadOnly(pool, sql, DROPPED_ROWS_CAPS);
+      if (!read.ok) throw new Error(read.error.message);
+      const { columns, rows } = read.value.table;
+      const numbers = rows.map(([cell]) => (cell?.kind === "int" ? cell.value : ""));
+      const seen = sql.includes("ORDER BY") ? numbers : numbers.toSorted((a, b) => +a - +b);
+      const header = columns.map((column) => column.name).join(" ");
+      expect([header, seen.join(" "), read.value.truncated]).toEqual([names, ids, false]);
+    },
+  );
+
+  test("the byte guard spends no time on rows a join drops", async () => {
+    await using pool = Driver.openPool(url);
+    await using plain = new SQL({ url, max: 1 });
+    // A cursor never runs in parallel, so the plain query must not either.
+    await plain.unsafe("SET max_parallel_workers_per_gather = 0");
+    const fastest = async (run: () => Promise<number>): Promise<number> => {
+      const times: number[] = [];
+      for (let turn = 0; turn < TIMED_RUNS; turn += 1) times.push(await run());
+      return Math.min(...times);
+    };
+    const unguardedMs = await fastest(async () => {
+      const started = Bun.nanoseconds();
+      expect(await plain.unsafe<unknown[][]>(NARROW_SQL).values()).toHaveLength(4);
+      return Driver.elapsedMs(started);
+    });
+    const guardedMs = await fastest(async () => {
+      const read = await Driver.executeReadOnly(pool, NARROW_SQL, SUBMISSION_SIZED_CAPS);
+      if (!read.ok) throw new Error(read.error.message);
+      expect(read.value.table.rows).toHaveLength(4);
+      return read.value.execMs;
+    });
+    expect(guardedMs).toBeLessThan(MAX_GUARD_COST_RATIO * unguardedMs);
+  });
+
   test(
     "rows wider than the ones before cannot carry a FETCH past the byte cap",
     async () => {
@@ -117,8 +195,7 @@ describe("postgres:17 reads", () => {
   test("a large read takes at least 500 rows per round trip", async () => {
     await using pool = Driver.openPool(url);
     const sql = "SELECT statement_timestamp() FROM generate_series(1, 100000)";
-    const caps = { ...ROOMY_CAPS, maxRows: 100_000, maxBytes: 64 << 20 };
-    const read = await Driver.executeReadOnly(pool, sql, caps);
+    const read = await Driver.executeReadOnly(pool, sql, SUBMISSION_SIZED_CAPS);
     if (!read.ok) throw new Error(read.error.message);
     const fetches = new Set(read.value.table.rows.map(([cell]) => JSON.stringify(cell))).size;
     expect([read.value.table.rows.length, read.value.truncated]).toEqual([100_000, false]);
