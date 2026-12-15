@@ -9,6 +9,7 @@ import {
   type ModelTokenUsage,
 } from "../types/usage.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
+import { withoutHostedTools } from "./hosted-tools.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
 import { upstreamAuth } from "./upstream-auth.ts";
 import type { TaintReason, TrialLedger } from "../types/ledger.ts";
@@ -290,9 +291,10 @@ function guardedBody(call: LlmCall, route: Matched, raw: ArrayBuffer): Result<Fo
   if (!body.ok) return body;
   const violation = modelViolation(call, route.inPath, body.value);
   if (violation !== null) return { ok: false, error: violation };
-  const optedIn = route.handling === "usage_opt_in" ? withStreamUsage(body.value) : null;
+  const clientRun = withoutHostedTools(call.provider, body.value);
+  const optedIn = route.handling === "usage_opt_in" ? withStreamUsage(clientRun) : null;
   // Upstream parses only what the guard parsed, so a repeated key cannot name a second model.
-  const forwarded = JSON.stringify(optedIn ?? body.value);
+  const forwarded = JSON.stringify(optedIn ?? clientRun);
   return { ok: true, value: { body: forwarded, usageAdded: optedIn !== null } };
 }
 
