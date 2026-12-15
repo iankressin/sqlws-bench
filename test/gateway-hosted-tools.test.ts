@@ -33,7 +33,7 @@ const mixed = (clientRun: readonly unknown[], hosted: readonly unknown[]): unkno
 ];
 
 // Tool kinds: platform.claude.com/docs/en/agents-and-tools/tool-use (bash-tool, text-editor-tool,
-// memory-tool, computer-use-tool, browser-use-tool, tool-search-tool, code-execution-tool).
+// memory-tool, computer-use-tool, browser-use-sdk, tool-search-tool, code-execution-tool).
 const claudeTool = (name: string): Body => ({ name, description: name, input_schema: SCHEMA });
 const CLAUDE_CLIENT = [
   claudeTool("query"),
