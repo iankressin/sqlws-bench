@@ -7,6 +7,7 @@ import type {
   HarnessId,
   McpServerSpec,
 } from "../src/types/harness.ts";
+import { TRACK_IDS } from "../src/types/members.ts";
 import type { TrialCost } from "../src/types/trial.ts";
 import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
@@ -144,6 +145,17 @@ describe("config", () => {
     expect(command).toMatchObject(expected);
   });
 
+  test("prepare covers every track in TRACK_IDS, and its error names their real range", () => {
+    const tracks = Object.keys(TRACK_IDS);
+    const last = tracks.length;
+    const prepare = (...flags: string[]) => config.parseCliArgs(["prepare", ...flags]);
+    expect(prepare()).toMatchObject({ tracks });
+    expect(prepare("--tracks", `${last}`)).toMatchObject({ tracks: tracks.slice(-1) });
+    expect(messageOf(() => prepare("--tracks", `${last + 1}`))).toBe(
+      `argv: --tracks: expected numbers from 1 to ${last}, got "${last + 1}"`,
+    );
+  });
+
   test("parseCliArgs fills run defaults and names the flag and value it rejects", () => {
     const defaults = {
       profile: "smoke",
@@ -169,7 +181,6 @@ describe("config", () => {
     expect(reject("run --agents pi --profile big")).toEndWith('smoke|core|full, got "big"');
     expect(reject("run --agents pi --concurrency 0")).toEndWith('from 1 to 32, got "0"');
     expect(reject("run")).toStartWith("argv: --agents: ");
-    expect(reject("prepare --tracks 5")).toStartWith("argv: --tracks: ");
     expect(reject("report --run r1 --agents pi")).toBe('argv: --agents: unexpected key, got "pi"');
     expect(reject("frobnicate")).toStartWith("argv: command: expected one of prepare|");
     expect(reject("report --nope")).toBe("argv: Unknown option '--nope'");
