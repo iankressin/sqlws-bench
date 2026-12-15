@@ -55,7 +55,7 @@ sbx template load "$context/base.tar"
 
 builder_created=true
 sbx create --no-input --no-progress --name="$builder" --template="$base_tag" \
-  --pull=never --skills=off --static-mcp=none shell
+  --pull=never --skills=off --static-mcp=none "$kit_dir/shell"
 for bin in claude codex gemini grok pi agy hermes sqlbench; do
   sbx exec --no-input --no-progress "$builder" sh -c "command -v $bin" >/dev/null ||
     fail "$bin is missing from the template"

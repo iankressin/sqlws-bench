@@ -259,12 +259,15 @@ const policy = (answer: (target: string) => Script) => (argv: readonly string[])
   argv[2] === "check" ? answer(argv.at(-1) ?? "") : {};
 const openGateway = (rest: Script) => policy((t) => (t === "localhost:4100" ? ALLOWED : rest));
 
-test("create boots the local template with no host path and proves only the gateway is open", async () => {
+test("create boots the local template and kit, mounts no host path and opens only the gateway", async () => {
   const fake = fakeSpawn(openGateway(DENIED));
   expect(await fake.runner.create(SPEC)).toEqual(BOX);
   const [create = [], allow, check, ...probes] = fake.calls.map((call) => call.argv);
   expect(create).toEqual(sbx.sbxCreateArgv(SPEC));
-  expect(create.filter((arg) => !arg.startsWith("-"))).toEqual(["sbx", "create", "shell"]);
+  const kit = path.resolve(import.meta.dir, "../sandbox-kit/shell");
+  expect(create.filter((arg) => !arg.startsWith("-"))).toEqual(["sbx", "create", kit]);
+  const base = await Bun.file(path.join(kit, "shell.dockerfile")).text();
+  expect(base).toMatch(/^FROM docker\.io\/sbx\/shell@sha256:[0-9a-f]{64}$/m);
   const flags =
     "--pull=never --skills=off --static-mcp=none --template=tpl:v1 **.anthropic.com **.openai.com **.x.ai **.moonshot.ai **.openrouter.ai generativelanguage.googleapis.com localhost:5432 localhost:54317";
   const wanted = words(flags).map((arg) => (arg.startsWith("-") ? arg : `--deny-network=${arg}`));

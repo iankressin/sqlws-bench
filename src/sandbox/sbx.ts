@@ -12,7 +12,8 @@ import type {
 } from "../types/sandbox.ts";
 
 const SBX = "sbx";
-const SANDBOX_AGENT = "shell";
+// sbx asks Docker Hub for a published kit on every create, and Docker Hub limits pulls. It caches a local one.
+const SANDBOX_KIT = path.join(import.meta.dir, "../../sandbox-kit/shell");
 const SBX_CREATE_TIMEOUT_MS = 300_000;
 const SBX_COMMAND_TIMEOUT_MS = 60_000;
 const MAX_SBX_STDERR_BYTES = 16 * 1024;
@@ -92,7 +93,7 @@ export const spawnWithBun: SpawnFn = ({ argv, stdin }) => {
   };
 };
 
-// No PATH follows the agent name, so the sandbox gets no bind mount of any host directory.
+// No PATH follows the kit, so the sandbox gets no bind mount of any host directory.
 export function sbxCreateArgv(spec: SandboxSpec): readonly string[] {
   // Deny both names, so the database stays closed even if sbx did not map one onto the other.
   const databases = DATABASE_PORTS.flatMap((port) => [
@@ -111,7 +112,7 @@ export function sbxCreateArgv(spec: SandboxSpec): readonly string[] {
     "--skills=off",
     "--static-mcp=none",
     ...denied.map((host) => `--deny-network=${host}`),
-    SANDBOX_AGENT,
+    SANDBOX_KIT,
   ];
 }
 
