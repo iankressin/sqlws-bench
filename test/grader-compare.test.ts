@@ -4,12 +4,14 @@ import type { MismatchCategory } from "../src/types/grade.ts";
 import type { OrderByKey } from "../src/types/sql-ast.ts";
 import { key, rows } from "./table-fixtures.ts";
 
-const CUT_OFF = "column mapping search cut off after 250000 row comparisons";
-type Expected = "strict" | "relaxed" | MismatchCategory | `${MismatchCategory}, cut off`;
+const CUT_OFF = /^column mapping search cut off after (\d+) row comparisons$/;
+type Mismatch = MismatchCategory | `${MismatchCategory}, cut off at ${number}`;
+type Expected = "strict" | "relaxed" | Mismatch;
 function outcome(result: ReturnType<typeof compareTables>): Expected {
   if (result.strictEx) return "strict";
   if (result.relaxedEx) return "relaxed";
-  return result.detail === CUT_OFF ? `${result.mismatch}, cut off` : result.mismatch;
+  const spent = CUT_OFF.exec(result.detail)?.[1];
+  return spent === undefined ? result.mismatch : `${result.mismatch}, cut off at ${Number(spent)}`;
 }
 
 const ID = "9007199254740993";
@@ -26,10 +28,16 @@ const NAMED_SCORES = `score name => ${SCORES}`;
 const TWO_SCORES = `score score => ${SCORES}`;
 const BY_SCORE: OrderByKey[] = [{ ...key(null), outputName: "score" }];
 const BY_NAME: OrderByKey[] = [{ ...key(1), outputName: "score" }];
-// The first two columns hold the same bag of ids, so finding the rotation takes three judgments.
-const ROTATED = Array.from({ length: 90_000 }, (_, i) => [i, (i * 7 + 3) % 90_000, 2 * i]);
-const ROTATED_GOLD = ROTATED.map(([a, b, c]) => `${a} ${b} ${c}`).join("; ");
-const ROTATED_PRED = ROTATED.map(([a, b, c]) => `${c} ${a} ${b}`).join("; ");
+// Columns 0 to 4 hold the same ids in five orders, so each is a candidate for the others, and
+// column 5 holds text of its own. order lists the columns a table returns.
+const lookAlike = (count: number, order: readonly number[]): string => {
+  const ids = (i: number): number[] => [1, 7, 11, 13, 17].map((step) => (i * step + step) % count);
+  const row = (i: number): (number | string)[] => [...ids(i), `u${i}`];
+  return Array.from({ length: count }, (_, i) => order.map((c) => row(i)[c]).join(" ")).join("; ");
+};
+// The search tries this pair of columns last of 20, and 20 judgments of 12,500 rows spend the
+// budget to its last comparison.
+const LAST_PAIR_ROWS = 12_500;
 // A search the budget fails to cut runs for minutes, so the limit only has to tell a hang from
 // a busy host. The cut-off rows assert the budget itself through the detail text.
 const HANG_GUARD_MS = 10_000;
@@ -91,10 +99,28 @@ const COMPARE_CASES: readonly (readonly [string, string, string, Expected, Order
   ["an extra predicted column", "1; 2", "1 x; 2 y", "relaxed"],
   ["a missing predicted column", "1 x", "1", "column_mismatch"],
   ["an extra column over wrong rows", "1; 2", "1 x; 3 y", "column_mismatch"],
-  ["a cut-off search over 2 rows", SIX_ONES, FIVE_ONES, "value_mismatch, cut off"],
-  ["a cut-off search over 20,000 rows", FOUR, FORTY, "column_mismatch, cut off"],
+  ["a cut-off search over 2 rows", SIX_ONES, FIVE_ONES, "value_mismatch, cut off at 250000"],
+  ["a cut-off search over 20,000 rows", FOUR, FORTY, "column_mismatch, cut off at 300000"],
   ["swapped look-alike columns", tall("1 0 x; 0 1 y", 2e4), tall("0 1 x; 1 0 y", 2e4), "strict"],
-  ["rotated look-alike columns over 90,000 rows", ROTATED_GOLD, ROTATED_PRED, "strict"],
+  ["3 look-alike columns rotated", lookAlike(3e4, [0, 1, 2]), lookAlike(3e4, [1, 2, 0]), "strict"],
+  [
+    "4 look-alike columns reversed",
+    lookAlike(9e4, [0, 1, 2, 3]),
+    lookAlike(9e4, [3, 2, 1, 0]),
+    "strict",
+  ],
+  [
+    "4 look-alike columns before another",
+    lookAlike(3e4, [0, 1, 2, 3, 5]),
+    lookAlike(3e4, [3, 2, 1, 0, 5]),
+    "strict",
+  ],
+  [
+    "2 of 5 look-alike columns, the pair tried last",
+    lookAlike(LAST_PAIR_ROWS, [0, 1]),
+    lookAlike(LAST_PAIR_ROWS, [2, 3, 4, 1, 0]),
+    "relaxed",
+  ],
   ["tied rows may swap", SCORES, "10 B; 10 A; 5 C", "strict", [key(0)]],
   ["a tie group may not move", SCORES, "5 C; 10 A; 10 B", "order_mismatch", [key(0)]],
   ["no ORDER BY ignores order", SCORES, "5 C; 10 A; 10 B", "strict", []],
