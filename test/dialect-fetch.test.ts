@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { SQL } from "bun";
 import * as Driver from "../src/dialects/postgres/driver.ts";
+import { compareTables } from "../src/grader/compare.ts";
 import type { ExecCaps } from "../src/types/dialect.ts";
 
 // The driver's read path needs a server but no roles, fixture or adapter, so it gets a bare one.
@@ -63,6 +64,14 @@ const FENCED_CASES: readonly (readonly [string, string, string, string])[] = [
   ["a CTE", `WITH hit AS (${HITS}) SELECT hit.id AS n, hit.pad FROM hit`, "n pad", "6 10006 20006"],
   ["duplicate names", `SELECT b.id, b.id, b.pad AS id ${WANTED}`, "id id id", "6 10006 20006"],
   ["VALUES", `VALUES (3, 'c'), ((SELECT count(*) FROM big), 'n')`, "column1 column2", "3 30000"],
+];
+// One third of the rows as a percent, computed in two orders, prints 16 and then 18 decimals.
+const ORDERS = "FROM (VALUES ('shipped'), ('open'), ('open')) orders(status)";
+const SHIPPED = "COUNT(*) FILTER (WHERE status = 'shipped')";
+const SHIPPED_FLAG = "CASE WHEN status = 'shipped' THEN 1.0 ELSE 0 END";
+const SAME_QUOTIENT_PAIRS: readonly (readonly [string, string, string])[] = [
+  ["a share", `100.0 * ${SHIPPED} / COUNT(*)`, `${SHIPPED}::numeric / COUNT(*) * 100`],
+  ["an average", `CAST(${SHIPPED} AS numeric) * 100 / COUNT(*)`, `AVG(${SHIPPED_FLAG}) * 100`],
 ];
 const NARROW_SQL = `SELECT n.id FROM narrow n JOIN small s ON s.id = n.grp WHERE s.tag = 'wanted'`;
 // A guard on every scanned row measured 16 times the plain query. On the 4 result rows, 1 to 1.7.
@@ -148,6 +157,21 @@ describe("postgres:17 reads", () => {
       expect([header, seen.join(" "), read.value.truncated]).toEqual([names, ids, false]);
     },
   );
+
+  test.each(SAME_QUOTIENT_PAIRS)("%s computed in two orders is one value", async (_name, a, b) => {
+    await using pool = Driver.openPool(url);
+    const read = async (side: string) => {
+      const got = await Driver.executeReadOnly(pool, `SELECT ${side} ${ORDERS}`, ROOMY_CAPS);
+      if (!got.ok) throw new Error(got.error.message);
+      return got.value.table;
+    };
+    const [gold, candidate] = [await read(a), await read(b)];
+    expect([gold.rows[0]?.[0], candidate.rows[0]?.[0]]).toEqual([
+      { kind: "decimal", value: "33.3333333333333333" },
+      { kind: "decimal", value: "33.333333333333333333" },
+    ]);
+    expect(compareTables(gold, candidate, { orderByKeys: [] }).strictEx).toBe(true);
+  });
 
   test("the byte guard spends no time on rows a join drops", async () => {
     await using pool = Driver.openPool(url);
