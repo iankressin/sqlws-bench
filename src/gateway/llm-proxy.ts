@@ -10,6 +10,7 @@ import {
 } from "../types/usage.ts";
 import { denial, nsToMs, sealedDenial } from "./db-gate.ts";
 import { withoutHostedTools } from "./hosted-tools.ts";
+import { remoteContent } from "./remote-content.ts";
 import { createUsageParser, type UsageReading, usageChunkFilter } from "./sse-usage.ts";
 import { ACCOUNT_HEADERS, upstreamAuth } from "./upstream-auth.ts";
 import type { TaintReason, TrialLedger } from "../types/ledger.ts";
@@ -284,13 +285,25 @@ function withStreamUsage(body: JsonObject): JsonObject | null {
   return { ...body, stream_options: { ...options, include_usage: true } };
 }
 
-// Returns the body to forward, or the taint detail. An unreadable body taints like a forbidden
-// model, since it hides the model just as well.
-function guardedBody(call: LlmCall, route: Matched, raw: ArrayBuffer): Result<Forwarded, string> {
+// The model guard runs first, so a body that breaks both rules gains only the model taint.
+function violation(call: LlmCall, route: Matched, body: JsonObject): TaintReason | null {
+  const forged = modelViolation(call, route.inPath, body);
+  if (forged !== null) return { kind: "unauthorized_model", detail: forged };
+  const fetched = remoteContent(call.provider, body);
+  return fetched === null ? null : { kind: "blocked_egress", detail: fetched };
+}
+
+// Returns the body to forward, or the taint that refuses it. An unreadable body taints like a
+// forbidden model, since it hides the model just as well.
+function guardedBody(
+  call: LlmCall,
+  route: Matched,
+  raw: ArrayBuffer,
+): Result<Forwarded, TaintReason> {
   const body = jsonBody(call.request, raw);
-  if (!body.ok) return body;
-  const violation = modelViolation(call, route.inPath, body.value);
-  if (violation !== null) return { ok: false, error: violation };
+  if (!body.ok) return { ok: false, error: { kind: "unauthorized_model", detail: body.error } };
+  const refused = violation(call, route, body.value);
+  if (refused !== null) return { ok: false, error: refused };
   const clientRun = withoutHostedTools(call.provider, body.value);
   const optedIn = route.handling === "usage_opt_in" ? withStreamUsage(clientRun) : null;
   // Upstream parses only what the guard parsed, so a repeated key cannot name a second model.
@@ -322,7 +335,7 @@ async function admit(deps: LlmProxyDeps, call: LlmCall): Promise<Result<Admitted
   const { handling } = route;
   if (raw === null) return { ok: true, value: { handling, body: null, usageAdded: false } };
   const body = guardedBody(call, route, raw);
-  if (!body.ok) return forbid(call.meter, { kind: "unauthorized_model", detail: body.error });
+  if (!body.ok) return forbid(call.meter, body.error);
   return { ok: true, value: { handling, ...body.value } };
 }
 
