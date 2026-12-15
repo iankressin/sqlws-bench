@@ -18,6 +18,7 @@ const IDLE_SESSIONS_KEPT = 4;
 const SETTLE_POLL_MS = 20;
 const SETTLE_POLLS = 100;
 const [DB, OTHER] = [dbId("bench_shop"), dbId("bench_other")];
+const COPY_OF_OTHER = `bench_synth_${OTHER}`;
 const OPEN_SESSIONS_SQL = `SELECT count(*)::int FROM pg_stat_activity
   WHERE datname = 'bench_synth_${DB}' AND usename = 'bench_ro'`;
 
@@ -190,7 +191,7 @@ describe("the synthetic copy of a task database on postgres:17", () => {
   });
 
   test("a copy is refused over a stranger, built once, and built anew for a changed source", async () => {
-    const name = `bench_synth_${OTHER}`;
+    const name = COPY_OF_OTHER;
     await using server = admin("postgres");
     const oid = async (): Promise<unknown> => {
       const found = `SELECT oid::int FROM pg_database WHERE datname = '${name}'`;
@@ -210,6 +211,43 @@ describe("the synthetic copy of a task database on postgres:17", () => {
       CREATE FUNCTION added() RETURNS integer LANGUAGE sql AS 'SELECT 7'; RESET ROLE`);
     expect(await onItem("SELECT added() FROM item")).toEqual(int(7));
     expect(await oid()).not.toEqual(built);
+  });
+
+  // The build waits on the lock a second grade process would hold. A cancel reads as a timeout,
+  // as statement_timeout does, and an ended session throws.
+  test("a copy build that failed runs again on the next evaluation", async () => {
+    await using holder = admin("postgres");
+    await using server = admin("postgres");
+    const fresh = await createPostgresDialect(lab());
+    const item = table((await fresh.introspectSchema(OTHER)).tables, "item");
+    const instance = [{ table: item, rows: [] }];
+    const evaluate = (): Promise<string> =>
+      fresh
+        .evalOnSyntheticInstance(OTHER, instance, ["SELECT id FROM item"], QUERY_TIMEOUT_MS)
+        .then((ran) => (ran.ok ? "ok" : ran.error.kind), String);
+    const failed = async (stop: "pg_cancel_backend" | "pg_terminate_backend"): Promise<string> => {
+      const outcome = evaluate();
+      const waiting = "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+      for (let poll = 0; poll < SETTLE_POLLS; poll += 1) {
+        const [waiter] = await server.unsafe<unknown[][]>(waiting).values();
+        if (waiter !== undefined) await server.unsafe(`SELECT ${stop}($1)`, [waiter[0]]);
+        if (waiter !== undefined) break;
+        await Bun.sleep(SETTLE_POLL_MS);
+      }
+      return outcome;
+    };
+    try {
+      await holder.unsafe("SELECT pg_advisory_lock(hashtextextended($1, 0))", [COPY_OF_OTHER]);
+      const outcomes = [await failed("pg_cancel_backend"), await failed("pg_terminate_backend")];
+      await holder.unsafe("SELECT pg_advisory_unlock_all()");
+      expect([...outcomes, await evaluate()]).toEqual([
+        "timeout",
+        "Error: PostgreSQL failed outside the query",
+        "ok",
+      ]);
+    } finally {
+      await fresh.close();
+    }
   });
 
   // Each side builds its first table, then sleeps inside a rule before it builds the table the
