@@ -1,6 +1,9 @@
 import { appendFile } from "node:fs/promises";
-import type * as T from "../types.ts";
-import type { TrialGatewayPort } from "../types/gateway.ts";
+import { isTrialToken, type RunId, type TrialToken } from "../types/ids.ts";
+import type { DialectId } from "../types/dialect.ts";
+import type { TaskSpec } from "../types/task.ts";
+import type { Clock, FetchFn } from "../types/ports.ts";
+import type { AccessMode, TrialGatewayPort } from "../types/gateway.ts";
 import type {
   AgentHarness,
   AgentPreset,
@@ -10,19 +13,18 @@ import type {
 } from "../types/harness.ts";
 import type { CostFn } from "../types/run.ts";
 import type { SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
-import { isTrialToken } from "../types.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
-import type { HarnessExitInfo, TrialKey, TrialRecord } from "../types/trial.ts";
+import type { HarnessExitInfo, StatsProvenance, TrialKey, TrialRecord } from "../types/trial.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
 const TRIAL_TOKEN_BYTES = 16;
 const SANDBOX_NAME_SUFFIX_CHARS = 12;
-const DIALECT_NAMES: Readonly<Record<T.DialectId, string>> = { postgres: "PostgreSQL" };
+const DIALECT_NAMES: Readonly<Record<DialectId, string>> = { postgres: "PostgreSQL" };
 
 export interface TrialJob {
-  readonly task: T.TaskSpec;
+  readonly task: TaskSpec;
   readonly preset: AgentPreset;
   readonly profile: AugmentationProfile;
   readonly ddl: string;
@@ -33,31 +35,31 @@ export interface TrialPorts {
   readonly materialize: AugmentationMaterializer;
   readonly gateway: TrialGatewayPort;
   readonly harness: AgentHarness;
-  readonly clock: T.Clock;
+  readonly clock: Clock;
   readonly costOf: CostFn;
   readonly append: (record: TrialRecord) => Promise<void>;
 }
 
 export interface TrialSettings {
-  readonly runId: T.RunId;
-  readonly accessMode: T.AccessMode;
+  readonly runId: RunId;
+  readonly accessMode: AccessMode;
   readonly gatewayPort: number;
   readonly sandboxTemplate: string;
   readonly trialTimeoutMs: number;
   readonly queryBudget: number;
   readonly maxConcurrency: number;
-  readonly statsProvenance: T.StatsProvenance;
+  readonly statsProvenance: StatsProvenance;
   readonly completed: readonly TrialKey[];
   readonly signal: AbortSignal;
 }
 
-export function createAgentHarness(sandbox: SandboxRunner, fetch: T.FetchFn): AgentHarness {
+export function createAgentHarness(sandbox: SandboxRunner, fetch: FetchFn): AgentHarness {
   const cli = createCliHarness(sandbox);
   const api = createApiAgent(fetch);
   return { runTrial: (ctx) => (ctx.preset.harness.kind === "api-agent" ? api : cli).runTrial(ctx) };
 }
 
-function newTrialToken(): T.TrialToken {
+function newTrialToken(): TrialToken {
   const bytes = crypto.getRandomValues(new Uint8Array(TRIAL_TOKEN_BYTES));
   const token = `trial_${Buffer.from(bytes).toString("hex")}`;
   if (!isTrialToken(token)) throw new Error(`generated a malformed trial token ${token}`);
@@ -68,7 +70,7 @@ function isOneshot(preset: AgentPreset): boolean {
   return preset.harness.kind === "api-agent" && preset.harness.maxTurns === 1;
 }
 
-function taskMarkdown(task: T.TaskSpec, ddl: string | null): string {
+function taskMarkdown(task: TaskSpec, ddl: string | null): string {
   const sections = [`# Task\n\n${task.question}`];
   if (task.evidence !== null) sections.push(`## Evidence\n\n${task.evidence}`);
   if (task.baselineSql !== null) {
@@ -81,7 +83,7 @@ function taskMarkdown(task: T.TaskSpec, ddl: string | null): string {
   return `${sections.join("\n\n")}\n`;
 }
 
-function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
+function cliPrompt(task: TaskSpec, settings: TrialSettings): string {
   const explore =
     settings.accessMode === "live-db"
       ? `Explore it with sqlbench query "<sql>" (read-only, at most ${settings.queryBudget} queries).`
@@ -97,7 +99,7 @@ function cliPrompt(task: T.TaskSpec, settings: TrialSettings): string {
 
 // A null sandbox means the api-agent, which runs in-process on the host.
 interface Trial {
-  readonly token: T.TrialToken;
+  readonly token: TrialToken;
   readonly sandbox: SandboxHandle | null;
 }
 

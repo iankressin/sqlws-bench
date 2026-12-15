@@ -1,4 +1,4 @@
-import type { ProviderId } from "../types.ts";
+import type { ProviderId } from "./gateway.ts";
 import { isMember } from "./json.ts";
 import { GATE_ENDPOINTS } from "./members.ts";
 import type { GateEndpoint } from "./ledger.ts";

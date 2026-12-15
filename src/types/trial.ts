@@ -1,7 +1,9 @@
-import type { RunId, StatsProvenance, TaskId } from "../types.ts";
+import type { RunId, TaskId } from "./ids.ts";
 import type { TrialLedger } from "./ledger.ts";
 import type { ExecOutcome } from "./sandbox.ts";
 import type { UsageByModel } from "./usage.ts";
+
+export type StatsProvenance = "wire_verified" | "cli_stream_unverified";
 
 export interface HarnessExitInfo {
   readonly outcome: ExecOutcome;

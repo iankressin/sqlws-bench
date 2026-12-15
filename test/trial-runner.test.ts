@@ -5,7 +5,9 @@ import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
 import { decodeTrials } from "../src/types/artifacts/trials.ts";
-import type * as T from "../src/types.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { TaskSpec } from "../src/types/task.ts";
+import type { ProviderId } from "../src/types/gateway.ts";
 import type {
   AgentPreset,
   CliHarnessId,
@@ -14,7 +16,6 @@ import type {
   TrialContext,
 } from "../src/types/harness.ts";
 import type { SandboxRunner, StagedFile } from "../src/types/sandbox.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 import type { TrialLedger } from "../src/types/ledger.ts";
 import type { HarnessExitInfo } from "../src/types/trial.ts";
 import type { ModelTokenUsage } from "../src/types/usage.ts";
@@ -41,13 +42,13 @@ const KIND = { track: "functional", dialect: "postgres", difficulty: "simple" } 
 const GRADING = { goldSql: ["SELECT 7"], baselineSql: null, efficiencyEligible: false } as const;
 const ORIGIN = { profiles: ["smoke"], source: { repo: "r", path: "p", id: "1" } } as const;
 const PROSE = { question: "How many orders?", evidence: null, featureTags: [] };
-const TASK: T.TaskSpec = { ...IDS, ...KIND, ...GRADING, ...ORIGIN, ...PROSE };
+const TASK: TaskSpec = { ...IDS, ...KIND, ...GRADING, ...ORIGIN, ...PROSE };
 const NONE = { extraArgs: [], extraEnv: {}, skillDirs: [], mcpServers: {}, instructions: null };
 const RAW: MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
 const NO_EXTRAS = { skills: [], mcpServers: {}, plugins: {}, extraBinaries: [] };
 const PROFILE = { ...NO_EXTRAS, name: "raw", description: "", instructionsFile: null };
 
-function preset(name: string, provider: T.ProviderId, harness: HarnessSpec): AgentPreset {
+function preset(name: string, provider: ProviderId, harness: HarnessSpec): AgentPreset {
   return { name, provider, model: "m-1", allowedModels: ["m-1"], harness };
 }
 

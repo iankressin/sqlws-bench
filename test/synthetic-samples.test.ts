@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
 import { instancesOf } from "../src/grader/synthetic-instances.ts";
-import * as T from "../src/types.ts";
+import { isRunId, isTaskId } from "../src/types/ids.ts";
+import type { ColumnSchema, TableSchema } from "../src/types/schema.ts";
+import type { SqlLiteral } from "../src/types/sql-ast.ts";
 import type { GradeRecord } from "../src/types/grade.ts";
 
 const NAMES = ["Aaron Appindangoye", "Abdelaziz Barrada", "Abdou Diallo", "Abel Hernandez"];
@@ -12,7 +14,7 @@ const MORE_NAMES = ["Adam Lallana", "Adrian Mariappa", "Alan Dzagoev", "Alex Son
 const DAYS = ["1992-02-29", "1989-12-15", "1991-05-13", "1982-05-08", "1979-11-08", "1986-12-18"];
 const BIRTHDAYS = [...DAYS, "1990-06-17", "1987-09-09"].map((day) => `${day} 00:00:00`);
 
-function column(name: string, samples: readonly string[]): T.ColumnSchema {
+function column(name: string, samples: readonly string[]): ColumnSchema {
   return {
     name,
     sqlType: "text",
@@ -24,7 +26,7 @@ function column(name: string, samples: readonly string[]): T.ColumnSchema {
   };
 }
 
-const PLAYER: T.TableSchema = {
+const PLAYER: TableSchema = {
   schema: "public",
   name: "player",
   comment: null,
@@ -34,17 +36,17 @@ const PLAYER: T.TableSchema = {
   ruleSql: [],
 };
 
-function literal(text: string, at: string | null): T.SqlLiteral {
+function literal(text: string, at: string | null): SqlLiteral {
   return { kind: "string", text, context: "predicate", column: at };
 }
 
 // bird:1044 compares SUBSTR(birthday, 1, 7) with '1970-10', which ties the literal to no column.
-function query(...literals: readonly T.SqlLiteral[]) {
+function query(...literals: readonly SqlLiteral[]) {
   const ast = { tables: ["player"], orderByKeys: [], hasLimit: false, features: [] };
   return { sql: "SELECT player_name FROM player", ast: { ...ast, literals, environmentReads: [] } };
 }
 
-function cellsOf(at: number, ...literals: readonly T.SqlLiteral[]): string[] {
+function cellsOf(at: number, ...literals: readonly SqlLiteral[]): string[] {
   return instancesOf([PLAYER], [query(...literals)]).flatMap((instance) =>
     instance.flatMap(({ rows }) =>
       rows.flatMap((row) => (row[at]?.kind === "text" ? [row[at].value] : [])),
@@ -83,7 +85,7 @@ afterAll(() => rm(root, { recursive: true, force: true }));
 test("a stored witness keeps the samples its instance was drawn from", async () => {
   const [instance = []] = instancesOf([PLAYER], [query()]);
   const [runId, taskId] = ["samples", "bird:1044"];
-  if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
+  if (!isRunId(runId) || !isTaskId(taskId)) throw new Error("invalid ids");
   const failed = { ok: false, error: { kind: "timeout", message: "late" } } as const;
   const witness = { instance, gold: { columns: [], rows: [] }, candidate: failed };
   const grade: GradeRecord = {

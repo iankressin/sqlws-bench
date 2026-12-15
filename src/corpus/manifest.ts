@@ -1,14 +1,17 @@
 import { existsSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import type * as T from "../types.ts";
-import { isDbId, isTaskId } from "../types.ts";
+import { type DbId, isDbId, isTaskId, type TaskId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
+import type { SqlFeatureTag } from "../types/sql-ast.ts";
+import type { Difficulty, TaskManifest, TaskSource, TaskSpec, TrackId } from "../types/task.ts";
+import type { FetchFn } from "../types/ports.ts";
 import { encodeTaskManifest } from "../types/artifacts/tasks.ts";
 
 export type Downloader = (url: string, destPath: string) => Promise<void>;
 
 // The timeout covers the headers and the whole body, so a stalled mirror cannot hang prepare.
-export function createDownloader(fetch: T.FetchFn, timeoutMs: number): Downloader {
+export function createDownloader(fetch: FetchFn, timeoutMs: number): Downloader {
   return async (url, destPath) => {
     const response = await fetch(new Request(url, { signal: AbortSignal.timeout(timeoutMs) }));
     if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
@@ -22,7 +25,7 @@ export interface ProcessSpec {
   readonly timeoutMs: number;
 }
 
-export type ProcessRunner = (spec: ProcessSpec) => Promise<T.Result<void, string>>;
+export type ProcessRunner = (spec: ProcessSpec) => Promise<Result<void, string>>;
 
 const MAX_PROCESS_ERROR_CHARS = 2_000;
 type HostExec = (
@@ -49,24 +52,24 @@ type Efficiency = "never" | "large_tables" | "always";
 
 // difficulty is null when the source has no label; prepare derives it from the AST tags.
 export interface TaskDraft {
-  readonly id: T.TaskId;
-  readonly track: T.TrackId;
-  readonly dbId: T.DbId;
+  readonly id: TaskId;
+  readonly track: TrackId;
+  readonly dbId: DbId;
   readonly question: string;
   readonly evidence: string | null;
   readonly goldSql: readonly [string, ...string[]];
   readonly baselineSql: string | null;
-  readonly difficulty: T.Difficulty | null;
+  readonly difficulty: Difficulty | null;
   readonly efficiency: Efficiency;
-  readonly requiredTag: T.SqlFeatureTag | null;
+  readonly requiredTag: SqlFeatureTag | null;
   readonly referenceRows: readonly (readonly string[])[] | null;
-  readonly source: T.TaskSource;
+  readonly source: TaskSource;
 }
 
 const GATED = Symbol("gated script");
 // Only openScript and copyScript can build this, so a raw corpus path cannot reach host psql.
 export type GatedScript = { readonly [GATED]: true; readonly file: string };
-export type DatabasePlan = { readonly dbId: T.DbId; readonly scripts: readonly GatedScript[] };
+export type DatabasePlan = { readonly dbId: DbId; readonly scripts: readonly GatedScript[] };
 export type Quarantine = { readonly id: string; readonly reason: string };
 
 export interface TrackIngest {
@@ -76,12 +79,12 @@ export interface TrackIngest {
   readonly notes: readonly string[];
 }
 
-export function brandTaskId(raw: string): T.TaskId {
+export function brandTaskId(raw: string): TaskId {
   if (!isTaskId(raw)) throw new Error(`invalid task id ${JSON.stringify(raw)}`);
   return raw;
 }
 
-export function brandDbId(raw: string): T.DbId {
+export function brandDbId(raw: string): DbId {
   if (!isDbId(raw)) throw new Error(`invalid database id ${JSON.stringify(raw)}`);
   return raw;
 }
@@ -295,8 +298,8 @@ export function sha256Hex(data: string): string {
 
 export async function writeTaskManifest(
   file: string,
-  tasks: readonly T.TaskSpec[],
-): Promise<T.TaskManifest> {
+  tasks: readonly TaskSpec[],
+): Promise<TaskManifest> {
   const { body, manifest } = encodeTaskManifest(tasks);
   await mkdir(path.dirname(file), { recursive: true });
   await Bun.write(file, body);

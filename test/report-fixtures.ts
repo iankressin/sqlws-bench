@@ -1,11 +1,19 @@
 import { buildReportStats, type GradedTrial, type ReportStats } from "../src/report/stats.ts";
-import type * as T from "../src/types.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { isRunId, isTaskId } from "../src/types/ids.ts";
+import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
+import type { WorkMetrics } from "../src/types/dialect.ts";
+import type { TrackId } from "../src/types/task.ts";
 import type { AgentPreset, HarnessSpec } from "../src/types/harness.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
-import { isRunId, isTaskId } from "../src/types.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../src/types/grade.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
-import type { HarnessExitInfo, TrialCost, TrialRecord } from "../src/types/trial.ts";
+import type {
+  HarnessExitInfo,
+  StatsProvenance,
+  TrialCost,
+  TrialRecord,
+} from "../src/types/trial.ts";
 
 export function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
@@ -13,7 +21,7 @@ export function brand<B extends string>(guard: (raw: string) => raw is B, raw: s
 }
 
 const RUN = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
-const EMPTY: T.CanonicalTable = { columns: [], rows: [] };
+const EMPTY: CanonicalTable = { columns: [], rows: [] };
 export const VERIFIED: Correctness = { stage: "verified_ex" };
 export const COINCIDENTAL: Correctness = {
   stage: "strict_ex",
@@ -40,14 +48,14 @@ interface Spec {
   readonly agent: string;
   readonly aug: string;
   readonly task: string;
-  readonly track: T.TrackId;
-  readonly tags: readonly T.SqlFeatureTag[];
+  readonly track: TrackId;
+  readonly tags: readonly SqlFeatureTag[];
   readonly correctness: Correctness;
   readonly efficiency: EfficiencyGrade;
   readonly cost: TrialCost;
   readonly ttfqMs: number;
   readonly ttfsMs: number | null;
-  readonly provenance: T.StatsProvenance;
+  readonly provenance: StatsProvenance;
   readonly sql: string;
   readonly detail: string | null;
   readonly taint: readonly TaintReason[];
@@ -97,7 +105,7 @@ export function graded(overrides: Partial<Spec>): GradedTrial {
   };
 }
 
-export function work(logicalWork: number): T.WorkMetrics {
+export function work(logicalWork: number): WorkMetrics {
   return { logicalWork, workUnit: "pages_8kb", execMs: 1, diskSpill: false, planWarnings: [] };
 }
 

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { SQL } from "bun";
 import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
-import type * as T from "../src/types.ts";
+import type { ExecCaps } from "../src/types/dialect.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
 const CONTAINER = `sqlbench-test-5t-sessions-${process.pid}`;
@@ -19,7 +19,7 @@ const SLOW_SQL = "SELECT count(*) FROM generate_series(1, 5000000)";
 const SAMPLE_MS = 10;
 const SETTLE_POLL_MS = 20;
 const SETTLE_POLLS = 100;
-const CAPS: T.ExecCaps = { timeoutMs: 10_000, maxRows: 10, maxBytes: 64 * 1024 };
+const CAPS: ExecCaps = { timeoutMs: 10_000, maxRows: 10, maxBytes: 64 * 1024 };
 const OPEN_SQL = "SELECT count(*)::int FROM pg_stat_activity WHERE usename = 'bench_ro'";
 // A session holds a virtualxid lock while it is in a transaction. A backend that the client has
 // closed holds none, so this counts the sessions in use without the backends that are leaving.

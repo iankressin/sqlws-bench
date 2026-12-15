@@ -1,14 +1,7 @@
-import type {
-  CanonicalRow,
-  CanonicalTable,
-  CanonicalValue,
-  DbError,
-  DialectAdapter,
-  Result,
-  SchemaCatalog,
-  SyntheticInstance,
-  SyntheticTable,
-} from "../types.ts";
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../types/canonical.ts";
+import type { Result } from "../types/result.ts";
+import type { SchemaCatalog, SyntheticInstance, SyntheticTable } from "../types/schema.ts";
+import type { DbError, DialectAdapter } from "../types/dialect.ts";
 import { compareTables } from "./compare.ts";
 import { instancesOf, namedTables, type ParsedQuery, tablesToFill } from "./synthetic-instances.ts";
 import type { CounterexampleWitness } from "../types/grade.ts";

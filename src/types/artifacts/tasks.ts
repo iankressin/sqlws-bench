@@ -1,5 +1,7 @@
-import type * as T from "../../types.ts";
-import { isDbId, isTaskId } from "../../types.ts";
+import { isDbId, isTaskId, type TaskId } from "../ids.ts";
+import type { Result } from "../result.ts";
+import type { DialectId } from "../dialect.ts";
+import type { TaskManifest, TaskSpec } from "../task.ts";
 import {
   bool,
   child,
@@ -16,7 +18,7 @@ import {
 } from "../json.ts";
 import { DIFFICULTIES, EXECUTION_PROFILES, SQL_FEATURE_TAGS, TRACK_IDS } from "../members.ts";
 
-const DIALECTS: Choices<T.DialectId> = { postgres: true };
+const DIALECTS: Choices<DialectId> = { postgres: true };
 const TASK_KEYS = [
   "id",
   "track",
@@ -37,7 +39,7 @@ const TASK_KEYS = [
 const digestOf = (body: string): string =>
   new Bun.CryptoHasher("sha256").update(body).digest("hex");
 
-function encodeTask(task: T.TaskSpec): string {
+function encodeTask(task: TaskSpec): string {
   const { repo, path, id } = task.source;
   const ordered = TASK_KEYS.map(
     (key) => [key, key === "source" ? { repo, path, id } : task[key]] as const,
@@ -45,9 +47,9 @@ function encodeTask(task: T.TaskSpec): string {
   return JSON.stringify(Object.fromEntries(ordered));
 }
 
-export function encodeTaskManifest(tasks: readonly T.TaskSpec[]): {
+export function encodeTaskManifest(tasks: readonly TaskSpec[]): {
   readonly body: string;
-  readonly manifest: T.TaskManifest;
+  readonly manifest: TaskManifest;
 } {
   const sorted = [...tasks].sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
   const body = sorted.map((task) => `${encodeTask(task)}\n`).join("");
@@ -59,7 +61,7 @@ function branded<B extends string>(n: Node, key: string, guard: (raw: string) =>
   return guard(value) ? value : fail(`${n.where}.${key}`, `invalid id ${value}`);
 }
 
-function taskSpec(n: Node): T.TaskSpec {
+function taskSpec(n: Node): TaskSpec {
   const extra = Object.keys(n.value).find((key) => !TASK_KEYS.some((known) => known === key));
   if (extra !== undefined) return fail(`${n.where}.${extra}`, "unexpected field");
   const [firstGold, ...moreGold] = list(n, "goldSql", text);
@@ -82,12 +84,9 @@ function taskSpec(n: Node): T.TaskSpec {
   };
 }
 
-export function decodeTaskManifest(
-  source: string,
-  where: string,
-): T.Result<T.TaskManifest, string> {
-  const seen = new Set<T.TaskId>();
-  const unique = (n: Node): T.TaskSpec => {
+export function decodeTaskManifest(source: string, where: string): Result<TaskManifest, string> {
+  const seen = new Set<TaskId>();
+  const unique = (n: Node): TaskSpec => {
     const task = taskSpec(n);
     if (seen.has(task.id)) return fail(`${n.where}.id`, `duplicate task ${task.id}`);
     seen.add(task.id);

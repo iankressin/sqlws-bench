@@ -5,7 +5,7 @@ import path from "node:path";
 import { hostPorts, runCli } from "../src/cli.ts";
 import type { CliPorts } from "../src/cli/context.ts";
 import { createPostgresAdmin } from "../src/dialects/postgres/index.ts";
-import { isDbId } from "../src/types.ts";
+import { isDbId } from "../src/types/ids.ts";
 
 const CONTAINER = `sqlbench-test-2a-${process.pid}-scorer`;
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");

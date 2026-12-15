@@ -1,5 +1,6 @@
-import type { AccessMode, ExecutionProfile, RunId } from "../types.ts";
-import type { AnthropicCredential } from "./gateway.ts";
+import type { RunId } from "./ids.ts";
+import type { ExecutionProfile } from "./task.ts";
+import type { AccessMode, AnthropicCredential } from "./gateway.ts";
 import type { AgentPreset } from "./harness.ts";
 import type { TrialCost } from "./trial.ts";
 import type { UsageByModel } from "./usage.ts";

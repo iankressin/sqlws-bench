@@ -4,8 +4,12 @@ import path from "node:path";
 import { EXPLORATORY_EXEC_CAPS } from "../src/gateway/db-gate.ts";
 import { ensureMitmCa } from "../src/gateway/mitm-ca.ts";
 import { type GatewayServer, startGatewayServer, UPSTREAM_BASES } from "../src/gateway/server.ts";
-import type * as T from "../src/types.ts";
-import { isDbId, isTrialToken } from "../src/types.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { isDbId, isTrialToken } from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
+import type { AccessMode } from "../src/types/gateway.ts";
+import type { FetchFn } from "../src/types/ports.ts";
 import type { TaintReason, TrialLedger } from "../src/types/ledger.ts";
 import type { UsageByModel } from "../src/types/usage.ts";
 
@@ -44,8 +48,8 @@ type Call = readonly [string, Init, number, TaintReason | null, answered?: strin
 
 const encode = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text);
 const TEXT: unknown = expect.any(String);
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
-const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
+const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 const denied = (status: number, code: string) => ({ status, body: err({ code, message: TEXT }) });
 const blocked = (detail: string): TaintReason => ({ kind: "blocked_egress", detail });
 const forged = (detail: string): TaintReason => ({ kind: "unauthorized_model", detail });
@@ -105,7 +109,7 @@ async function until(done: () => boolean): Promise<void> {
 const DB = brand(isDbId, "defog_academic");
 const NO_LISTS = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
 const STAMP = cell("timestamp_utc", "1700000000123456");
-const TABLE: T.CanonicalTable = {
+const TABLE: CanonicalTable = {
   columns: ["id", "id", "raw"].map((name) => ({ name, kind: "text" })),
   rows: [
     [cell("int", "9007199254740993"), STAMP, cell("bytes", "ff")],
@@ -120,7 +124,7 @@ const RENDERED = [
 function fakeDb(clock: { ms: number }) {
   const idle: Promise<unknown> = Promise.resolve();
   const db = { executed: new Array<string>(), parsing: 0, parseHold: idle, executeHold: idle };
-  const adapter: T.DialectAdapter = {
+  const adapter: DialectAdapter = {
     dialect: "postgres",
     async parseAndValidateSelect(sql) {
       db.parsing += 1;
@@ -149,7 +153,7 @@ const running: GatewayServer[] = [];
 const base = { providerKeys: KEYS, execCaps: EXPLORATORY_EXEC_CAPS, upstreamBases: UPSTREAM_BASES };
 let serial = 0;
 
-async function rig(budget = 25, mode: T.AccessMode = "live-db", caDir: string | null = null) {
+async function rig(budget = 25, mode: AccessMode = "live-db", caDir: string | null = null) {
   serial += 1;
   const token = brand(isTrialToken, `trial_${serial.toString(16).padStart(32, "0")}`);
   const clock = { ms: 0, nowNs: (): bigint => BigInt(clock.ms) * 1_000_000n };
@@ -157,7 +161,7 @@ async function rig(budget = 25, mode: T.AccessMode = "live-db", caDir: string | 
   const seen: Request[] = [];
   const upstream = { reply: (): Response | Promise<Response> => anthropicJson(HAIKU) };
   const sealed = { count: 0, ...Promise.withResolvers<void>() };
-  const fetchFake: T.FetchFn = async (request) => {
+  const fetchFake: FetchFn = async (request) => {
     seen.push(request);
     return upstream.reply();
   };
@@ -353,7 +357,7 @@ test("the DB gate renders rows, logs every call, and holds the query budget unde
 });
 
 const PLAN = { status: 200, body: ok({ planSummary: "Seq Scan on author", execMs: 1 }) };
-const gateCalls: readonly (readonly [T.AccessMode, string, object, unknown[]])[] = [
+const gateCalls: readonly (readonly [AccessMode, string, object, unknown[]])[] = [
   ["live-db", "query", { q: "SELECT 1" }, [denied(400, "bad_request"), []]],
   ["live-db", "drop", { sql: "SELECT 1" }, [denied(400, "bad_request"), []]],
   ["live-db", "query", { sql: "x".repeat(64 * 1024 + 1) }, [denied(400, "bad_request"), []]],

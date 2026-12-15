@@ -2,14 +2,17 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { compareTables } from "../src/grader/compare.ts";
 import { findCounterexample, generateInstances } from "../src/grader/counterexample.ts";
-import type * as T from "../src/types.ts";
+import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
+import type { SchemaCatalog, SyntheticInstance, TableSchema } from "../src/types/schema.ts";
+import type { SqlAstInfo } from "../src/types/sql-ast.ts";
+import type { DialectAdapter, ExecCaps } from "../src/types/dialect.ts";
 import { dbId, startServer, type TestServer } from "./pg-server.ts";
 
 const CONTAINER = `sqlbench-test-3s-${process.pid}`;
 const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
 const QUERY_TIMEOUT_MS = 10_000;
-const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
+const ROOMY_CAPS: ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
 
 // The first seven tables are the setups of the sqleq pairs the grader refuted without their rules.
 const FIXTURE_SQL = `
@@ -74,35 +77,35 @@ const INTERVALS = [
   "-1 mons +3 days -04:05:06.5",
 ];
 
-type Evaluator = Pick<T.DialectAdapter, "evalOnSyntheticInstance">;
+type Evaluator = Pick<DialectAdapter, "evalOnSyntheticInstance">;
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
 const [DB, TYPED] = [dbId("bench_rules"), dbId("bench_typed")];
 
 // "1,5 2,~ 3,Ab" is three rows. Digits make an integer cell, ~ is NULL, and the rest is text.
-function rowsOf(spec: string): T.CanonicalRow[] {
-  const cell = (item: string): T.CanonicalValue => {
+function rowsOf(spec: string): CanonicalRow[] {
+  const cell = (item: string): CanonicalValue => {
     if (item === "~") return { kind: "null" };
     return /^-?\d+$/.test(item) ? { kind: "int", value: item } : { kind: "text", value: item };
   };
   return spec === "" ? [] : spec.split(" ").map((row) => row.split(",").map(cell));
 }
 
-const text = (value: T.CanonicalValue | undefined): unknown =>
+const text = (value: CanonicalValue | undefined): unknown =>
   value === undefined || value.kind === "null" ? null : value.value;
 
 describe("synthetic instances on postgres:17", () => {
   let server: TestServer | null = null;
-  let adapter: T.DialectAdapter | null = null;
-  let catalog: T.SchemaCatalog | null = null;
-  let typed: T.SchemaCatalog | null = null;
+  let adapter: DialectAdapter | null = null;
+  let catalog: SchemaCatalog | null = null;
+  let typed: SchemaCatalog | null = null;
 
-  const live = (): T.DialectAdapter => {
+  const live = (): DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };
-  const table = (name: string): T.TableSchema => {
+  const table = (name: string): TableSchema => {
     const found = catalog?.tables.find((candidate) => candidate.name === name);
     if (found === undefined) throw new Error(`no table ${name} in the catalog`);
     return found;
@@ -115,7 +118,7 @@ describe("synthetic instances on postgres:17", () => {
     },
   };
 
-  async function parsed(sql: string): Promise<{ sql: string; ast: T.SqlAstInfo }> {
+  async function parsed(sql: string): Promise<{ sql: string; ast: SqlAstInfo }> {
     const ast = await live().parseAndValidateSelect(sql);
     if (!ast.ok) throw new Error(`${sql} was rejected: ${ast.error.message}`);
     return { sql, ast: ast.value };
@@ -226,7 +229,7 @@ describe("synthetic instances on postgres:17", () => {
       },
     ];
     const sqls = instance.map(({ table: t }) => `SELECT * FROM ${t.name} ORDER BY ctid`);
-    const stored = async (loaded: T.SyntheticInstance): Promise<(readonly T.CanonicalRow[])[]> => {
+    const stored = async (loaded: SyntheticInstance): Promise<(readonly CanonicalRow[])[]> => {
       const run = await live().evalOnSyntheticInstance(DB, loaded, sqls, QUERY_TIMEOUT_MS);
       if (!run.ok) throw new Error(`the instance did not load: ${run.error.message}`);
       return run.value.map((result) => {
@@ -265,7 +268,7 @@ describe("synthetic instances on postgres:17", () => {
   });
 
   // What the queries read from rows loaded into one table of the typed database.
-  async function loaded(name: string, rows: readonly T.CanonicalRow[], sqls: readonly string[]) {
+  async function loaded(name: string, rows: readonly CanonicalRow[], sqls: readonly string[]) {
     const found = typed?.tables.find((candidate) => candidate.name === name);
     if (found === undefined) throw new Error(`no table ${name} in the typed catalog`);
     const run = await live().evalOnSyntheticInstance(
@@ -327,7 +330,7 @@ describe("synthetic instances on postgres:17", () => {
 
   test("a float that is no finite number loads and reads back as itself", async () => {
     const values = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0.1];
-    const rows = values.map((value): T.CanonicalRow => [{ kind: "float", value }]);
+    const rows = values.map((value): CanonicalRow => [{ kind: "float", value }]);
     expect(await loaded("measured", rows, ["SELECT x FROM measured"])).toEqual([
       values.map((value) => [value]),
     ]);

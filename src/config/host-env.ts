@@ -1,5 +1,5 @@
-import type * as T from "../types.ts";
-import type { ProviderKeys } from "../types/gateway.ts";
+import type { DialectConnectionConfig } from "../types/dialect.ts";
+import type { ProviderId, ProviderKeys } from "../types/gateway.ts";
 import type { AgentPreset } from "../types/harness.ts";
 import { PROVIDER_IDS } from "../types/members.ts";
 import { ConfigError, keysOf } from "../config.ts";
@@ -9,7 +9,7 @@ const SUBSCRIPTION_ENV = "CLAUDE_CODE_OAUTH_TOKEN";
 
 export interface HostEnv {
   readonly providerKeys: ProviderKeys;
-  readonly db: T.DialectConnectionConfig | null;
+  readonly db: DialectConnectionConfig | null;
 }
 
 // Env values are credentials, so these errors name the variable and never echo its value.
@@ -34,7 +34,7 @@ function anthropicCredential(key: string | undefined, token: string | undefined)
 }
 
 export function parseHostEnv(env: Readonly<Record<string, string | undefined>>): HostEnv {
-  const keys: Partial<Record<T.ProviderId, string>> = {};
+  const keys: Partial<Record<ProviderId, string>> = {};
   for (const provider of keysOf(PROVIDER_IDS)) {
     const value = env[`${provider.toUpperCase()}_API_KEY`];
     if (value !== undefined && value !== "") keys[provider] = value;

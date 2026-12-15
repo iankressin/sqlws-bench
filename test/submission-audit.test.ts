@@ -5,14 +5,17 @@ import path from "node:path";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
 import * as funnel from "../src/grader/anti-cheat.ts";
 import { readRunFile, writeGradeRecords } from "../src/grader/run-files.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { ColumnSchema, SchemaCatalog, TableSchema } from "../src/types/schema.ts";
+import type { SqlAstInfo } from "../src/types/sql-ast.ts";
 import type { Correctness, GradeRecord } from "../src/types/grade.ts";
 
 type Submission = funnel.ExecutedSubmission;
 type Cell = string | number | null;
 
 // A whole number is an int, any other number a float, and "d:1.10" an exact decimal.
-function cell(value: Cell): T.CanonicalValue {
+function cell(value: Cell): CanonicalValue {
   if (value === null) return { kind: "null" };
   if (typeof value === "string") {
     return value.startsWith("d:")
@@ -22,7 +25,7 @@ function cell(value: Cell): T.CanonicalValue {
   return Number.isInteger(value) ? { kind: "int", value: String(value) } : { kind: "float", value };
 }
 
-function table(header: string, ...rows: readonly (readonly Cell[])[]): T.CanonicalTable {
+function table(header: string, ...rows: readonly (readonly Cell[])[]): CanonicalTable {
   const cells = rows.map((row) => row.map(cell));
   const columns = header
     .split(" ")
@@ -30,17 +33,17 @@ function table(header: string, ...rows: readonly (readonly Cell[])[]): T.Canonic
   return { columns, rows: cells };
 }
 
-async function parsed(sql: string): Promise<T.SqlAstInfo> {
+async function parsed(sql: string): Promise<SqlAstInfo> {
   const result = await parseAndValidateSelect(sql);
   if (!result.ok) throw new Error(`${sql} was rejected: ${result.error.message}`);
   return result.value;
 }
 
-function column(name: string, kind: T.CanonicalValue["kind"] = "int"): T.ColumnSchema {
+function column(name: string, kind: CanonicalValue["kind"] = "int"): ColumnSchema {
   return { name, sqlType: kind, kind, notNull: true, comment: null, enumValues: null };
 }
 
-function schema(name: string, columns: readonly T.ColumnSchema[]): T.TableSchema {
+function schema(name: string, columns: readonly ColumnSchema[]): TableSchema {
   const [key] = columns;
   const primaryKey = key === undefined ? [] : [key.name];
   return {
@@ -55,8 +58,8 @@ function schema(name: string, columns: readonly T.ColumnSchema[]): T.TableSchema
 }
 
 const SHOP = "shop";
-if (!T.isDbId(SHOP)) throw new Error("invalid db id");
-const CATALOG: T.SchemaCatalog = {
+if (!isDbId(SHOP)) throw new Error("invalid db id");
+const CATALOG: SchemaCatalog = {
   dbId: SHOP,
   ddl: "",
   tables: [
@@ -68,18 +71,18 @@ const CATALOG: T.SchemaCatalog = {
 interface Asked {
   readonly question: string;
   readonly gold: string;
-  readonly goldRows: T.CanonicalTable;
+  readonly goldRows: CanonicalTable;
 }
 
 // Runs the real parser on both queries, as the pipeline does before it hands over the result rows.
-async function executed(asked: Asked, sql: string, rows: T.CanonicalTable): Promise<Submission> {
+async function executed(asked: Asked, sql: string, rows: CanonicalTable): Promise<Submission> {
   const { question, gold, goldRows } = asked;
   const task: Submission["task"] = { question, evidence: null, baselineSql: null, goldSql: [gold] };
   const golds = [{ ast: await parsed(gold), table: goldRows }] as const;
   return { sql, ast: await parsed(sql), table: rows, golds, task, catalog: CATALOG };
 }
 
-async function grade(asked: Asked, sql: string, rows: T.CanonicalTable): Promise<unknown[]> {
+async function grade(asked: Asked, sql: string, rows: CanonicalTable): Promise<unknown[]> {
   const verdict = funnel.gradeCorrectness({
     reached: "executed",
     submission: await executed(asked, sql, rows),
@@ -118,7 +121,7 @@ const ORDER_MISMATCH = [
   "rows match as a multiset but break the gold ORDER BY",
 ];
 
-const of = (goldRows: T.CanonicalTable): Asked => ({ ...BY_CITY, goldRows });
+const of = (goldRows: CanonicalTable): Asked => ({ ...BY_CITY, goldRows });
 const NULL_CITIES = table("id city", [3, "Ayr"], [1, null], [2, null]);
 const NULLS_SWAPPED = table("id city", [3, "Ayr"], [2, null], [1, null]);
 const TWINS = table("id city", [1, "Ayr"], [2, "Bath"], [2, "Bath"]);
@@ -230,7 +233,7 @@ const NAMED: Asked = {
   question: "Do 2 customers live in a city that starts with B?",
 };
 const ALIASED: Asked = { ...CITY_COUNT, gold: CITY_COUNT.gold.replace("customer", "customer t2") };
-const LAST_DAY: T.CanonicalTable = {
+const LAST_DAY: CanonicalTable = {
   columns: [{ name: "day", kind: "date" }],
   rows: [[{ kind: "date", value: "2019-12-31" }]],
 };
@@ -377,7 +380,7 @@ test("gradeCorrectness verifies only a strict match that the counterexample chec
 
 function gradeWith(error: "environment_read" | "unchecked"): GradeRecord {
   const [runId, taskId] = ["run-1", "task:1"];
-  if (!T.isRunId(runId) || !T.isTaskId(taskId)) throw new Error("invalid ids");
+  if (!isRunId(runId) || !isTaskId(taskId)) throw new Error("invalid ids");
   const key = { runId, taskId, agent: error, augmentation: "raw" };
   const task = { track: "functional", difficulty: "hard", featureTags: [] } as const;
   const correctness: Correctness = { stage: "strict_ex", error };

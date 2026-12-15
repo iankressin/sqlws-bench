@@ -5,7 +5,8 @@ import path from "node:path";
 import { AUDIT_RULE } from "../src/harnesses/api-agent.ts";
 import { checkHarnessVersion } from "../src/harnesses/cli-presets.ts";
 import * as Trials from "../src/harnesses/trial-runner.ts";
-import type * as T from "../src/types.ts";
+import { isTrialToken } from "../src/types/ids.ts";
+import type { ProviderId } from "../src/types/gateway.ts";
 import type {
   AgentPreset,
   CliHarnessId,
@@ -15,7 +16,6 @@ import type {
 } from "../src/types/harness.ts";
 import type { SandboxCommand, SandboxRunner, SandboxSpec } from "../src/types/sandbox.ts";
 import { isJsonObject } from "../src/types/json.ts";
-import { isTrialToken } from "../src/types.ts";
 import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
@@ -116,7 +116,7 @@ const NONE = { extraArgs: [], extraEnv: {}, skillDirs: [], mcpServers: {}, instr
 const RAW: MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
 const AUGMENTED = { ...RAW, extraArgs: ["--strict-mcp-config"], extraEnv: { HOME: "/tmp/clean" } };
 
-function preset(name: string, provider: T.ProviderId, harness: HarnessSpec): AgentPreset {
+function preset(name: string, provider: ProviderId, harness: HarnessSpec): AgentPreset {
   return { name, provider, model: "m-1", allowedModels: ["m-1"], harness };
 }
 
@@ -230,7 +230,7 @@ const STREAM_JSON = "--output-format stream-json";
 const BYPASS = "--dangerously-bypass-approvals-and-sandbox";
 const [LLM, PROXY] = [`${GUEST}/llm/${TOKEN}`, GUEST.replace("//", `//${TOKEN}:x@`)];
 const CODEX_URL = `openai_base_url="${LLM}/openai/v1"`;
-const CLI_CASES: readonly (readonly [HarnessSpec, T.ProviderId, string])[] = [
+const CLI_CASES: readonly (readonly [HarnessSpec, ProviderId, string])[] = [
   [cli("claude-code"), "anthropic", `claude -p ${SKIP} ${STREAM_JSON} --verbose --model m-1 @P`],
   [cli("codex"), "openai", `codex exec --json --skip-git-repo-check ${BYPASS} -c @URL -m m-1 @P`],
   [cli("gemini-cli"), "gemini", `gemini -p @P --yolo ${STREAM_JSON} -m m-1`],

@@ -29,9 +29,10 @@ import { buildReportStats } from "./report/stats.ts";
 import { createAugmentationMaterializer, fsBundleReader } from "./sandbox/augmentation.ts";
 import { runGateClient } from "./sandbox/gate-client.ts";
 import * as Sbx from "./sandbox/sbx.ts";
-import type * as T from "./types.ts";
+import { type DbId, isRunId, isTrialToken } from "./types/ids.ts";
+import type { DialectAdapter } from "./types/dialect.ts";
+import type { Clock } from "./types/ports.ts";
 import type { RunConfigSnapshot } from "./types/run.ts";
-import { isRunId, isTrialToken } from "./types.ts";
 import { isMember } from "./types/json.ts";
 import { GATE_ENDPOINTS } from "./types/members.ts";
 import type { UsageByModel } from "./types/usage.ts";
@@ -59,7 +60,7 @@ const DOWNLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 const NOT_USED = "not used";
 // The bundle digest depends on the profile alone, so one materialization with this token reads it.
 const DIGEST_TOKEN = `trial_${"0".repeat(32)}`;
-const CLOCK: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
+const CLOCK: Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
 
 async function prepare(command: Command<"prepare">, cli: Cli): Promise<number> {
   const options = {
@@ -154,7 +155,7 @@ async function snapshotRun(
   cli: Cli,
   command: Command<"run">,
   chosen: Selection,
-  live: { readonly adapter: T.DialectAdapter; readonly gatewayPort: number },
+  live: { readonly adapter: DialectAdapter; readonly gatewayPort: number },
 ): Promise<RunConfigSnapshot> {
   const { profile, presets, first } = chosen;
   const { gatewayPort } = live;
@@ -212,7 +213,7 @@ async function run(command: Command<"run">, cli: Cli): Promise<number> {
       });
       if (!opened.ok) throw new Config.ConfigError(`argv: --resume: ${opened.error}`);
       const plan = opened.value;
-      const ddl = new Map<T.DbId, string>();
+      const ddl = new Map<DbId, string>();
       for (const dbId of new Set(tasks.map((task) => task.dbId))) {
         ddl.set(dbId, (await adapter.introspectSchema(dbId)).ddl);
       }

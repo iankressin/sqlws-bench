@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import * as aug from "../src/sandbox/augmentation.ts";
 import * as sbx from "../src/sandbox/sbx.ts";
-import type * as T from "../src/types.ts";
+import { isTrialToken, type TrialToken } from "../src/types/ids.ts";
 import type {
   AgentPreset,
   AugmentationProfile,
@@ -12,7 +12,6 @@ import type {
   HarnessSpec,
 } from "../src/types/harness.ts";
 import type { SandboxCommand, SandboxHandle, SandboxSpec } from "../src/types/sandbox.ts";
-import { isTrialToken } from "../src/types.ts";
 
 type Files = Readonly<Record<string, string>>;
 
@@ -21,7 +20,7 @@ const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const words = (line: string): string[] => line.replaceAll("~", C).split(" ").filter(Boolean);
 const failure = (pending: Promise<unknown>): Promise<string> => pending.then(() => "ok", String);
 
-function token(raw: string): T.TrialToken {
+function token(raw: string): TrialToken {
   if (!isTrialToken(raw)) throw new Error(`invalid token ${raw}`);
   return raw;
 }

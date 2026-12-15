@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
-import type { ColumnSchema, Result, SyntheticInstance, SyntheticTable } from "../../types.ts";
+import type { Result } from "../../types/result.ts";
+import type { ColumnSchema, SyntheticInstance, SyntheticTable } from "../../types/schema.ts";
 import { isJsonList } from "../../types/json.ts";
 import { type DbResult, toDbError } from "./driver.ts";
 import type { PgType, PgTypes } from "./samples.ts";

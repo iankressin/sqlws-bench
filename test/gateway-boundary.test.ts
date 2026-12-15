@@ -8,9 +8,9 @@ import {
   UPSTREAM_BASES,
 } from "../src/gateway/server.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
-import type * as T from "../src/types.ts";
+import { isDbId, isTrialToken } from "../src/types/ids.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
 import type { ProviderKeys } from "../src/types/gateway.ts";
-import { isDbId, isTrialToken } from "../src/types.ts";
 
 const SONNET = "claude-sonnet-5-5";
 const JSON_TYPE = "application/json";
@@ -34,7 +34,7 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
 }
 
 const unused = (): Promise<never> => Promise.reject(new Error("the gateway must not call this"));
-const ADAPTER: T.DialectAdapter = {
+const ADAPTER: DialectAdapter = {
   dialect: "postgres",
   parseAndValidateSelect: () =>
     Promise.resolve({ ok: false, error: { reason: "writes_or_locks", message: "test parser" } }),
@@ -53,7 +53,7 @@ const SELECT_AST = {
   features: [],
   environmentReads: [],
 };
-const CRASHING: T.DialectAdapter = {
+const CRASHING: DialectAdapter = {
   ...ADAPTER,
   parseAndValidateSelect: () => Promise.resolve({ ok: true, value: SELECT_AST }),
   executeReadOnly: () => Promise.reject(new Error("adapter crashed")),

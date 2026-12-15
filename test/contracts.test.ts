@@ -1,12 +1,63 @@
 import { describe, expect, expectTypeOf, test } from "bun:test";
 import * as config from "../src/config.ts";
 import { createDialect, type DialectFactories } from "../src/dialects/registry.ts";
-import type * as T from "../src/types.ts";
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../src/types/canonical.ts";
+import {
+  type DbId,
+  isDbId,
+  isRunId,
+  isTaskId,
+  isTrialToken,
+  type RunId,
+  type TaskId,
+  type TrialToken,
+} from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
 import type {
+  ColumnSchema,
+  ForeignKey,
+  SchemaCatalog,
+  SyntheticInstance,
+  SyntheticTable,
+  TableSchema,
+} from "../src/types/schema.ts";
+import type {
+  OrderByKey,
+  SqlAstInfo,
+  SqlFeatureTag,
+  SqlLiteral,
+  SqlRejection,
+} from "../src/types/sql-ast.ts";
+import type {
+  DatabaseAdmin,
+  DbError,
+  DialectAdapter,
+  DialectConnectionConfig,
+  DialectFactory,
+  DialectId,
+  ExecCaps,
+  ExplainResult,
+  PlanWarning,
+  ProfileOptions,
+  QueryResult,
+  WorkMetrics,
+} from "../src/types/dialect.ts";
+import type {
+  Difficulty,
+  ExecutionProfile,
+  TaskManifest,
+  TaskSource,
+  TaskSpec,
+  TrackId,
+} from "../src/types/task.ts";
+import type { Clock, FetchFn } from "../src/types/ports.ts";
+import type {
+  AccessMode,
   GateQueryData,
   GateResponse,
   GateSqlRequest,
   GateSubmitData,
+  ProviderId,
   TrialExit,
   TrialGatewayPort,
   TrialRegistration,
@@ -30,7 +81,6 @@ import type {
   SandboxSpec,
   StagedFile,
 } from "../src/types/sandbox.ts";
-import { isDbId, isRunId, isTaskId, isTrialToken } from "../src/types.ts";
 import type {
   Correctness,
   CounterexampleWitness,
@@ -46,38 +96,44 @@ import type {
   TaintReason,
   TrialLedger,
 } from "../src/types/ledger.ts";
-import type { HarnessExitInfo, TrialCost, TrialKey, TrialRecord } from "../src/types/trial.ts";
+import type {
+  HarnessExitInfo,
+  StatsProvenance,
+  TrialCost,
+  TrialKey,
+  TrialRecord,
+} from "../src/types/trial.ts";
 import type { ModelTokenUsage, UsageByModel } from "../src/types/usage.ts";
 
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
-const err = <E>(error: E): T.Result<never, E> => ({ ok: false, error });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
+const err = <E>(error: E): Result<never, E> => ({ ok: false, error });
 
 function brand<B extends string>(guard: (raw: string) => raw is B, raw: string): B {
   if (!guard(raw)) throw new Error(`invalid id: ${raw}`);
   return raw;
 }
 
-const DB: T.DbId = brand(isDbId, "defog_academic");
-const TASK: T.TaskId = brand(isTaskId, "defog:academic:12");
-const RUN: T.RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
-const TOKEN: T.TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
+const DB: DbId = brand(isDbId, "defog_academic");
+const TASK: TaskId = brand(isTaskId, "defog:academic:12");
+const RUN: RunId = brand(isRunId, "2026-12-11T10-00-00Z-smoke-raw");
+const TOKEN: TrialToken = brand(isTrialToken, `trial_${"0f".repeat(16)}`);
 const KEY: TrialKey = { runId: RUN, taskId: TASK, agent: "claude", augmentation: "raw" };
-const DIALECT: T.DialectId = "postgres";
-const TRACK: T.TrackId = "functional";
-const MODE: T.AccessMode = "live-db";
-const HARD: T.Difficulty = "hard";
-const TAG: T.SqlFeatureTag = "joins>=3";
-const SMOKE: T.ExecutionProfile = "smoke";
-const WIRE: T.StatsProvenance = "wire_verified";
-const PROVIDER: T.ProviderId = "anthropic";
+const DIALECT: DialectId = "postgres";
+const TRACK: TrackId = "functional";
+const MODE: AccessMode = "live-db";
+const HARD: Difficulty = "hard";
+const TAG: SqlFeatureTag = "joins>=3";
+const SMOKE: ExecutionProfile = "smoke";
+const WIRE: StatsProvenance = "wire_verified";
+const PROVIDER: ProviderId = "anthropic";
 const SQL: GateSqlRequest = { sql: "SELECT aid FROM author" };
 
-const NULL: T.CanonicalValue = { kind: "null" };
-const BIG: T.CanonicalRow = [{ kind: "int", value: "9007199254740993" }];
-const IDS: T.CanonicalTable = { columns: [{ name: "aid", kind: "int" }], rows: [BIG, [NULL]] };
-const NO_COLUMNS: readonly T.ColumnSchema[] = [];
-const NO_KEYS: readonly T.ForeignKey[] = [];
-const AUTHOR: T.TableSchema = {
+const NULL: CanonicalValue = { kind: "null" };
+const BIG: CanonicalRow = [{ kind: "int", value: "9007199254740993" }];
+const IDS: CanonicalTable = { columns: [{ name: "aid", kind: "int" }], rows: [BIG, [NULL]] };
+const NO_COLUMNS: readonly ColumnSchema[] = [];
+const NO_KEYS: readonly ForeignKey[] = [];
+const AUTHOR: TableSchema = {
   schema: "public",
   name: "author",
   comment: "One row per author.",
@@ -86,12 +142,12 @@ const AUTHOR: T.TableSchema = {
   foreignKeys: NO_KEYS,
   ruleSql: [],
 };
-const CATALOG: T.SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE author ();", tables: [AUTHOR] };
-const SEED: T.SyntheticTable = { table: AUTHOR, rows: [BIG] };
-const INSTANCE: T.SyntheticInstance = [SEED];
-const ORDER: T.OrderByKey = { outputIndex: 0, descending: true, nullsFirst: false };
-const LITERAL: T.SqlLiteral = { kind: "integer", text: "3", context: "predicate", column: "aid" };
-const AST: T.SqlAstInfo = {
+const CATALOG: SchemaCatalog = { dbId: DB, ddl: "CREATE TABLE author ();", tables: [AUTHOR] };
+const SEED: SyntheticTable = { table: AUTHOR, rows: [BIG] };
+const INSTANCE: SyntheticInstance = [SEED];
+const ORDER: OrderByKey = { outputIndex: 0, descending: true, nullsFirst: false };
+const LITERAL: SqlLiteral = { kind: "integer", text: "3", context: "predicate", column: "aid" };
+const AST: SqlAstInfo = {
   tables: ["author"],
   orderByKeys: [ORDER],
   hasLimit: false,
@@ -99,29 +155,29 @@ const AST: T.SqlAstInfo = {
   features: [TAG],
   environmentReads: [],
 };
-const REJECTED: T.SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
-const TIMEOUT: T.DbError = { kind: "timeout", message: "canceled after 30000 ms" };
-const ROWS: T.QueryResult = { table: IDS, truncated: false, execMs: 2 };
-const PLAN: T.ExplainResult = { planSummary: "Seq Scan on author", execMs: 1 };
-const SORT: T.PlanWarning = "external_sort";
-const WORK: T.WorkMetrics = {
+const REJECTED: SqlRejection = { reason: "writes_or_locks", message: "FOR UPDATE takes locks" };
+const TIMEOUT: DbError = { kind: "timeout", message: "canceled after 30000 ms" };
+const ROWS: QueryResult = { table: IDS, truncated: false, execMs: 2 };
+const PLAN: ExplainResult = { planSummary: "Seq Scan on author", execMs: 1 };
+const SORT: PlanWarning = "external_sort";
+const WORK: WorkMetrics = {
   logicalWork: 12,
   workUnit: "pages_8kb",
   execMs: 1.5,
   diskSpill: true,
   planWarnings: [SORT],
 };
-const CONN: T.DialectConnectionConfig = {
+const CONN: DialectConnectionConfig = {
   adminUrl: "postgres://h/a",
   readOnlyUrl: "postgres://h/r",
 };
-const dialect: T.DialectAdapter = {
+const dialect: DialectAdapter = {
   dialect: DIALECT,
   parseAndValidateSelect: (sql) => Promise.resolve(sql === SQL.sql ? ok(AST) : err(REJECTED)),
   introspectSchema: () => Promise.resolve(CATALOG),
-  executeReadOnly: (_db, _sql, _caps: T.ExecCaps) => Promise.resolve(ok(ROWS)),
+  executeReadOnly: (_db, _sql, _caps: ExecCaps) => Promise.resolve(ok(ROWS)),
   explainOnly: () => Promise.resolve(ok(PLAN)),
-  profileEfficiency: (_db, _sql, _runs: T.ProfileOptions) => Promise.resolve(ok(WORK)),
+  profileEfficiency: (_db, _sql, _runs: ProfileOptions) => Promise.resolve(ok(WORK)),
   evalOnSyntheticInstance: (_dbId, _instance, sqls) => Promise.resolve(ok(sqls.map(() => ok(IDS)))),
   close: () => Promise.resolve(),
 };
@@ -135,7 +191,7 @@ const priced = (usd: number): TrialCost => ({ kind: "priced", usd });
 const USAGE: UsageByModel = { m: tokens({ uncachedInputTokens: 1_000_000 }) };
 const BUSY: GateError = { code: "budget_exhausted", message: "25 of 25 queries used" };
 const GATE_SEAL: GateSubmitData = { sealedAtNs: "7000000000" };
-type GateReply = GateResponse<GateQueryData | GateSubmitData | T.ExplainResult>;
+type GateReply = GateResponse<GateQueryData | GateSubmitData | ExplainResult>;
 const REPLIES: readonly GateReply[] = [ok(GATE_SEAL), ok(PLAN), err(BUSY)];
 const CALL: DbCallEntry = {
   offsetMs: 120,
@@ -166,8 +222,8 @@ const PRESET: AgentPreset = {
   allowedModels: ["m"],
   harness: LOOP,
 };
-const SOURCE: T.TaskSource = { repo: "defog-ai/sql-eval", path: "data/questions.csv", id: "12" };
-const SPEC: T.TaskSpec = {
+const SOURCE: TaskSource = { repo: "defog-ai/sql-eval", path: "data/questions.csv", id: "12" };
+const SPEC: TaskSpec = {
   id: TASK,
   track: TRACK,
   dbId: DB,
@@ -182,7 +238,7 @@ const SPEC: T.TaskSpec = {
   profiles: [SMOKE],
   source: SOURCE,
 };
-const MANIFEST: T.TaskManifest = { digestSha256: "ab".repeat(32), tasks: [SPEC] };
+const MANIFEST: TaskManifest = { digestSha256: "ab".repeat(32), tasks: [SPEC] };
 const DONE: ExecOutcome = { kind: "exited", exitCode: 0 };
 const EXIT: HarnessExitInfo = { outcome: DONE, cliReportedUsage: USAGE };
 const WITNESS: CounterexampleWitness = { instance: INSTANCE, gold: IDS, candidate: err(TIMEOUT) };
@@ -254,8 +310,8 @@ describe("contracts", () => {
   });
 
   test("createDialect hands the connection to the registered factory and names a gap", async () => {
-    const seen: T.DialectConnectionConfig[] = [];
-    const factory: T.DialectFactory = (connection) => {
+    const seen: DialectConnectionConfig[] = [];
+    const factory: DialectFactory = (connection) => {
       seen.push(connection);
       return Promise.resolve(dialect);
     };
@@ -268,8 +324,8 @@ describe("contracts", () => {
   });
 
   test("ports keep the signatures the Wave 1 lanes compile against", () => {
-    const clock: T.Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
-    const viaGlobalFetch: T.FetchFn = fetch;
+    const clock: Clock = { nowNs: () => BigInt(Bun.nanoseconds()) };
+    const viaGlobalFetch: FetchFn = fetch;
     const price: CostFn = (usage) => config.computeCostUsd(usage, PRICES);
     expect(clock.nowNs()).toBeGreaterThan(0n);
     expect(viaGlobalFetch).toBe(fetch);
@@ -278,14 +334,14 @@ describe("contracts", () => {
     type Box = SandboxRunner;
     type Materialized = Promise<MaterializedAugmentation>;
     expectTypeOf<Parameters<Gate["registerTrial"]>[0]>().toEqualTypeOf<TrialRegistration>();
-    expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[T.TrialToken, TrialExit]>();
+    expectTypeOf<Parameters<Gate["finalizeTrial"]>>().toEqualTypeOf<[TrialToken, TrialExit]>();
     expectTypeOf<Parameters<Box["create"]>>().toEqualTypeOf<[SandboxSpec]>();
     expectTypeOf<Parameters<Box["copyIn"]>[1]>().toEqualTypeOf<readonly StagedFile[]>();
     expectTypeOf<Parameters<Box["exec"]>>().toEqualTypeOf<[SandboxHandle, SandboxCommand]>();
     expectTypeOf<ReturnType<Box["exec"]>>().toEqualTypeOf<Promise<ExecOutcome>>();
     expectTypeOf<Parameters<AgentHarness["runTrial"]>>().toEqualTypeOf<[TrialContext]>();
-    expectTypeOf<Parameters<T.DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
-      [T.DbId, readonly string[], number]
+    expectTypeOf<Parameters<DatabaseAdmin["buildDatabase"]>>().toEqualTypeOf<
+      [DbId, readonly string[], number]
     >();
     expectTypeOf<AugmentationMaterializer>().parameters.toEqualTypeOf<[AugmentationRequest]>();
     expectTypeOf<AugmentationMaterializer>().returns.toEqualTypeOf<Materialized>();

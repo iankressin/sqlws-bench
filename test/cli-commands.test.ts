@@ -6,9 +6,11 @@ import { hostPorts, runCli } from "../src/cli.ts";
 import type { CliPorts } from "../src/cli/context.ts";
 import { createDownloader, writeTaskManifest } from "../src/corpus/manifest.ts";
 import { RUN_FILES, writeRunConfig } from "../src/grader/run-files.ts";
-import type * as T from "../src/types.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
+import type { TaskSpec } from "../src/types/task.ts";
+import type { FetchFn } from "../src/types/ports.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
-import { isDbId, isRunId, isTaskId } from "../src/types.ts";
 
 const REPO = path.resolve(import.meta.dir, "..");
 const TOKEN = `trial_${"1f".repeat(16)}`;
@@ -60,7 +62,7 @@ async function cli(argv: readonly string[], overrides: Partial<CliPorts> = {}) {
   return { code, text: lines.join("\n") };
 }
 
-const TASK: T.TaskSpec = {
+const TASK: TaskSpec = {
   id: brand(isTaskId, "cli:1"),
   track: "functional",
   dbId: brand(isDbId, "cli_db"),
@@ -146,7 +148,7 @@ describe("refusals", () => {
 describe("gate verbs", () => {
   test("query reads the gate URL and token from the environment", async () => {
     const sent: string[] = [];
-    const fetch: T.FetchFn = async (request) => {
+    const fetch: FetchFn = async (request) => {
       sent.push(`${request.method} ${request.url} ${await request.text()}`);
       const value = {
         columns: ["n"],
@@ -234,7 +236,7 @@ describe("prepare", () => {
       return Promise.resolve();
     };
     const unused = refuse("query the database");
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       dialect: "postgres",
       parseAndValidateSelect: unused,
       introspectSchema: unused,
@@ -244,8 +246,8 @@ describe("prepare", () => {
       evalOnSyntheticInstance: unused,
       close: close("adapter"),
     };
-    const admin: T.DatabaseAdmin = { buildDatabase: unused, close: close("admin") };
-    const openDatabase = (): Promise<{ adapter: T.DialectAdapter; admin: T.DatabaseAdmin }> =>
+    const admin: DatabaseAdmin = { buildDatabase: unused, close: close("admin") };
+    const openDatabase = (): Promise<{ adapter: DialectAdapter; admin: DatabaseAdmin }> =>
       Promise.resolve({ adapter, admin });
     const argv = ["prepare", "--corpus-dir", "no-such-corpus", "--tracks", "1"];
     const failure = await cli(argv, { env: DB_ENV, openDatabase }).then(
@@ -258,7 +260,7 @@ describe("prepare", () => {
 
   test("the downloader gives up at its timeout and writes only a complete answer", async () => {
     const dest = path.join(root, "download.bin");
-    const hanging: T.FetchFn = (request) =>
+    const hanging: FetchFn = (request) =>
       new Promise((_resolve, reject) => {
         request.signal.addEventListener("abort", () => reject(request.signal.reason));
       });

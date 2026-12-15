@@ -1,6 +1,6 @@
-import type * as T from "../../types.ts";
+import { isRunId, isTaskId } from "../ids.ts";
+import type { Result } from "../result.ts";
 import type { ExecOutcome } from "../sandbox.ts";
-import { isRunId, isTaskId } from "../../types.ts";
 import {
   child,
   type Choices,
@@ -17,13 +17,13 @@ import {
 } from "../json.ts";
 import { GATE_ENDPOINTS, GATE_ERROR_CODES } from "../members.ts";
 import type { DbCallEntry, Submission, TaintReason, TrialLedger } from "../ledger.ts";
-import type { HarnessExitInfo, TrialCost, TrialRecord } from "../trial.ts";
+import type { HarnessExitInfo, StatsProvenance, TrialCost, TrialRecord } from "../trial.ts";
 import type { ModelTokenUsage, UsageByModel } from "../usage.ts";
 
 const STATS_PROVENANCE = {
   wire_verified: true,
   cli_stream_unverified: true,
-} as const satisfies Choices<T.StatsProvenance>;
+} as const satisfies Choices<StatsProvenance>;
 const OUTCOME_KINDS = {
   exited: true,
   timed_out: true,
@@ -122,4 +122,4 @@ function trialRecord(n: Node): TrialRecord {
 export const decodeTrials = (
   source: string,
   where: string,
-): T.Result<readonly TrialRecord[], string> => jsonLines(source, where, trialRecord);
+): Result<readonly TrialRecord[], string> => jsonLines(source, where, trialRecord);

@@ -1,4 +1,4 @@
-import type { CanonicalValue } from "../../types.ts";
+import type { CanonicalValue } from "../../types/canonical.ts";
 
 const MICROS_PER_SECOND = 1_000_000n;
 const SECONDS_PER_DAY = 86_400n;

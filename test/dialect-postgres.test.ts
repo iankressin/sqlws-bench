@@ -6,7 +6,10 @@ import { SQL } from "bun";
 import * as Driver from "../src/dialects/postgres/driver.ts";
 import { createPostgresAdmin, createPostgresDialect } from "../src/dialects/postgres/index.ts";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalRow, CanonicalValue } from "../src/types/canonical.ts";
+import { type DbId, isDbId } from "../src/types/ids.ts";
+import type { SyntheticInstance } from "../src/types/schema.ts";
+import type { DialectAdapter, ExecCaps, QueryResult } from "../src/types/dialect.ts";
 
 const CONTAINER = `sqlbench-test-1a-postgres-${process.pid}`;
 const INIT_SCRIPT = path.resolve(import.meta.dir, "../infra/postgres-init.sql");
@@ -41,8 +44,8 @@ const LEAK_REFUSAL =
 const INTROSPECTION_SQL = `SELECT oid::regprocedure::text FROM pg_proc WHERE proname
   ~ '^pg_stat_get_(activity$|backend_)' AND has_function_privilege('bench_ro', oid, 'EXECUTE')`;
 const LEFTOVERS_SQL = "SELECT count(*)::int FROM pg_namespace WHERE nspname LIKE 'bench_synth%'";
-const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
-const SHORT_CAPS: T.ExecCaps = { ...ROOMY_CAPS, timeoutMs: SHORT_TIMEOUT_MS };
+const ROOMY_CAPS: ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
+const SHORT_CAPS: ExecCaps = { ...ROOMY_CAPS, timeoutMs: SHORT_TIMEOUT_MS };
 const SHORT_PROFILE = { warmupRuns: 1, measuredRuns: 40, timeoutMs: SHORT_TIMEOUT_MS };
 const BOOK_ROWS = 20_000;
 const DOCKER_RUN = [
@@ -56,8 +59,8 @@ const DOCKER_RUN = [
 
 setDefaultTimeout(INTEGRATION_TEST_TIMEOUT_MS);
 
-function dbId(raw: string): T.DbId {
-  if (!T.isDbId(raw)) throw new Error(`invalid db id ${raw}`);
+function dbId(raw: string): DbId {
+  if (!isDbId(raw)) throw new Error(`invalid db id ${raw}`);
   return raw;
 }
 const [DB, HOSTILE_DB] = [dbId("bench_fixture"), dbId("bench_hostile")];
@@ -97,13 +100,13 @@ CREATE FUNCTION quote_ident(name) RETURNS text LANGUAGE sql AS $$ COPY (SELECT 1
 
 describe("postgres:17 integration", () => {
   let [fixtureDir, adminUrl, roDbUrl] = ["", "", ""];
-  let adapter: T.DialectAdapter | null = null;
+  let adapter: DialectAdapter | null = null;
 
-  const live = (): T.DialectAdapter => {
+  const live = (): DialectAdapter => {
     if (adapter === null) throw new Error("integration setup did not finish");
     return adapter;
   };
-  const query = async (sql: string, caps: T.ExecCaps = ROOMY_CAPS): Promise<T.QueryResult> => {
+  const query = async (sql: string, caps: ExecCaps = ROOMY_CAPS): Promise<QueryResult> => {
     const result = await live().executeReadOnly(DB, sql, caps);
     if (!result.ok) throw new Error(`${sql} failed: ${result.error.message}`);
     return result.value;
@@ -223,7 +226,7 @@ describe("postgres:17 integration", () => {
       '1969-12-31 23:59:59.5'::timestamp AS early, DATE '2024-02-29' AS day, '\\x0aff'::bytea AS raw,
       '{"b": 1, "a": [true, null]}'::json AS doc, 0.1::float8 AS approx, true AS yes`);
     const micros = BigInt(Date.UTC(2020, 0, 2, 1, 4, 5)) * 1_000n + 123_456n;
-    const expected: [string, T.CanonicalValue][] = [
+    const expected: [string, CanonicalValue][] = [
       ["id", { kind: "int", value: "1" }],
       ["id", { kind: "int", value: "2" }],
       ["big", { kind: "int", value: "9007199254740993" }],
@@ -241,7 +244,7 @@ describe("postgres:17 integration", () => {
       ["yes", { kind: "bool", value: true }],
     ];
     // The NULL cell still sits in a text column.
-    const kind = (value: T.CanonicalValue) => (value.kind === "null" ? "text" : value.kind);
+    const kind = (value: CanonicalValue) => (value.kind === "null" ? "text" : value.kind);
     expect(table.columns).toEqual(expected.map(([name, value]) => ({ name, kind: kind(value) })));
     expect(table.rows).toEqual([expected.map(([, value]) => value)]);
     expect(truncated).toBe(false);
@@ -263,7 +266,7 @@ describe("postgres:17 integration", () => {
 
   test("row and byte caps truncate and say so", async () => {
     const sql = "SELECT g FROM generate_series(1, 100) g ORDER BY g";
-    const caps: Partial<T.ExecCaps>[] = [{ maxRows: 10 }, { maxRows: 100 }, { maxBytes: 20 }];
+    const caps: Partial<ExecCaps>[] = [{ maxRows: 10 }, { maxRows: 100 }, { maxBytes: 20 }];
     const reads = await Promise.all(caps.map((cap) => query(sql, { ...ROOMY_CAPS, ...cap })));
     const got = reads.map((r) => `${r.table.rows.length} ${r.truncated}`);
     expect(got).toEqual(["10 true", "100 false", "14 true"]);
@@ -336,15 +339,15 @@ describe("postgres:17 integration", () => {
   test("synthetic evaluation runs each query read-only and leaves nothing behind", async () => {
     const [author] = (await live().introspectSchema(DB)).tables;
     if (author === undefined) throw new Error("author table missing");
-    const ts: T.CanonicalValue = { kind: "timestamp_utc", value: "1577927045123456" };
-    const row = (aid: string, genre: T.CanonicalValue): T.CanonicalRow => [
+    const ts: CanonicalValue = { kind: "timestamp_utc", value: "1577927045123456" };
+    const row = (aid: string, genre: CanonicalValue): CanonicalRow => [
       { kind: "int", value: aid },
       { kind: "text", value: `n${aid}` },
       genre,
       ts,
     ];
-    const poetry: T.CanonicalValue = { kind: "text", value: "poetry" };
-    const instance: T.SyntheticInstance = [
+    const poetry: CanonicalValue = { kind: "text", value: "poetry" };
+    const instance: SyntheticInstance = [
       { table: author, rows: [row("1", poetry), row("2", poetry), row("3", { kind: "null" })] },
     ];
     const sqls = [

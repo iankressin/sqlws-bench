@@ -1,7 +1,18 @@
-import type * as T from "../types.ts";
+import type { RunId, TaskId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
+import type { Difficulty, TrackId } from "../types/task.ts";
 import type { HarnessSpec } from "../types/harness.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialKey, type TrialRecord } from "../types/trial.ts";
+import {
+  geomean,
+  groupBy,
+  mapNonEmpty,
+  mean,
+  nonEmpty,
+  type NonEmpty,
+  percentile,
+} from "./sample.ts";
 import { charged, TAINTED } from "./taint.ts";
 import type { Correctness, EfficiencyGrade, GradeRecord } from "../types/grade.ts";
 
@@ -9,9 +20,7 @@ const RAW_AUGMENTATION = "raw";
 const MIN_LOGICAL_WORK = 1;
 const MEDIAN_PERCENT = 50;
 const P90_PERCENT = 90;
-const PERCENT_SCALE = 100;
 
-type NonEmpty<Item> = readonly [Item, ...Item[]];
 type Profiled = Extract<EfficiencyGrade, { readonly kind: "profiled" }>;
 
 export interface GradedTrial {
@@ -82,7 +91,7 @@ export type WorkRatio = { readonly geomean: number; readonly sharedTasks: number
 
 export interface ReportStats {
   readonly configs: NonEmpty<RunConfigSnapshot>;
-  readonly runIds: readonly T.RunId[];
+  readonly runIds: readonly RunId[];
   readonly leaderboard: readonly Entry[];
   readonly unverified: readonly Entry[];
   readonly augmentationDeltas: readonly DeltaRow[];
@@ -104,52 +113,12 @@ export interface ReportInputError {
 type Stage = Correctness["stage"];
 type Ranks<Key extends string> = Readonly<Record<Key, number>>;
 const FUNNEL: Ranks<Stage> = { none: 0, submitted: 1, exec_valid: 2, strict_ex: 3, verified_ex: 4 };
-const TRACK_ORDER: Ranks<T.TrackId> = { functional: 1, dirty_schema: 2, warehouse: 3, optimize: 4 };
-const DIFFICULTY_ORDER: Ranks<T.Difficulty> = { simple: 1, moderate: 2, hard: 3 };
+const TRACK_ORDER: Ranks<TrackId> = { functional: 1, dirty_schema: 2, warehouse: 3, optimize: 4 };
+const DIFFICULTY_ORDER: Ranks<Difficulty> = { simple: 1, moderate: 2, hard: 3 };
 
 function compareText(a: string, b: string): number {
   if (a < b) return -1;
   return a > b ? 1 : 0;
-}
-
-function nonEmpty<Item>(items: readonly Item[]): NonEmpty<Item> | null {
-  const [head, ...rest] = items;
-  return head === undefined ? null : [head, ...rest];
-}
-
-function mapNonEmpty<Item, Out>(items: NonEmpty<Item>, map: (item: Item) => Out): NonEmpty<Out> {
-  const [head, ...rest] = items;
-  return [map(head), ...rest.map(map)];
-}
-
-function groupBy<Item>(
-  items: readonly Item[],
-  keysOf: (item: Item) => readonly string[],
-): Map<string, [Item, ...Item[]]> {
-  const groups = new Map<string, [Item, ...Item[]]>();
-  for (const item of items) {
-    for (const key of keysOf(item)) {
-      const group = groups.get(key);
-      if (group === undefined) groups.set(key, [item]);
-      else group.push(item);
-    }
-  }
-  return groups;
-}
-
-function mean(values: NonEmpty<number>): number {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function geomean(values: NonEmpty<number>): number {
-  return Math.exp(mean(mapNonEmpty(values, Math.log)));
-}
-
-// Nearest rank: the smallest observed value with at least `percent` of the sample at or below it.
-function percentile(values: NonEmpty<number>, percent: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const rank = Math.max(1, Math.ceil((percent * sorted.length) / PERCENT_SCALE));
-  return sorted[rank - 1] ?? values[0];
 }
 
 export function entryLabel(key: TrialKey): string {
@@ -159,7 +128,7 @@ export function entryLabel(key: TrialKey): string {
 function inputError(
   kind: ReportInputError["kind"],
   key: TrialKey,
-): T.Result<never, ReportInputError> {
+): Result<never, ReportInputError> {
   const { runId, taskId, agent, augmentation } = key;
   return { ok: false, error: { kind, key: { runId, taskId, agent, augmentation } } };
 }
@@ -167,7 +136,7 @@ function inputError(
 function joinTrials(
   trials: readonly TrialRecord[],
   grades: readonly GradeRecord[],
-): T.Result<readonly GradedTrial[], ReportInputError> {
+): Result<readonly GradedTrial[], ReportInputError> {
   const gradeByKey = new Map<string, GradeRecord>();
   for (const grade of grades) {
     if (gradeByKey.has(trialKeyText(grade))) return inputError("duplicate_grade", grade);
@@ -283,7 +252,7 @@ function summarize(cohort: NonEmpty<GradedTrial>): Summary {
 }
 
 function deltaRow(group: string, baseline: Entry, compared: Entry): DeltaRow | null {
-  const tasksOf = (entry: Entry): Set<T.TaskId> => new Set(entry.cohort.map((g) => g.trial.taskId));
+  const tasksOf = (entry: Entry): Set<TaskId> => new Set(entry.cohort.map((g) => g.trial.taskId));
   const baselineTasks = tasksOf(baseline);
   const comparedTasks = tasksOf(compared);
   const baselineShared = nonEmpty(baseline.cohort.filter((g) => comparedTasks.has(g.trial.taskId)));
@@ -365,8 +334,8 @@ function breakdown(
   return { columns, rows };
 }
 
-function bestWorkByTask(entry: Entry): ReadonlyMap<T.TaskId, number> {
-  const best = new Map<T.TaskId, number>();
+function bestWorkByTask(entry: Entry): ReadonlyMap<TaskId, number> {
+  const best = new Map<TaskId, number>();
   for (const { trial, grade } of entry.cohort) {
     if (grade.efficiency.kind !== "profiled") continue;
     const work = floorWork(grade.efficiency.work.logicalWork);
@@ -376,8 +345,8 @@ function bestWorkByTask(entry: Entry): ReadonlyMap<T.TaskId, number> {
 }
 
 function workRatio(
-  row: ReadonlyMap<T.TaskId, number>,
-  column: ReadonlyMap<T.TaskId, number>,
+  row: ReadonlyMap<TaskId, number>,
+  column: ReadonlyMap<TaskId, number>,
 ): WorkRatio | null {
   const ratios = [...row].flatMap(([taskId, work]) => {
     const other = column.get(taskId);
@@ -412,7 +381,7 @@ export function buildReportStats(
   configs: NonEmpty<RunConfigSnapshot>,
   trials: readonly TrialRecord[],
   grades: readonly GradeRecord[],
-): T.Result<ReportStats, ReportInputError> {
+): Result<ReportStats, ReportInputError> {
   const joined = joinTrials(trials, grades);
   if (!joined.ok) return joined;
   const groups = groupBy(joined.value.map(charged), ({ trial }) => [entryLabel(trial)]);

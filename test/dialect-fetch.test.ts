@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { SQL } from "bun";
 import * as Driver from "../src/dialects/postgres/driver.ts";
-import type * as T from "../src/types.ts";
+import type { ExecCaps } from "../src/types/dialect.ts";
 
 // The driver's read path needs a server but no roles, fixture or adapter, so it gets a bare one.
 const CONTAINER = `sqlbench-test-3d-fetch-${process.pid}`;
@@ -14,7 +14,7 @@ const READY_POLL_INTERVAL_MS = 250;
 const SETUP_TIMEOUT_MS = 120_000;
 const INTEGRATION_TEST_TIMEOUT_MS = 20_000;
 const QUERY_TIMEOUT_MS = 10_000;
-const ROOMY_CAPS: T.ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
+const ROOMY_CAPS: ExecCaps = { timeoutMs: QUERY_TIMEOUT_MS, maxRows: 1_000, maxBytes: 1_000_000 };
 const PEAK_CAP_BYTES = 1 << 20;
 // One FETCH may carry twice the cap plus 5 bytes a row; the rest is room for the runtime.
 const MAX_PEAK_GROWTH_MB = 32;

@@ -5,7 +5,11 @@ import path from "node:path";
 import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { gradeRun } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { isDbId, isRunId, isTaskId } from "../src/types/ids.ts";
+import type { TableSchema } from "../src/types/schema.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
+import type { TaskSpec } from "../src/types/task.ts";
 import type { GradeRecord } from "../src/types/grade.ts";
 import type { TrialRecord } from "../src/types/trial.ts";
 
@@ -14,10 +18,10 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
   return raw;
 }
 
-const DB = brand(T.isDbId, "shop");
-const RUN = brand(T.isRunId, "resume");
+const DB = brand(isDbId, "shop");
+const RUN = brand(isRunId, "resume");
 const COLUMN = { name: "name", sqlType: "text", kind: "text", notNull: true } as const;
-const TABLE: T.TableSchema = {
+const TABLE: TableSchema = {
   schema: "public",
   name: "t",
   comment: null,
@@ -26,14 +30,14 @@ const TABLE: T.TableSchema = {
   foreignKeys: [],
   ruleSql: [],
 };
-const ALICE: T.CanonicalTable = {
+const ALICE: CanonicalTable = {
   columns: [{ name: "name", kind: "text" }],
   rows: [[{ kind: "text", value: "Alice" }]],
 };
 
 // Every query returns the same row everywhere, except that SQL named in faults throws the way the
 // driver throws when PostgreSQL fails outside the query. Each query logs how many grades are on disk.
-function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.DialectAdapter {
+function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): DialectAdapter {
   const unused = (): Promise<never> => Promise.reject(new Error("the grader must not call this"));
   const ast = {
     tables: ["t"],
@@ -60,9 +64,9 @@ function fakeAdapter(faults: ReadonlySet<string>, executed: string[]): T.Dialect
   };
 }
 
-function task(id: string, gold: string): T.TaskSpec {
+function task(id: string, gold: string): TaskSpec {
   return {
-    id: brand(T.isTaskId, id),
+    id: brand(isTaskId, id),
     track: "functional",
     dbId: DB,
     dialect: "postgres",
@@ -81,7 +85,7 @@ function task(id: string, gold: string): T.TaskSpec {
 function trial(agent: string, taskId: string, sql: string): TrialRecord {
   return {
     runId: RUN,
-    taskId: brand(T.isTaskId, taskId),
+    taskId: brand(isTaskId, taskId),
     agent,
     augmentation: "raw",
     statsProvenance: "wire_verified",

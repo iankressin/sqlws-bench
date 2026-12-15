@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { parseAndValidateSelect } from "../src/dialects/postgres/parser.ts";
-import type * as T from "../src/types.ts";
+import type { SqlAstInfo, SqlLiteral } from "../src/types/sql-ast.ts";
 
-async function accepted(sql: string): Promise<T.SqlAstInfo> {
+async function accepted(sql: string): Promise<SqlAstInfo> {
   const result = await parseAndValidateSelect(sql);
   if (!result.ok) throw new Error(`${sql} was rejected: ${result.error.message}`);
   return result.value;
@@ -49,7 +49,7 @@ test("ORDER BY keys resolve to output positions and literals carry their role", 
        (SELECT 9), unnest(ARRAY['p']) FROM t, (VALUES (4)) v
      WHERE EXISTS (SELECT 1 FROM u) AND w IN (SELECT 'q' FROM u)`,
   );
-  const role = ({ text, context, column }: T.SqlLiteral) => [text, context, column].join(" ");
+  const role = ({ text, context, column }: SqlLiteral) => [text, context, column].join(" ");
   expect(roles.literals.map(role)).toEqual([
     "100 other x",
     "2 other ",

@@ -1,6 +1,6 @@
 import { cp, mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
-import type { DbId } from "../types.ts";
+import type { DbId } from "../types/ids.ts";
 import {
   brandDbId,
   brandTaskId,

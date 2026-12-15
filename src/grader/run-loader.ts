@@ -1,13 +1,17 @@
 import path from "node:path";
-import type * as T from "../types.ts";
+import type { TaskId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
+import type { DialectAdapter, WorkMetrics } from "../types/dialect.ts";
+import type { TaskSpec } from "../types/task.ts";
+import type { Clock } from "../types/ports.ts";
 import type { RunConfigSnapshot } from "../types/run.ts";
 import { isTainted, trialKeyText, type TrialRecord } from "../types/trial.ts";
 import { readRunFile, RUN_FILES, type RunFileError } from "./run-files.ts";
 import type { GradeRecord } from "../types/grade.ts";
 
 export interface GradeConfig {
-  readonly adapter: T.DialectAdapter;
-  readonly clock: T.Clock;
+  readonly adapter: DialectAdapter;
+  readonly clock: Clock;
   readonly compareRunDirs: readonly string[];
 }
 
@@ -23,16 +27,16 @@ export interface GradeRunError {
 }
 
 export interface TaskGroup {
-  readonly task: T.TaskSpec;
+  readonly task: TaskSpec;
   readonly trials: TrialRecord[];
 }
 
 interface LoadedRun {
   readonly groups: readonly TaskGroup[];
-  readonly compareWorks: ReadonlyMap<T.TaskId, readonly T.WorkMetrics[]>;
+  readonly compareWorks: ReadonlyMap<TaskId, readonly WorkMetrics[]>;
 }
 
-const refuse = (kind: GradeRunError["kind"], message: string): T.Result<never, GradeRunError> => ({
+const refuse = (kind: GradeRunError["kind"], message: string): Result<never, GradeRunError> => ({
   ok: false,
   error: { kind, message },
 });
@@ -43,7 +47,7 @@ interface GradedRun {
   readonly grades: readonly GradeRecord[];
 }
 
-async function readGradedRun(dir: string): Promise<T.Result<GradedRun, GradeRunError>> {
+async function readGradedRun(dir: string): Promise<Result<GradedRun, GradeRunError>> {
   const config = await readRunFile(dir, "config");
   if (!config.ok) return config;
   const grades = await readRunFile(dir, "grades");
@@ -60,7 +64,7 @@ async function readGradedRun(dir: string): Promise<T.Result<GradedRun, GradeRunE
 async function readComparedRun(
   dir: string,
   manifestSha256: string,
-): Promise<T.Result<GradedRun, GradeRunError>> {
+): Promise<Result<GradedRun, GradeRunError>> {
   const other = await readGradedRun(dir);
   if (!other.ok || other.value.config.manifestSha256 === manifestSha256) return other;
   return refuse("manifest_mismatch", `${dir} ran a different task manifest than this run`);
@@ -76,7 +80,7 @@ interface JoinedRuns {
 export async function readJoinedRuns(
   runDir: string,
   compareRunDirs: readonly string[],
-): Promise<T.Result<JoinedRuns, GradeRunError>> {
+): Promise<Result<JoinedRuns, GradeRunError>> {
   const run = await readGradedRun(runDir);
   if (!run.ok) return run;
   const configs: [RunConfigSnapshot, ...RunConfigSnapshot[]] = [run.value.config];
@@ -96,8 +100,8 @@ export async function readJoinedRuns(
 async function readCompareWorks(
   config: GradeConfig,
   manifestSha256: string,
-): Promise<T.Result<LoadedRun["compareWorks"], GradeRunError>> {
-  const works = new Map<T.TaskId, T.WorkMetrics[]>();
+): Promise<Result<LoadedRun["compareWorks"], GradeRunError>> {
+  const works = new Map<TaskId, WorkMetrics[]>();
   for (const dir of config.compareRunDirs) {
     const other = await readComparedRun(dir, manifestSha256);
     if (!other.ok) return other;
@@ -113,7 +117,7 @@ async function readCompareWorks(
 export async function loadRun(
   runDir: string,
   config: GradeConfig,
-): Promise<T.Result<LoadedRun, GradeRunError>> {
+): Promise<Result<LoadedRun, GradeRunError>> {
   const snapshot = await readRunFile(runDir, "config");
   if (!snapshot.ok) return snapshot;
   const manifest = await readRunFile(runDir, "tasks");
@@ -127,7 +131,7 @@ export async function loadRun(
   const trials = await readRunFile(runDir, "trials");
   if (!trials.ok) return trials;
   const taskById = new Map(tasks.map((task) => [task.id, task]));
-  const groups = new Map<T.TaskId, TaskGroup>();
+  const groups = new Map<TaskId, TaskGroup>();
   const seen = new Set<string>();
   for (const trial of trials.value) {
     const task = taskById.get(trial.taskId);

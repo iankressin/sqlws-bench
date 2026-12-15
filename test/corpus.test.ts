@@ -11,18 +11,22 @@ import * as P from "../src/corpus/prepare.ts";
 import { referenceMismatch } from "../src/corpus/reference.ts";
 import { ingestTrack4, renderDbolympics } from "../src/corpus/track4.ts";
 import * as V from "../src/corpus/verify-datasets.ts";
-import type * as T from "../src/types.ts";
+import type { CanonicalRow, CanonicalTable } from "../src/types/canonical.ts";
+import type { Result } from "../src/types/result.ts";
+import type { SqlFeatureTag } from "../src/types/sql-ast.ts";
+import type { DatabaseAdmin, DialectAdapter } from "../src/types/dialect.ts";
+import type { Difficulty, ExecutionProfile, TaskSpec, TrackId } from "../src/types/task.ts";
 import { decodeTaskManifest } from "../src/types/artifacts/tasks.ts";
 
 const CORPUS = path.resolve(import.meta.dir, "../../corpus");
 const scratch: string[] = [];
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
 const refuse = (): Promise<never> => Promise.reject(new Error("unexpected external call"));
 const ids = (items: readonly { readonly id: string }[]): string[] => items.map((i) => i.id);
 const failure = (work: Promise<unknown>): Promise<string> => work.then(String, String);
 const fakeDownload = (_: string, dest: string) => Bun.write(dest, "fake").then(() => undefined);
 
-function spec(id: string, extra: Partial<T.TaskSpec> = {}): T.TaskSpec {
+function spec(id: string, extra: Partial<TaskSpec> = {}): TaskSpec {
   return {
     id: M.brandTaskId(id),
     track: "functional",
@@ -165,7 +169,7 @@ CAST(EXTRACT(EPOCH FROM (o.b - o.a)) AS NUMERIC(18,6)) / 60,
 
 test("reference results compare the way dbolympics' own checker does", () => {
   const micros = String(Date.UTC(2023, 0, 3, 9) * 1000 + 411_140);
-  const row: T.CanonicalRow = [
+  const row: CanonicalRow = [
     { kind: "int", value: "9007199254740993" },
     { kind: "decimal", value: "9.4334698808703912819" },
     { kind: "float", value: 0.1 },
@@ -174,7 +178,7 @@ test("reference results compare the way dbolympics' own checker does", () => {
     { kind: "null" },
     { kind: "json", value: '{"b":1,"a":[1,2]}' },
   ];
-  const table: T.CanonicalTable = { columns: [], rows: [row] };
+  const table: CanonicalTable = { columns: [], rows: [row] };
   const reference = '9.43347|0.1000|2023-01-03 09:00:00.41114|t||{"a": [1, 2], "b": 1}'.split("|");
   const mismatch = (...rows: string[][]) => referenceMismatch(table, rows);
   expect(mismatch(["9007199254740993", ...reference])).toBeNull();
@@ -190,7 +194,7 @@ test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name
   expect(ids(written.tasks)).toEqual(["d:a", "d:b"]);
   const read = async () => decodeTaskManifest(await Bun.file(file).text(), file);
   expect(await read()).toEqual(ok(written));
-  const bad = (at: string): T.Result<never, string> => ({ ok: false, error: `${file}:${at}` });
+  const bad = (at: string): Result<never, string> => ({ ok: false, error: `${file}:${at}` });
   const good = JSON.stringify(spec("d:a"));
   await Bun.write(file, `${good}\n${good.replace('"simple"', '"extreme"')}\n`);
   expect(await read()).toEqual(bad("2.difficulty: expected one of simple|moderate|hard"));
@@ -201,16 +205,16 @@ test("tasks.jsonl round-trips sorted tasks and rejects a malformed field by name
 });
 
 test("profile selection fills quotas by difficulty, keeps smoke in core, ignores input order", () => {
-  const tracks: readonly T.TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
-  const tags: readonly T.SqlFeatureTag[][] = [[], ["window"], ["joins>=3", "cte"], ["subquery"]];
-  const levels: readonly T.Difficulty[] = ["simple", "moderate", "hard"];
+  const tracks: readonly TrackId[] = ["functional", "dirty_schema", "warehouse", "optimize"];
+  const tags: readonly SqlFeatureTag[][] = [[], ["window"], ["joins>=3", "cte"], ["subquery"]];
+  const levels: readonly Difficulty[] = ["simple", "moderate", "hard"];
   const candidates = tracks.flatMap((track) =>
     Array.from({ length: 120 }, (_, n): P.Candidate => {
       const shape = { track, difficulty: levels[n % 3] ?? "hard", featureTags: tags[n % 4] ?? [] };
       return { core: n % 7 !== 0, spec: spec(`${track}:${n}`, shape) };
     }),
   );
-  const chosen = (list: readonly P.Candidate[], profile: T.ExecutionProfile) =>
+  const chosen = (list: readonly P.Candidate[], profile: ExecutionProfile) =>
     ids(P.assignProfiles(list).tasks.filter((t) => t.profiles.includes(profile))).sort();
   const shuffled = [...candidates.slice(200), ...candidates.slice(0, 200)].reverse();
   for (const profile of ["smoke", "core"] as const) {
@@ -218,7 +222,7 @@ test("profile selection fills quotas by difficulty, keeps smoke in core, ignores
     expect(chosen(shuffled, profile)).toEqual(chosen(candidates, profile));
   }
   const { tasks, shortfalls } = P.assignProfiles(candidates);
-  const count = (list: readonly T.TaskSpec[], key: (t: T.TaskSpec) => string) =>
+  const count = (list: readonly TaskSpec[], key: (t: TaskSpec) => string) =>
     Object.fromEntries([...Map.groupBy(list, key)].map(([k, v]) => [k, v.length]));
   const core = tasks.filter((t) => t.profiles.includes("core"));
   expect(Object.values(count(core, (t) => t.track))).toEqual([30, 70, 50, 30]);
@@ -339,17 +343,17 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
   test("prepare gates Defog gold through fake database ports and writes tasks.jsonl", async () => {
     const cacheDir = await tempDir();
     const builds: string[] = [];
-    const admin: T.DatabaseAdmin = {
+    const admin: DatabaseAdmin = {
       buildDatabase: async (dbId, scripts) => {
         builds.push(dbId, ...scripts.filter((f) => !existsSync(f) || !f.startsWith(cacheDir)));
         return ok(undefined);
       },
       close: async () => {},
     };
-    const rows = (dbId: string): T.CanonicalRow[] =>
+    const rows = (dbId: string): CanonicalRow[] =>
       dbId === "defog_broker" ? [] : [[{ kind: "int", value: "1" }]];
     const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       dialect: "postgres",
       parseAndValidateSelect: async () => ok({ ...none, hasLimit: false }),
       executeReadOnly: async (dbId, sql) =>
@@ -379,7 +383,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
   test("prepare reports drops in draft order when a track's databases interleave", async () => {
     const cacheDir = await tempDir();
     const none = { tables: [], orderByKeys: [], literals: [], features: [], environmentReads: [] };
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       dialect: "postgres",
       parseAndValidateSelect: async () => ok({ ...none, hasLimit: false }),
       executeReadOnly: async (_db, sql) =>
@@ -392,7 +396,7 @@ describe.if(existsSync(path.join(CORPUS, "defog-ai")))("against the upstream cor
       evalOnSyntheticInstance: refuse,
       close: async () => {},
     };
-    const admin: T.DatabaseAdmin = {
+    const admin: DatabaseAdmin = {
       buildDatabase: async () => ok(undefined),
       close: async () => {},
     };

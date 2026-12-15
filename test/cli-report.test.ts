@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { hostPorts, runCli } from "../src/cli.ts";
 import { RUN_FILES, writeGradeRecords, writeRunConfig } from "../src/grader/run-files.ts";
-import { isRunId } from "../src/types.ts";
+import { isRunId } from "../src/types/ids.ts";
 import type { RunConfigSnapshot } from "../src/types/run.ts";
 import { brand, CONFIG, cell, graded } from "./report-fixtures.ts";
 

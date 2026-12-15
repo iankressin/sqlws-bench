@@ -1,5 +1,4 @@
-import type { ProviderId } from "../types.ts";
-import type { AnthropicCredential, ProviderKeys } from "../types/gateway.ts";
+import type { AnthropicCredential, ProviderId, ProviderKeys } from "../types/gateway.ts";
 
 type HeaderPair = readonly [name: string, value: string];
 

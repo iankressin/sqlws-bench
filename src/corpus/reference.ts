@@ -1,4 +1,5 @@
-import type * as T from "../types.ts";
+import type { CanonicalTable, CanonicalValue } from "../types/canonical.ts";
+import type { Result } from "../types/result.ts";
 import { decodeJson } from "../types/json.ts";
 
 const INTEGER = /^[+-]?\d+$/;
@@ -34,7 +35,7 @@ function jsonEqual(a: unknown, b: unknown): boolean {
   );
 }
 
-function parseJson(text: string): T.Result<unknown, string> {
+function parseJson(text: string): Result<unknown, string> {
   const trimmed = text.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return { ok: false, error: "not JSON" };
   return decodeJson(trimmed);
@@ -76,7 +77,7 @@ function timestampText(micros: bigint): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 19)}.${fraction}`;
 }
 
-function referenceText(value: T.CanonicalValue): string {
+function referenceText(value: CanonicalValue): string {
   switch (value.kind) {
     case "null":
       return "";
@@ -97,7 +98,7 @@ function referenceText(value: T.CanonicalValue): string {
 }
 
 export function referenceMismatch(
-  table: T.CanonicalTable,
+  table: CanonicalTable,
   expected: readonly (readonly string[])[],
 ): string | null {
   if (table.rows.length !== expected.length) {

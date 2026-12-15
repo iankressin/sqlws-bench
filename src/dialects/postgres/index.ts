@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
-import type { DbId, DialectFactory } from "../../types.ts";
+import type { DbId } from "../../types/ids.ts";
+import type { DialectFactory } from "../../types/dialect.ts";
 import { openCopies } from "./copy.ts";
 import { executeReadOnly, introspectSchema, roleOf, withDatabase } from "./driver.ts";
 import { parseAndValidateSelect } from "./parser.ts";

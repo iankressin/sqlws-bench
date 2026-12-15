@@ -1,26 +1,38 @@
 import { expect, test } from "bun:test";
 import * as funnel from "../src/grader/anti-cheat.ts";
 import * as counterexample from "../src/grader/counterexample.ts";
-import * as T from "../src/types.ts";
+import type { CanonicalTable } from "../src/types/canonical.ts";
+import { type DbId, isDbId } from "../src/types/ids.ts";
+import type { Result } from "../src/types/result.ts";
+import type {
+  ColumnSchema,
+  ForeignKey,
+  SchemaCatalog,
+  SyntheticInstance,
+  SyntheticTable,
+  TableSchema,
+} from "../src/types/schema.ts";
+import type { OrderByKey, SqlAstInfo, SqlLiteral } from "../src/types/sql-ast.ts";
+import type { DbError } from "../src/types/dialect.ts";
 
-type Db = T.SyntheticInstance;
-type Evaluated = T.Result<T.CanonicalTable, T.DbError>;
+type Db = SyntheticInstance;
+type Evaluated = Result<CanonicalTable, DbError>;
 type Outcome = counterexample.CounterexampleOutcome;
 type Request = counterexample.CounterexampleRequest;
 type Refuted = Extract<Outcome, { readonly kind: "refuted" }>;
 
-const ok = <V>(value: V): T.Result<V, never> => ({ ok: true, value });
-const fail = (kind: T.DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
+const ok = <V>(value: V): Result<V, never> => ({ ok: true, value });
+const fail = (kind: DbError["kind"]) => ({ ok: false, error: { kind, message: kind } }) as const;
 
-const int = (name: string, notNull: boolean): T.ColumnSchema => {
+const int = (name: string, notNull: boolean): ColumnSchema => {
   return { name, sqlType: "integer", kind: "int", notNull, comment: null, enumValues: null };
 };
 // The only place this file builds a TableSchema, so a new required field lands here once.
 function tableSchema(
   name: string,
-  columns: readonly T.ColumnSchema[],
-  foreignKeys: readonly T.ForeignKey[] = [],
-): T.TableSchema {
+  columns: readonly ColumnSchema[],
+  foreignKeys: readonly ForeignKey[] = [],
+): TableSchema {
   return {
     schema: "public",
     name,
@@ -31,7 +43,7 @@ function tableSchema(
     ruleSql: [],
   };
 }
-const TO_T: T.ForeignKey = {
+const TO_T: ForeignKey = {
   columns: ["tid"],
   refSchema: "public",
   refTable: "t",
@@ -40,8 +52,8 @@ const TO_T: T.ForeignKey = {
 const NOTE_TABLE = tableSchema("note", [int("id", true), int("tid", true)], [TO_T]);
 const TABLES = [tableSchema("t", [int("id", true), int("g", true), int("v", false)]), NOTE_TABLE];
 const DB_ID = "ties";
-if (!T.isDbId(DB_ID)) throw new Error(`invalid db id: ${DB_ID}`);
-const CATALOG: T.SchemaCatalog = { dbId: DB_ID, ddl: "", tables: TABLES };
+if (!isDbId(DB_ID)) throw new Error(`invalid db id: ${DB_ID}`);
+const CATALOG: SchemaCatalog = { dbId: DB_ID, ddl: "", tables: TABLES };
 
 function cells(db: Db, table: string, column: string): (number | null)[] {
   const entry = db.find((candidate) => candidate.table.name === table);
@@ -63,7 +75,7 @@ function stored(db: Db): Row[] {
   return cells(db, "t", "id").map((id, at) => ({ id: id ?? 0, g: gs[at] ?? 0, v: vs[at] ?? null }));
 }
 
-function table(names: readonly string[], values: readonly (readonly number[])[]): T.CanonicalTable {
+function table(names: readonly string[], values: readonly (readonly number[])[]): CanonicalTable {
   const columns = names.map((name) => ({ name, kind: "int" as const }));
   return {
     columns,
@@ -166,7 +178,7 @@ const QUERIES: Readonly<Record<string, (db: Db) => Evaluated>> = {
 function fakeAdapter(refuses: (db: Db) => boolean = () => false) {
   const adapter = {
     calls: 0,
-    evalOnSyntheticInstance: (_dbId: T.DbId, db: Db, sqls: readonly string[]) => {
+    evalOnSyntheticInstance: (_dbId: DbId, db: Db, sqls: readonly string[]) => {
       adapter.calls += 1;
       const results = sqls.map((sql) => QUERIES[sql]?.(db) ?? fail("catalog"));
       return Promise.resolve(refuses(db) ? fail("runtime") : ok(results));
@@ -175,9 +187,9 @@ function fakeAdapter(refuses: (db: Db) => boolean = () => false) {
   return adapter;
 }
 
-const V_IS_1: T.SqlLiteral = { kind: "integer", text: "1", context: "predicate", column: "v" };
-const HIDDEN_KEY: T.OrderByKey = { outputIndex: null, descending: false, nullsFirst: false };
-function astOf(tables: string, literals: T.SqlLiteral[], keys: T.OrderByKey[] = []): T.SqlAstInfo {
+const V_IS_1: SqlLiteral = { kind: "integer", text: "1", context: "predicate", column: "v" };
+const HIDDEN_KEY: OrderByKey = { outputIndex: null, descending: false, nullsFirst: false };
+function astOf(tables: string, literals: SqlLiteral[], keys: OrderByKey[] = []): SqlAstInfo {
   return {
     tables: tables.split(" "),
     literals,
@@ -189,8 +201,8 @@ function astOf(tables: string, literals: T.SqlLiteral[], keys: T.OrderByKey[] = 
 }
 interface Shape {
   readonly tables?: string;
-  readonly literals?: T.SqlLiteral[];
-  readonly goldKeys?: T.OrderByKey[];
+  readonly literals?: SqlLiteral[];
+  readonly goldKeys?: OrderByKey[];
 }
 function ask(gold: string, candidate: string, shape: Shape = {}): Request {
   const { tables = "t", literals = [], goldKeys = [] } = shape;
@@ -347,7 +359,7 @@ test.each(DETAIL_CASES)("gradeCorrectness on %s", async (_name, asked, detail) =
 const UNLOADED = "the reversed synthetic instance did not load: runtime: runtime";
 const UNCHECKED = `row-order check could not run: ${UNLOADED}`;
 const NOT_REVERSED = { kind: "row_order_unchecked", why: UNLOADED } as const;
-const EMPTY_NOTE: T.SyntheticTable = { table: NOTE_TABLE, rows: [] };
+const EMPTY_NOTE: SyntheticTable = { table: NOTE_TABLE, rows: [] };
 const NOTE_WITNESS = refutedOn("ranked", "numbered", [...(FLOOR[1] ?? []), EMPTY_NOTE]);
 const UNLOADED_CASES: readonly (readonly [string, Request, Refuted, string])[] = [
   ["a witness", ask("ranked", "numbered"), { ...RANKED, notes: [NOT_REVERSED] }, UNCHECKED],

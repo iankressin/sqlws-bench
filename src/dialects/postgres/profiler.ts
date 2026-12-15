@@ -1,5 +1,10 @@
 import type { SQL } from "bun";
-import type { ExplainResult, PlanWarning, ProfileOptions, WorkMetrics } from "../../types.ts";
+import type {
+  ExplainResult,
+  PlanWarning,
+  ProfileOptions,
+  WorkMetrics,
+} from "../../types/dialect.ts";
 import { type DbResult, elapsedMs, inReadOnlyQuery } from "./driver.ts";
 import { isJsonList, isJsonObject } from "../../types/json.ts";
 import { field } from "./parser.ts";

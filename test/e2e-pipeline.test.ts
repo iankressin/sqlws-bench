@@ -9,7 +9,9 @@ import { createPostgresAdmin } from "../src/dialects/postgres/index.ts";
 import { UPSTREAM_BASES } from "../src/gateway/server.ts";
 import { readRunFile, RUN_FILES } from "../src/grader/run-files.ts";
 import { runGateClient } from "../src/sandbox/gate-client.ts";
-import * as T from "../src/types.ts";
+import { isDbId, isTaskId } from "../src/types/ids.ts";
+import type { TaskSpec } from "../src/types/task.ts";
+import type { StatsProvenance } from "../src/types/trial.ts";
 import type { SandboxRunner } from "../src/types/sandbox.ts";
 
 const CONTAINER = `sqlbench-test-2a-${process.pid}`;
@@ -62,9 +64,9 @@ function brand<B extends string>(guard: (raw: string) => raw is B, raw: string):
   return raw;
 }
 
-const DB = brand(T.isDbId, "e2e_shop");
-const TASK: T.TaskSpec = {
-  id: brand(T.isTaskId, "e2e:orders:1"),
+const DB = brand(isDbId, "e2e_shop");
+const TASK: TaskSpec = {
+  id: brand(isTaskId, "e2e:orders:1"),
   track: "warehouse",
   dbId: DB,
   dialect: "postgres",
@@ -107,8 +109,8 @@ source = "fixture"
 `;
 const PRICING_TOML = ["a", "b", "c", "d", "e", "f"].map(priced).join("");
 // Seven databases at four pooled connections each are more than the 20-connection server takes.
-const EXTRA_TASKS = [1, 2, 3, 4, 5, 6, 7].map((n): T.TaskSpec => {
-  const [id, dbId] = [brand(T.isTaskId, `e2e:extra:${n}`), brand(T.isDbId, `e2e_extra_${n}`)];
+const EXTRA_TASKS = [1, 2, 3, 4, 5, 6, 7].map((n): TaskSpec => {
+  const [id, dbId] = [brand(isTaskId, `e2e:extra:${n}`), brand(isDbId, `e2e_extra_${n}`)];
   return { ...TASK, id, dbId, goldSql: ["SELECT 1 AS one"], profiles: ["core"] };
 });
 
@@ -265,7 +267,7 @@ describe("run, grade and report against postgres:17", () => {
     const trials = await stored(runDir, "trials");
     const byAgent = new Map(trials.map((trial) => [trial.agent, trial]));
     expect(trials.map((trial) => trial.statsProvenance)).toEqual(
-      new Array<T.StatsProvenance>(5).fill("wire_verified"),
+      new Array<StatsProvenance>(5).fill("wire_verified"),
     );
     const a = byAgent.get("a");
     const metered = { uncachedInputTokens: 200, outputTokens: 40, requestCount: 2 };

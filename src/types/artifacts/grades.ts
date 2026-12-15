@@ -1,5 +1,8 @@
-import type * as T from "../../types.ts";
-import { isRunId, isTaskId } from "../../types.ts";
+import type { CanonicalRow, CanonicalTable, CanonicalValue } from "../canonical.ts";
+import { isRunId, isTaskId } from "../ids.ts";
+import type { Result } from "../result.ts";
+import type { ColumnSchema, ForeignKey, SyntheticTable, TableSchema } from "../schema.ts";
+import type { DbError, PlanWarning, WorkMetrics } from "../dialect.ts";
 import {
   bool,
   child,
@@ -23,7 +26,7 @@ import type { Correctness, CounterexampleWitness, EfficiencyGrade, GradeRecord }
 type FailedStage = Exclude<Correctness["stage"], "verified_ex">;
 type ErrorAt<S extends FailedStage> = Extract<Correctness, { readonly stage: S }>["error"];
 
-const VALUE_KINDS: Choices<T.CanonicalValue["kind"]> = {
+const VALUE_KINDS: Choices<CanonicalValue["kind"]> = {
   null: true,
   bool: true,
   float: true,
@@ -35,7 +38,7 @@ const VALUE_KINDS: Choices<T.CanonicalValue["kind"]> = {
   timestamp_utc: true,
   json: true,
 };
-const DB_ERROR_KINDS: Choices<T.DbError["kind"]> = {
+const DB_ERROR_KINDS: Choices<DbError["kind"]> = {
   syntax: true,
   catalog: true,
   timeout: true,
@@ -72,18 +75,18 @@ const EFFICIENCY_KINDS: Choices<EfficiencyGrade["kind"]> = {
   profile_failed: true,
   profiled: true,
 };
-const WORK_UNITS: Choices<T.WorkMetrics["workUnit"]> = {
+const WORK_UNITS: Choices<WorkMetrics["workUnit"]> = {
   pages_8kb: true,
   bytes_scanned: true,
   rows_scanned: true,
 };
-const PLAN_WARNINGS: Choices<T.PlanWarning> = {
+const PLAN_WARNINGS: Choices<PlanWarning> = {
   external_sort: true,
   multi_batch_hash: true,
   cartesian_nested_loop: true,
 };
 
-function canonicalValue(value: unknown, where: string): T.CanonicalValue {
+function canonicalValue(value: unknown, where: string): CanonicalValue {
   const n = node(value, where);
   const kind = oneOf(n, "kind", VALUE_KINDS);
   switch (kind) {
@@ -105,22 +108,22 @@ function canonicalValue(value: unknown, where: string): T.CanonicalValue {
   }
 }
 
-const canonicalRow = (value: unknown, where: string): T.CanonicalRow =>
+const canonicalRow = (value: unknown, where: string): CanonicalRow =>
   items(value, where, canonicalValue);
 
-function canonicalTable(n: Node): T.CanonicalTable {
-  const column = (value: unknown, where: string): T.CanonicalTable["columns"][number] => {
+function canonicalTable(n: Node): CanonicalTable {
+  const column = (value: unknown, where: string): CanonicalTable["columns"][number] => {
     const c = node(value, where);
     return { name: str(c, "name"), kind: oneOf(c, "kind", VALUE_KINDS) };
   };
   return { columns: list(n, "columns", column), rows: list(n, "rows", canonicalRow) };
 }
 
-function dbError(n: Node): T.DbError {
+function dbError(n: Node): DbError {
   return { kind: oneOf(n, "kind", DB_ERROR_KINDS), message: str(n, "message") };
 }
 
-function columnSchema(value: unknown, where: string): T.ColumnSchema {
+function columnSchema(value: unknown, where: string): ColumnSchema {
   const n = node(value, where);
   return {
     name: str(n, "name"),
@@ -133,7 +136,7 @@ function columnSchema(value: unknown, where: string): T.ColumnSchema {
   };
 }
 
-function foreignKey(value: unknown, where: string): T.ForeignKey {
+function foreignKey(value: unknown, where: string): ForeignKey {
   const n = node(value, where);
   return {
     columns: list(n, "columns", text),
@@ -143,7 +146,7 @@ function foreignKey(value: unknown, where: string): T.ForeignKey {
   };
 }
 
-function tableSchema(n: Node): T.TableSchema {
+function tableSchema(n: Node): TableSchema {
   return {
     schema: str(n, "schema"),
     name: str(n, "name"),
@@ -155,7 +158,7 @@ function tableSchema(n: Node): T.TableSchema {
   };
 }
 
-function syntheticTable(value: unknown, where: string): T.SyntheticTable {
+function syntheticTable(value: unknown, where: string): SyntheticTable {
   const n = node(value, where);
   return { table: tableSchema(child(n, "table")), rows: list(n, "rows", canonicalRow) };
 }
@@ -190,7 +193,7 @@ function correctness(n: Node): Correctness {
   }
 }
 
-function workMetrics(n: Node): T.WorkMetrics {
+function workMetrics(n: Node): WorkMetrics {
   return {
     logicalWork: num(n, "logicalWork"),
     workUnit: oneOf(n, "workUnit", WORK_UNITS),
@@ -245,4 +248,4 @@ function gradeRecord(n: Node): GradeRecord {
 export const decodeGrades = (
   source: string,
   where: string,
-): T.Result<readonly GradeRecord[], string> => jsonLines(source, where, gradeRecord);
+): Result<readonly GradeRecord[], string> => jsonLines(source, where, gradeRecord);

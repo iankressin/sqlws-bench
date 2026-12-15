@@ -5,9 +5,10 @@ import path from "node:path";
 import { writeTaskManifest } from "../src/corpus/manifest.ts";
 import { gradeRun, verifyScorerAgainstCorpus } from "../src/grader/pipeline.ts";
 import * as RunFiles from "../src/grader/run-files.ts";
-import type * as T from "../src/types.ts";
+import type { CanonicalValue } from "../src/types/canonical.ts";
+import { isRunId } from "../src/types/ids.ts";
+import type { DialectAdapter } from "../src/types/dialect.ts";
 import type { ScorerCase } from "../src/types/scorer.ts";
-import { isRunId } from "../src/types.ts";
 import {
   CATALOG,
   DB,
@@ -194,7 +195,7 @@ describe("run files", () => {
 
   test("readDbSettings returns the name and value pairs the dialect query yields", async () => {
     const probe: Probe = { profiled: [], inFlight: 0, maxInFlight: 0, options: [] };
-    const text = (value: string): T.CanonicalValue => ({ kind: "text", value });
+    const text = (value: string): CanonicalValue => ({ kind: "text", value });
     const rows = [
       [text("jit"), text("off")],
       [text("work_mem"), text("65536")],
@@ -202,7 +203,7 @@ describe("run files", () => {
     const columns = ["name", "setting"].map((name) => ({ name, kind: "text" as const }));
     const answer = { table: { columns, rows }, truncated: false, execMs: 1 };
     const seen: string[] = [];
-    const adapter: T.DialectAdapter = {
+    const adapter: DialectAdapter = {
       ...fakeAdapter(probe),
       executeReadOnly: (dbId, sql) => {
         seen.push(`${dbId}: ${sql.split(" WHERE")[0]}`);

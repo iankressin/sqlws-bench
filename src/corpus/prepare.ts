@@ -1,5 +1,22 @@
-import type * as T from "../types.ts";
-import { SUBMISSION_EXEC_TIMEOUT_MS } from "../types.ts";
+import type { CanonicalTable } from "../types/canonical.ts";
+import type { DbId } from "../types/ids.ts";
+import type { Result } from "../types/result.ts";
+import type { SqlAstInfo, SqlFeatureTag } from "../types/sql-ast.ts";
+import {
+  type DatabaseAdmin,
+  type DialectAdapter,
+  type ExecCaps,
+  type ProfileOptions,
+  SUBMISSION_EXEC_TIMEOUT_MS,
+  type WorkMetrics,
+} from "../types/dialect.ts";
+import type {
+  Difficulty,
+  ExecutionProfile,
+  TaskManifest,
+  TaskSpec,
+  TrackId,
+} from "../types/task.ts";
 import { ingestBird } from "./bird.ts";
 import { ingestDefog } from "./defog.ts";
 import {
@@ -18,34 +35,34 @@ import { referenceMismatch } from "./reference.ts";
 import { ingestTrack4 } from "./track4.ts";
 
 const BUILD_DATABASE_TIMEOUT_MS = 2 * 60 * 60_000;
-const GOLD_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 100_000, maxBytes: 64 << 20 };
+const GOLD_CAPS: ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 100_000, maxBytes: 64 << 20 };
 // goldSql[0] is the fastest gold. If the grader would cancel it, no submission can pass the task.
-const FASTEST_GOLD_CAPS: T.ExecCaps = { ...GOLD_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
+const FASTEST_GOLD_CAPS: ExecCaps = { ...GOLD_CAPS, timeoutMs: SUBMISSION_EXEC_TIMEOUT_MS };
 const SLOW_FASTEST_GOLD = `gold 1 runs past the grader's ${SUBMISSION_EXEC_TIMEOUT_MS} ms submission limit`;
-const COUNT_CAPS: T.ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 1, maxBytes: 1 << 10 };
-const HEADROOM_PROFILE: T.ProfileOptions = {
+const COUNT_CAPS: ExecCaps = { timeoutMs: 5 * 60_000, maxRows: 1, maxBytes: 1 << 10 };
+const HEADROOM_PROFILE: ProfileOptions = {
   warmupRuns: 1,
   measuredRuns: 3,
   timeoutMs: 5 * 60_000,
 };
-const ONE_WARM_RUN_PROFILE: T.ProfileOptions = { ...HEADROOM_PROFILE, measuredRuns: 1 };
+const ONE_WARM_RUN_PROFILE: ProfileOptions = { ...HEADROOM_PROFILE, measuredRuns: 1 };
 const HEADROOM_MIN_PAGES = 500;
 const GOLD_CONCURRENCY = 4;
 const HEADROOM_MIN_EXEC_MS = 25;
 const LARGE_TABLE_MIN_ROWS = 1000;
-const CORE_QUOTA: Readonly<Record<T.TrackId, number>> = {
+const CORE_QUOTA: Readonly<Record<TrackId, number>> = {
   functional: 30,
   dirty_schema: 70,
   warehouse: 50,
   optimize: 30,
 };
 const SMOKE_PER_TRACK = 5;
-const DIFFICULTY_PERCENT: Readonly<Record<T.Difficulty, number>> = {
+const DIFFICULTY_PERCENT: Readonly<Record<Difficulty, number>> = {
   simple: 15,
   moderate: 40,
   hard: 45,
 };
-const SPREAD_TAGS: readonly T.SqlFeatureTag[] = [
+const SPREAD_TAGS: readonly SqlFeatureTag[] = [
   "joins>=3",
   "window",
   "cte",
@@ -56,19 +73,19 @@ const SPREAD_TAGS: readonly T.SqlFeatureTag[] = [
   "case_agg",
   "ratio_div",
 ];
-const HARD_TAGS: readonly T.SqlFeatureTag[] = ["joins>=3", "window", "cte"];
+const HARD_TAGS: readonly SqlFeatureTag[] = ["joins>=3", "window", "cte"];
 
-const INGESTERS: Readonly<Record<T.TrackId, (context: IngestContext) => Promise<TrackIngest>>> = {
+const INGESTERS: Readonly<Record<TrackId, (context: IngestContext) => Promise<TrackIngest>>> = {
   functional: ingestDefog,
   dirty_schema: ingestBird,
   warehouse: ingestPostgresAir,
   optimize: ingestTrack4,
 };
 
-export type Candidate = { readonly spec: Omit<T.TaskSpec, "profiles">; readonly core: boolean };
+export type Candidate = { readonly spec: Omit<TaskSpec, "profiles">; readonly core: boolean };
 
-function apportion(quota: number): [T.Difficulty, number][] {
-  const order: T.Difficulty[] = ["simple", "moderate", "hard"];
+function apportion(quota: number): [Difficulty, number][] {
+  const order: Difficulty[] = ["simple", "moderate", "hard"];
   const exact = order.map((d) => (quota * DIFFICULTY_PERCENT[d]) / 100);
   const counts = exact.map(Math.floor);
   const byRemainder = [0, 1, 2].sort((a, b) => ((exact[b] ?? 0) % 1) - ((exact[a] ?? 0) % 1));
@@ -104,7 +121,7 @@ function stratify(tasks: readonly Candidate[], quota: number): Candidate[] {
 }
 
 export function assignProfiles(candidates: readonly Candidate[]): {
-  readonly tasks: T.TaskSpec[];
+  readonly tasks: TaskSpec[];
   readonly shortfalls: string[];
 } {
   const core = new Set<string>();
@@ -120,8 +137,8 @@ export function assignProfiles(candidates: readonly Candidate[]): {
     for (const c of picked) core.add(c.spec.id);
     for (const c of stratify(picked, SMOKE_PER_TRACK)) smoke.add(c.spec.id);
   }
-  const tasks = candidates.map((c): T.TaskSpec => {
-    const profiles: T.ExecutionProfile[] = [
+  const tasks = candidates.map((c): TaskSpec => {
+    const profiles: ExecutionProfile[] = [
       ...(smoke.has(c.spec.id) ? (["smoke"] as const) : []),
       ...(core.has(c.spec.id) ? (["core"] as const) : []),
       "full",
@@ -135,28 +152,25 @@ export interface PrepareOptions {
   readonly corpusDir: string;
   readonly cacheDir: string;
   readonly tasksFile: string;
-  readonly tracks: readonly T.TrackId[];
+  readonly tracks: readonly TrackId[];
 }
 
 export interface PrepareDeps {
-  readonly adapter: T.DialectAdapter;
-  readonly admin: T.DatabaseAdmin;
+  readonly adapter: DialectAdapter;
+  readonly admin: DatabaseAdmin;
   readonly download: Downloader;
   readonly run: ProcessRunner;
 }
 
 export interface PrepareReport {
-  readonly manifest: T.TaskManifest;
+  readonly manifest: TaskManifest;
   readonly quarantined: readonly Quarantine[];
   readonly notes: readonly string[];
 }
 
-type Gold = { readonly ast: T.SqlAstInfo; readonly table: T.CanonicalTable };
+type Gold = { readonly ast: SqlAstInfo; readonly table: CanonicalTable };
 
-async function runGold(
-  adapter: T.DialectAdapter,
-  draft: TaskDraft,
-): Promise<T.Result<Gold, string>> {
+async function runGold(adapter: DialectAdapter, draft: TaskDraft): Promise<Result<Gold, string>> {
   const results: Gold[] = [];
   for (const [i, sql] of draft.goldSql.entries()) {
     const parsed = await adapter.parseAndValidateSelect(sql);
@@ -178,7 +192,7 @@ function bareName(table: string): string {
   return (table.split(".").at(-1) ?? table).replaceAll('"', "").toLowerCase();
 }
 
-async function tableRows(adapter: T.DialectAdapter, dbId: T.DbId): Promise<Map<string, number>> {
+async function tableRows(adapter: DialectAdapter, dbId: DbId): Promise<Map<string, number>> {
   const rows = new Map<string, number>();
   for (const table of (await adapter.introspectSchema(dbId)).tables) {
     const sql = `SELECT COUNT(*) FROM ${quoteIdent(table.schema)}.${quoteIdent(table.name)}`;
@@ -190,16 +204,16 @@ async function tableRows(adapter: T.DialectAdapter, dbId: T.DbId): Promise<Map<s
   return rows;
 }
 
-function deriveDifficulty(features: readonly T.SqlFeatureTag[]): T.Difficulty {
+function deriveDifficulty(features: readonly SqlFeatureTag[]): Difficulty {
   if (features.length >= 3 || features.some((tag) => HARD_TAGS.includes(tag))) return "hard";
   return features.length > 0 ? "moderate" : "simple";
 }
 
 async function profileBaseline(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   draft: TaskDraft,
-  options: T.ProfileOptions,
-): Promise<T.Result<T.WorkMetrics, string>> {
+  options: ProfileOptions,
+): Promise<Result<WorkMetrics, string>> {
   const sql = draft.baselineSql ?? draft.goldSql[0];
   const work = await adapter.profileEfficiency(draft.dbId, sql, options);
   return work.ok ? work : { ok: false, error: `baseline profile failed: ${work.error.message}` };
@@ -208,9 +222,9 @@ async function profileBaseline(
 // A cold run can read a few more pages than a warm one, so the page check warms up as the full
 // profile does; only the time half needs the full profile's three runs.
 async function passesHeadroom(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   draft: TaskDraft,
-): Promise<T.Result<void, string>> {
+): Promise<Result<void, string>> {
   const once = await profileBaseline(adapter, draft, ONE_WARM_RUN_PROFILE);
   if (!once.ok) return once;
   if (once.value.logicalWork >= HEADROOM_MIN_PAGES) return { ok: true, value: undefined };
@@ -222,10 +236,10 @@ async function passesHeadroom(
   return { ok: false, error: `baseline below headroom: ${logicalWork} pages, ${execMs} ms` };
 }
 
-type Checked = { readonly gold: Gold; readonly features: readonly T.SqlFeatureTag[] };
-type Verdict = T.Result<Checked, string>;
+type Checked = { readonly gold: Gold; readonly features: readonly SqlFeatureTag[] };
+type Verdict = Result<Checked, string>;
 
-async function gate(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Verdict> {
+async function gate(adapter: DialectAdapter, draft: TaskDraft): Promise<Verdict> {
   const gold = await runGold(adapter, draft);
   if (!gold.ok) return gold;
   const expected = draft.referenceRows;
@@ -241,7 +255,7 @@ async function gate(adapter: T.DialectAdapter, draft: TaskDraft): Promise<Verdic
 }
 
 async function withHeadroom(
-  adapter: T.DialectAdapter,
+  adapter: DialectAdapter,
   draft: TaskDraft,
   verdict: Verdict,
 ): Promise<Verdict> {
@@ -268,7 +282,7 @@ type Gated = { readonly index: number; readonly draft: TaskDraft; readonly verdi
 
 // Each database's gold checks run GOLD_CONCURRENCY at a time, then its gold reruns and baseline
 // profiles run alone, so no timing runs under load. Defog's databases interleave, hence the sort.
-async function gateAll(adapter: T.DialectAdapter, drafts: readonly TaskDraft[]): Promise<Gated[]> {
+async function gateAll(adapter: DialectAdapter, drafts: readonly TaskDraft[]): Promise<Gated[]> {
   const gated: Gated[] = [];
   for (const group of Map.groupBy(drafts.entries(), ([, draft]) => draft.dbId).values()) {
     const checked = await mapLimit(group, GOLD_CONCURRENCY, async ([index, draft]) => ({
@@ -311,7 +325,7 @@ type TrackOutcome = {
 async function prepareTrack(
   ingest: TrackIngest,
   deps: PrepareDeps,
-  rowsOf: (dbId: T.DbId) => Promise<ReadonlyMap<string, number>>,
+  rowsOf: (dbId: DbId) => Promise<ReadonlyMap<string, number>>,
 ): Promise<TrackOutcome> {
   for (const db of ingest.databases) {
     const files = db.scripts.map((script) => script.file);
@@ -342,8 +356,8 @@ export async function prepareCorpus(
   deps: PrepareDeps,
 ): Promise<PrepareReport> {
   const context: IngestContext = { ...options, download: deps.download, run: deps.run };
-  const sizes = new Map<T.DbId, Promise<ReadonlyMap<string, number>>>();
-  const rowsOf = (dbId: T.DbId): Promise<ReadonlyMap<string, number>> => {
+  const sizes = new Map<DbId, Promise<ReadonlyMap<string, number>>>();
+  const rowsOf = (dbId: DbId): Promise<ReadonlyMap<string, number>> => {
     const known = sizes.get(dbId) ?? tableRows(deps.adapter, dbId);
     sizes.set(dbId, known);
     return known;

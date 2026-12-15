@@ -1,14 +1,7 @@
-import {
-  type Clock,
-  type DialectAdapter,
-  type DialectId,
-  type ExecCaps,
-  type FetchFn,
-  isTrialToken,
-  type ProviderId,
-  type TrialToken,
-} from "../types.ts";
-import type { GateResponse, ProviderKeys, TrialGatewayPort } from "../types/gateway.ts";
+import { isTrialToken, type TrialToken } from "../types/ids.ts";
+import type { DialectAdapter, DialectId, ExecCaps } from "../types/dialect.ts";
+import type { Clock, FetchFn } from "../types/ports.ts";
+import type { GateResponse, ProviderId, ProviderKeys, TrialGatewayPort } from "../types/gateway.ts";
 import { type GatewayPath, parseGatewayPath } from "../types/gateway-paths.ts";
 import {
   closeGateTrial,

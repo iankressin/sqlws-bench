@@ -1,5 +1,6 @@
-import type { Clock, FetchFn, ProviderId, Result } from "../types.ts";
-import type { ProviderKeys } from "../types/gateway.ts";
+import type { Result } from "../types/result.ts";
+import type { Clock, FetchFn } from "../types/ports.ts";
+import type { ProviderId, ProviderKeys } from "../types/gateway.ts";
 import { decodeJson, isJsonObject, type JsonObject } from "../types/json.ts";
 import {
   addTokenBuckets,
