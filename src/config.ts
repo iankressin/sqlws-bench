@@ -57,6 +57,7 @@ export type CliCommand =
       readonly kind: "run";
       readonly agents: readonly string[];
       readonly profile: ExecutionProfile;
+      readonly tracks: readonly TrackId[];
       readonly augmentation: string;
       readonly accessMode: AccessMode;
       readonly concurrency: number;
@@ -243,6 +244,10 @@ function parseProfile(name: string, node: Node, roots: PathRoots): AugmentationP
     raw.startsWith("~/")
       ? path.join(roots.homeDir, raw.slice(2))
       : path.resolve(roots.baseDir, raw);
+  const optPath = (key: string): string | null => {
+    const raw = optStr(node, key);
+    return raw === null ? null : resolve(raw);
+  };
   const pluginNode = child(node, "plugins");
   const plugins: Partial<Record<HarnessId, readonly string[]>> = {};
   for (const harness of Object.keys(pluginNode.table)) {
@@ -253,15 +258,15 @@ function parseProfile(name: string, node: Node, roots: PathRoots): AugmentationP
     const parsed = MCP_PARSERS[keyOf(MCP_PARSERS, spec, "transport")](spec);
     return [server, finish(spec, parsed)] as const;
   });
-  const instructions = optStr(node, "instructions_file");
   const profile: AugmentationProfile = {
     name,
     description: str(node, "description"),
     skills: strList(node, "skills").map(resolve),
     mcpServers: Object.fromEntries(mcpServers),
-    instructionsFile: instructions === null ? null : resolve(instructions),
+    instructionsFile: optPath("instructions_file"),
     plugins,
     extraBinaries: strList(node, "extra_binaries").map(resolve),
+    sqlwsSchemas: optPath("sqlws_schemas"),
   };
   // The raw baseline must stay sterile, so any key beyond its description is a config error.
   const extra = Object.keys(node.table).find((key) => key !== "description");
@@ -330,6 +335,13 @@ function csv(node: Node, key: string): readonly string[] | null {
   return items;
 }
 
+function trackList(flags: Node): readonly TrackId[] {
+  const pick = (number: string): TrackId =>
+    TRACKS[Number(number) - 1] ??
+    fail(flags, "tracks", `expected numbers from 1 to ${TRACKS.length}`);
+  return csv(flags, "tracks")?.map(pick) ?? TRACKS;
+}
+
 function parseRunFlags(flags: Node): CliCommand {
   const concurrency = optStr(flags, "concurrency") ?? String(DEFAULT_CONCURRENCY);
   const workers = /^\d+$/.test(concurrency) ? Number(concurrency) : 0;
@@ -340,6 +352,7 @@ function parseRunFlags(flags: Node): CliCommand {
     kind: "run",
     agents: csv(flags, "agents") ?? fail(flags, "agents", "expected a list of agent names"),
     profile: keyOf(EXECUTION_PROFILES, flags, "profile", "smoke"),
+    tracks: trackList(flags),
     augmentation: optStr(flags, "augmentation") ?? RAW_PROFILE,
     accessMode: keyOf(ACCESS_MODES, flags, "mode", "live-db"),
     concurrency: workers,
@@ -351,14 +364,11 @@ function parseRunFlags(flags: Node): CliCommand {
 type CommandParser = (flags: Node) => CliCommand;
 
 const COMMANDS: Readonly<Record<Exclude<CliCommand["kind"], "help">, CommandParser>> = {
-  prepare: (flags) => {
-    const numbers = csv(flags, "tracks");
-    const pick = (number: string): TrackId =>
-      TRACKS[Number(number) - 1] ??
-      fail(flags, "tracks", `expected numbers from 1 to ${TRACKS.length}`);
-    const corpusDir = optStr(flags, "corpus-dir") ?? DEFAULT_CORPUS_DIR;
-    return { kind: "prepare", corpusDir, tracks: numbers === null ? TRACKS : numbers.map(pick) };
-  },
+  prepare: (flags) => ({
+    kind: "prepare",
+    corpusDir: optStr(flags, "corpus-dir") ?? DEFAULT_CORPUS_DIR,
+    tracks: trackList(flags),
+  }),
   "setup-sandboxes": (flags) => ({ kind: "setup-sandboxes", agents: csv(flags, "agents") }),
   "verify-scorer": (flags) => ({
     kind: "verify-scorer",

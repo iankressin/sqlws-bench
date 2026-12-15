@@ -7,6 +7,10 @@
 # Relative paths resolve against this file's directory. A leading ~/ expands to the home
 # directory. ${GATEWAY_PORT} and ${TRIAL_TOKEN} in an MCP server's command, args and env are
 # filled in per trial. MCP servers must use stdio: the gateway has no /mcp/<trial_token>/ route.
+#
+# sqlws_schemas names a folder of <dbId>.toml files. A trial gets the file of its own database as
+# /workspace/schema.toml. The sqlws and schema-toml profiles at the end of this file use it, and
+# schema-toml is the control: the same schema file without the checker.
 
 [profiles.raw]
 description = "Baseline with no skills, plugins, MCP servers, instructions, or extra binaries."
@@ -28,3 +32,14 @@ description = "Baseline with no skills, plugins, MCP servers, instructions, or e
 # [profiles.sqlws-verified.plugins]
 # pi = ["./augmentations/pi-ext/sql-checker.ts"]
 # claude-code = ["./augmentations/claude-plugins/sql-checker"]
+
+[profiles.sqlws]
+description = "The sqlws checker, a schema.toml of the task's database, and short instructions."
+instructions_file = "./augmentations/sqlws/instructions.md"
+extra_binaries = ["./augmentations/sqlws/sqlws", "./.cache/sqlws/sqlws-linux"]
+sqlws_schemas = "./.cache/sqlws/schemas"
+
+[profiles.schema-toml]
+description = "Control for sqlws: the same schema.toml and no checker."
+instructions_file = "./augmentations/sqlws/schema-only.md"
+sqlws_schemas = "./.cache/sqlws/schemas"

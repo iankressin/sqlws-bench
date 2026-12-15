@@ -41,7 +41,7 @@ const USAGE = `Usage: sqlbench <command> [flags]
   prepare [--corpus-dir ../corpus] [--tracks 1,2,3,4]
   setup-sandboxes [--agents <list>]
   verify-scorer [--corpus-dir ../corpus]
-  run --agents <list> [--profile smoke|core|full] [--augmentation raw|<name>]
+  run --agents <list> [--profile smoke|core|full] [--tracks 1,2,3,4] [--augmentation raw|<name>]
       [--mode live-db|schema-only] [--concurrency 4] [--resume <run-dir>] [--allow-unproxied-oauth]
   grade --run <run-dir> [--compare-runs <dir,...>]
   report --run <run-dir> [--compare-runs <dir,...>]
@@ -125,10 +125,14 @@ async function selectRun(command: Command<"run">, cli: Cli) {
     const next = manifest.error.kind === "missing_file" ? "first" : "again";
     throw new CommandError(`${manifest.error.message}; run sqlbench prepare ${next}`);
   }
-  const tasks = manifest.value.tasks.filter((task) => task.profiles.includes(command.profile));
+  const { profile: subset, tracks } = command;
+  const tasks = manifest.value.tasks.filter(
+    (task) => task.profiles.includes(subset) && tracks.includes(task.track),
+  );
   const [firstPreset, firstTask] = [presets[0], tasks[0]];
   if (profile === undefined || firstPreset === undefined || firstTask === undefined) {
-    throw new CommandError(`no task in ${TASKS_FILE} belongs to profile ${command.profile}`);
+    const wanted = `profile ${subset} on ${tracks.join(", ")}`;
+    throw new CommandError(`no task in ${TASKS_FILE} belongs to ${wanted}`);
   }
   const { providerKeys } = parseHostEnv(cli.env);
   requireCredentials(presets, providerKeys);

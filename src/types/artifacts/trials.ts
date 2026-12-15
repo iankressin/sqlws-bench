@@ -17,7 +17,13 @@ import {
 } from "../json.ts";
 import { GATE_ENDPOINTS, GATE_ERROR_CODES } from "../members.ts";
 import type { DbCallEntry, Submission, TaintReason, TrialLedger } from "../ledger.ts";
-import type { HarnessExitInfo, StatsProvenance, TrialCost, TrialRecord } from "../trial.ts";
+import type {
+  HarnessExitInfo,
+  SqlwsUse,
+  StatsProvenance,
+  TrialCost,
+  TrialRecord,
+} from "../trial.ts";
 import type { ModelTokenUsage, UsageByModel } from "../usage.ts";
 
 const STATS_PROVENANCE = {
@@ -101,6 +107,19 @@ function trialCost(n: Node): TrialCost {
   return { kind: "unpriced", models: list(n, "models", text) };
 }
 
+function sqlwsUse(n: Node): SqlwsUse {
+  return {
+    checks: num(n, "checks"),
+    proven: num(n, "proven"),
+    violated: num(n, "violated"),
+    rejected: num(n, "rejected"),
+    timedOut: num(n, "timedOut"),
+    failed: num(n, "failed"),
+    unfinished: num(n, "unfinished"),
+    other: num(n, "other"),
+  };
+}
+
 function trialRecord(n: Node): TrialRecord {
   const runId = str(n, "runId");
   const taskId = str(n, "taskId");
@@ -116,6 +135,7 @@ function trialRecord(n: Node): TrialRecord {
     exit: harnessExit(child(n, "exit")),
     ledger: ledger(child(n, "ledger")),
     cost: trialCost(child(n, "cost")),
+    ...(n.value["sqlwsUse"] === undefined ? {} : { sqlwsUse: sqlwsUse(child(n, "sqlwsUse")) }),
   };
 }
 

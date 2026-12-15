@@ -25,6 +25,8 @@ export interface AugmentationProfile {
   readonly instructionsFile: string | null;
   readonly plugins: Readonly<Partial<Record<HarnessId, readonly string[]>>>;
   readonly extraBinaries: readonly string[];
+  // A folder of <dbId>.toml files. Each trial gets its own database's file.
+  readonly sqlwsSchemas: string | null;
 }
 
 export interface AugmentationRequest {

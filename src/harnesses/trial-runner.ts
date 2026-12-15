@@ -1,4 +1,5 @@
 import { appendFile } from "node:fs/promises";
+import path from "node:path";
 import { isTrialToken, type RunId, type TrialToken } from "../types/ids.ts";
 import type { DialectId } from "../types/dialect.ts";
 import type { TaskSpec } from "../types/task.ts";
@@ -15,10 +16,12 @@ import type { CostFn } from "../types/run.ts";
 import type { SandboxHandle, SandboxRunner, StagedFile } from "../types/sandbox.ts";
 import { AUDIT_RULE, bridgeMcpServers, createApiAgent } from "./api-agent.ts";
 import { WORKSPACE_DIR, createCliHarness } from "./cli-presets.ts";
+import { readSqlwsUse } from "./sqlws-use.ts";
 import type { HarnessExitInfo, StatsProvenance, TrialKey, TrialRecord } from "../types/trial.ts";
 
 const TASK_FILE = `${WORKSPACE_DIR}/TASK.md`;
 const ANSWER_FILE = `${WORKSPACE_DIR}/answer.sql`;
+const SCHEMA_FILE = `${WORKSPACE_DIR}/schema.toml`;
 const TRIAL_TOKEN_BYTES = 16;
 const SANDBOX_NAME_SUFFIX_CHARS = 12;
 const DIALECT_NAMES: Readonly<Record<DialectId, string>> = { postgres: "PostgreSQL" };
@@ -112,6 +115,12 @@ interface StagedTrial extends Trial {
 const IN_PROCESS: SandboxHandle = { name: "in-process" };
 const ABORTED: HarnessExitInfo = { outcome: { kind: "aborted" }, cliReportedUsage: null };
 
+function schemaFiles({ task, profile }: TrialJob): readonly StagedFile[] {
+  if (profile.sqlwsSchemas === null) return [];
+  const hostPath = path.join(profile.sqlwsSchemas, `${task.dbId}.toml`);
+  return [{ kind: "host_path", guestPath: SCHEMA_FILE, hostPath }];
+}
+
 async function stage(
   job: TrialJob,
   ports: TrialPorts,
@@ -130,7 +139,7 @@ async function stage(
     return { ...trial, augmentation, prompt: taskMd };
   }
   const taskFile: StagedFile = { kind: "inline", guestPath: TASK_FILE, content: taskMd };
-  await ports.sandbox.copyIn(sandbox, [taskFile, ...augmentation.files]);
+  await ports.sandbox.copyIn(sandbox, [taskFile, ...schemaFiles(job), ...augmentation.files]);
   return { ...trial, augmentation, prompt: cliPrompt(task, settings) };
 }
 
@@ -172,11 +181,13 @@ async function runRegistered(
     }),
   ]);
   const exitedAtNs = ports.clock.nowNs();
-  const [answer] = await Promise.allSettled([
+  const [answer, sqlws] = await Promise.allSettled([
     sandbox === null ? null : ports.sandbox.extractFile(sandbox, ANSWER_FILE),
+    readSqlwsUse(ports.sandbox, sandbox, profile),
   ]);
   const answerFileSql = answer.status === "fulfilled" ? answer.value : null;
   const ledger = await ports.gateway.finalizeTrial(token, { exitedAtNs, answerFileSql });
+  const sqlwsUse = sqlws.status === "fulfilled" ? sqlws.value : null;
   const record: TrialRecord = {
     runId: settings.runId,
     taskId: task.id,
@@ -187,9 +198,10 @@ async function runRegistered(
     exit: ran.status === "fulfilled" ? ran.value : ABORTED,
     ledger,
     cost: ports.costOf(ledger.usageByModel),
+    ...(sqlwsUse === null ? {} : { sqlwsUse }),
   };
   await ports.append(record);
-  for (const step of [ran, answer]) if (step.status === "rejected") throw step.reason;
+  for (const step of [ran, answer, sqlws]) if (step.status === "rejected") throw step.reason;
   return record;
 }
 

@@ -45,7 +45,13 @@ const PROSE = { question: "How many orders?", evidence: null, featureTags: [] };
 const TASK: TaskSpec = { ...IDS, ...KIND, ...GRADING, ...ORIGIN, ...PROSE };
 const NONE = { extraArgs: [], extraEnv: {}, skillDirs: [], mcpServers: {}, instructions: null };
 const RAW: MaterializedAugmentation = { ...NONE, files: [], profile: "raw", digestSha256: "" };
-const NO_EXTRAS = { skills: [], mcpServers: {}, plugins: {}, extraBinaries: [] };
+const NO_EXTRAS = {
+  skills: [],
+  mcpServers: {},
+  plugins: {},
+  extraBinaries: [],
+  sqlwsSchemas: null,
+};
 const PROFILE = { ...NO_EXTRAS, name: "raw", description: "", instructionsFile: null };
 
 function preset(name: string, provider: ProviderId, harness: HarnessSpec): AgentPreset {
@@ -168,6 +174,31 @@ test("api-agent trials never touch a sandbox and only oneshot or schema-only get
   await Trials.runTrials([JOB], schemaOnly.ports, { ...SETTINGS, accessMode: "schema-only" });
   const taskFile = schemaOnly.staged[0]?.[0];
   expect(taskFile?.kind === "inline" ? taskFile.content : "").toContain(DDL);
+});
+
+test("each sqlws trial gets its own database's schema and records its sqlws calls", async () => {
+  const schemas = { ...PROFILE, name: "schema-toml", sqlwsSchemas: "/h/schemas" };
+  const sqlws = { ...schemas, name: "sqlws", extraBinaries: ["/h/sqlws", "/h/sqlws-linux"] };
+  const air = { ...TASK, dbId: brand(isDbId, "air") };
+  const fixture = lifecycle();
+  const sandbox: SandboxRunner = {
+    ...fixture.ports.sandbox,
+    extractFile: (_sandbox, guestPath) =>
+      Promise.resolve(guestPath === "/tmp/clean/sqlws.log" ? "start\nexit 1 90\n" : null),
+  };
+  const jobs = [JOB, { ...JOB, profile: schemas }, { ...JOB, task: air, profile: sqlws }];
+  const file = path.join(tmp, "sqlws.jsonl");
+  const ports = { ...fixture.ports, sandbox, append: Trials.createTrialAppender(file) };
+  const records = await Trials.runTrials(jobs, ports, SERIAL);
+  const schemaOf = (files: readonly StagedFile[]) =>
+    files.filter((staged) => staged.guestPath === "/workspace/schema.toml");
+  const from = (hostPath: string): StagedFile[] => [
+    { kind: "host_path", guestPath: "/workspace/schema.toml", hostPath },
+  ];
+  const wanted = [[], from("/h/schemas/shop.toml"), from("/h/schemas/air.toml")];
+  expect(fixture.staged.map(schemaOf)).toEqual(wanted);
+  expect(records.map((record) => record.sqlwsUse?.violated)).toEqual([undefined, undefined, 1]);
+  expect(decodeTrials(await Bun.file(file).text(), file)).toEqual({ ok: true, value: records });
 });
 
 test("a harness that throws is finalized, recorded as aborted and destroyed", async () => {

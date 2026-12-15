@@ -84,6 +84,20 @@ describe("config", () => {
     expect(Object.keys(extra?.plugins ?? {})).toEqual(pluginKeys);
   });
 
+  test("schema-toml is the sqlws profile without the checker", async () => {
+    const profiles = config.parseProfilesToml(await read("profiles.toml"), ROOTS);
+    const named = (name: string) => profiles.find((profile) => profile.name === name);
+    const [sqlws, control] = [named("sqlws"), named("schema-toml")];
+    const extras = { skills: [], mcpServers: {}, plugins: {} };
+    const schemas = { ...extras, sqlwsSchemas: "/bench/.cache/sqlws/schemas" };
+    const binaries = ["/bench/augmentations/sqlws/sqlws", "/bench/.cache/sqlws/sqlws-linux"];
+    expect(sqlws).toMatchObject({ ...schemas, extraBinaries: binaries });
+    expect(control).toMatchObject({ ...schemas, extraBinaries: [] });
+    const text = (file = "") => read(path.relative(ROOTS.baseDir, file));
+    const shared = await text(control?.instructionsFile ?? "");
+    expect(await text(sqlws?.instructionsFile ?? "")).toStartWith(shared);
+  });
+
   test.each([
     ["pricing", "cache_read = 2\n=>", "models.m.cache_read", "nothing"],
     ["pricing", "output = 16=>output = -1", "models.m.output", "-1"],
@@ -95,6 +109,7 @@ describe("config", () => {
     ["agents", '=>allowed_models = ["x"]\n', "agents.a.allowed_models", '["x"]'],
     ["agents", '=>allowed_model = ["m"]\n', "agents.a.allowed_model", '["m"]'],
     ["profiles", '=>skills = ["s"]\n', "profiles.raw.skills", '["s"]'],
+    ["profiles", '=>sqlws_schemas = "s"\n', "profiles.raw.sqlws_schemas", '"s"'],
     ["profiles", "raw=>other", "profiles", '{"other":{"description":"baseline"}}'],
     ["profiles", '=>[profiles.p]\nplugins.vim = ["x"]\n', "profiles.p.plugins.vim", '["x"]'],
   ] as const)("%s.toml edited by %p names %s and the value", (file, edit, key, got) => {
@@ -162,6 +177,7 @@ describe("config", () => {
       augmentation: "raw",
       accessMode: "live-db",
       concurrency: 4,
+      tracks: Object.keys(TRACK_IDS),
     };
     const rest = {
       kind: "run",
@@ -175,8 +191,9 @@ describe("config", () => {
     });
     const full = "run --agents pi --profile core --mode schema-only --concurrency 8 --resume r1";
     const flags = { profile: "core", accessMode: "schema-only", concurrency: 8, resumeDir: "r1" };
-    const parsed = config.parseCliArgs(`${full} --allow-unproxied-oauth`.split(" "));
-    expect(parsed).toMatchObject({ ...flags, allowUnproxiedOauth: true });
+    const more = { allowUnproxiedOauth: true, tracks: ["functional", "warehouse"] };
+    const parsed = config.parseCliArgs(`${full} --allow-unproxied-oauth --tracks 1,3`.split(" "));
+    expect(parsed).toMatchObject({ ...flags, ...more });
     const reject = (argv: string): string => messageOf(() => config.parseCliArgs(argv.split(" ")));
     expect(reject("run --agents pi --profile big")).toEndWith('smoke|core|full, got "big"');
     expect(reject("run --agents pi --concurrency 0")).toEndWith('from 1 to 32, got "0"');

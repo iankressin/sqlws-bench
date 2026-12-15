@@ -90,6 +90,8 @@ describe("refusals", () => {
       "--augmentation: expected one of raw",
     ],
     [["run", "--agents", "claude", "--profile", "core"], DB_ENV, 1, "belongs to profile core"],
+    [["run", "--agents", "claude", "--tracks", "2,3"], DB_ENV, 1, "on dirty_schema, warehouse"],
+    [["run", "--agents", "claude", "--tracks", "1"], DB_ENV, 2, "agent claude needs this key"],
     [
       ["run", "--agents", "claude"],
       DB_ENV,

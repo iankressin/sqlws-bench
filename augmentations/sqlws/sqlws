@@ -1,0 +1,22 @@
+#!/bin/sh
+# Runs the real sqlws beside this file and logs each call to ../sqlws.log for the benchmark.
+bin=$(dirname "$0")
+log=$bin/../sqlws.log
+
+kind=other
+[ "${1-}" = check ] && kind=check
+for arg in "$@"; do
+  case $arg in -h | --help) kind=other ;; esac
+done
+if [ "$kind" = other ]; then
+  echo other >>"$log"
+  exec "$bin/sqlws-linux" "$@"
+fi
+
+echo start >>"$log"
+out=$(timeout -k 5 60 "$bin/sqlws-linux" "$@")
+code=$?
+[ -z "$out" ] || printf '%s\n' "$out"
+[ "$code" -ne 124 ] || echo "sqlws: stopped after 60 s with no verdict" >&2
+echo "exit $code ${#out}" >>"$log"
+exit "$code"

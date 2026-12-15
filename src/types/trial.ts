@@ -14,6 +14,19 @@ export type TrialCost =
   | { readonly kind: "priced"; readonly usd: number }
   | { readonly kind: "unpriced"; readonly models: readonly string[] };
 
+// Calls to sqlws in one trial. checks counts every check started. Only proven and violated are
+// verdicts, and other counts help, version and any call that is not a check.
+export interface SqlwsUse {
+  readonly checks: number;
+  readonly proven: number;
+  readonly violated: number;
+  readonly rejected: number;
+  readonly timedOut: number;
+  readonly failed: number;
+  readonly unfinished: number;
+  readonly other: number;
+}
+
 export interface TrialKey {
   readonly runId: RunId;
   readonly taskId: TaskId;
@@ -27,6 +40,8 @@ export interface TrialRecord extends TrialKey {
   readonly exit: HarnessExitInfo;
   readonly ledger: TrialLedger;
   readonly cost: TrialCost;
+  // Absent when the profile stages no sqlws.
+  readonly sqlwsUse?: SqlwsUse;
 }
 
 // JSON keeps the fields apart, so no agent or augmentation name can run into the next field.

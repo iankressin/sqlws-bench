@@ -49,9 +49,11 @@ const BUNDLE: Files = {
   "/h/bin/sqlws": "#!/bin/sh\n",
   "/h/claude/sql-checker/plugin.json": "{}",
   "/h/pi/check.ts": "export default {};",
+  "/h/schemas/shop.toml": "[[tables]]",
 };
 
-const NONE = { skills: [], mcpServers: {}, instructionsFile: null, plugins: {}, extraBinaries: [] };
+const NO_FILES = { instructionsFile: null, sqlwsSchemas: null };
+const NONE = { ...NO_FILES, skills: [], mcpServers: {}, plugins: {}, extraBinaries: [] };
 const RAW: AugmentationProfile = { ...NONE, name: "raw", description: "Baseline" };
 
 const AUG: AugmentationProfile = {
@@ -65,6 +67,7 @@ const AUG: AugmentationProfile = {
   instructionsFile: "/h/guide.md",
   plugins: { "claude-code": ["/h/claude/sql-checker"], pi: ["/h/pi/check.ts"] },
   extraBinaries: ["/h/bin/sqlws"],
+  sqlwsSchemas: null,
 };
 
 const API: HarnessSpec = { kind: "api-agent", apiStyle: "anthropic-messages", maxTurns: 30 };
@@ -150,6 +153,22 @@ test.each(CLI_IDS)("augmented %s gets the bundle in its native layout", async (i
   expect(content).not.toContain("${");
 });
 
+test("instructions and a binary leave claude-code's raw arguments and config in place", async () => {
+  const claude: HarnessSpec = { kind: "cli", id: "claude-code" };
+  const extras = {
+    instructionsFile: "/h/guide.md",
+    extraBinaries: ["/h/bin/sqlws"],
+    sqlwsSchemas: "/h/schemas",
+  };
+  const raw = await materialize(request(RAW, claude));
+  const out = await materialize(request({ ...RAW, ...extras, name: "sqlws" }, claude));
+  expect(raw.extraArgs).toContain("--bare");
+  expect(out.extraArgs).toEqual([...raw.extraArgs, "--append-system-prompt", "Prefer-CTEs."]);
+  expect(out.extraEnv).toEqual(raw.extraEnv);
+  const binary = { kind: "host_path", guestPath: BIN, hostPath: "/h/bin/sqlws" } as const;
+  expect(out.files).toEqual([...raw.files, binary]);
+});
+
 test("api-agent gets host skill paths, host-reachable MCP URLs, and instruction text", async () => {
   expect(await materialize(request(AUG, API))).toMatchObject({
     files: [],
@@ -178,13 +197,20 @@ test("cmd stages under its own paths and every harness refuses items it cannot l
 });
 
 test("the digest covers every bundle byte and ignores preset, token, and port", async () => {
+  const withSchemas = { ...AUG, sqlwsSchemas: "/h/schemas" };
   const digest = async (files: Files): Promise<string> =>
-    (await aug.createAugmentationMaterializer(memoryReader(files))(request(AUG, API))).digestSha256;
+    (await aug.createAugmentationMaterializer(memoryReader(files))(request(withSchemas, API)))
+      .digestSha256;
   const base = await digest(BUNDLE);
-  const elsewhere = request(AUG, { kind: "cli", id: "codex" }, { token: OTHER_TOKEN, port: 4200 });
+  const elsewhere = request(
+    withSchemas,
+    { kind: "cli", id: "codex" },
+    { token: OTHER_TOKEN, port: 4200 },
+  );
   expect((await materialize(elsewhere)).digestSha256).toBe(base);
   expect(await digest({ ...BUNDLE, [SKILL]: `${BUNDLE[SKILL]}!` })).not.toBe(base);
   expect(await digest({ ...BUNDLE, [NOTES]: "notez" })).not.toBe(base);
+  expect(await digest({ ...BUNDLE, "/h/schemas/shop.toml": "[[table]]" })).not.toBe(base);
   expect((await materialize(request(RAW, API))).digestSha256).not.toBe(base);
 });
 

@@ -33,7 +33,7 @@ export interface BundleReader {
   readFile(hostPath: string): Promise<Uint8Array>;
 }
 
-type EntryRole = "skill" | "instructions" | "binary" | `plugin:${string}`;
+type EntryRole = "skill" | "instructions" | "binary" | "sqlws_schemas" | `plugin:${string}`;
 type BundleFile = {
   readonly relPath: string;
   readonly hostPath: string;
@@ -248,12 +248,12 @@ async function loadBundle(
   profile: AugmentationProfile,
   reader: BundleReader,
 ): Promise<BundleEntry[]> {
+  const { instructionsFile, sqlwsSchemas } = profile;
   const roots: (readonly [EntryRole, string])[] = [
     ...profile.skills.map((root) => ["skill", root] as const),
-    ...(profile.instructionsFile === null
-      ? []
-      : [["instructions", profile.instructionsFile] as const]),
+    ...(instructionsFile === null ? [] : [["instructions", instructionsFile] as const]),
     ...profile.extraBinaries.map((root) => ["binary", root] as const),
+    ...(sqlwsSchemas === null ? [] : [["sqlws_schemas", sqlwsSchemas] as const]),
     ...sortedEntries(profile.plugins).flatMap(([harness, paths = []]) =>
       paths.map((root) => [`plugin:${harness}`, root] as const),
     ),
@@ -348,15 +348,16 @@ function planCli(
   if (servers.length > 0 && layout.mcpConfig === null) throw unsupported(harness, "MCP servers");
   if (instructions !== null && layout.instructions.kind === "none")
     throw unsupported(harness, "instructions");
+  const direct = harness === "claude-code" && request.profile.sqlwsSchemas !== null;
   const items: StagedItems = {
     skills: skills.map(({ entry, guestRoot }) => ({ name: entry.name, guestDir: guestRoot })),
     plugins: plugins.map(({ guestRoot }) => guestRoot),
     servers,
-    instructions,
+    instructions: direct ? null : instructions,
   };
   const channel = layout.instructions;
   const instructionFiles =
-    channel.kind === "file"
+    !direct && channel.kind === "file"
       ? ofRole("instructions").flatMap((entry) => stageEntry(entry, channel.path))
       : [];
   const mcp = layout.mcpConfig;
@@ -367,7 +368,9 @@ function planCli(
     ...instructionFiles,
     ...[...skills, ...plugins, ...binaries].flatMap((it) => stageEntry(it.entry, it.guestRoot)),
   ];
-  return { files, extraArgs: layout.args(items), extraEnv: layout.env, ...NOT_API_AGENT };
+  const extraArgs = [...layout.args(items)];
+  if (direct && instructions !== null) extraArgs.push("--append-system-prompt", instructions);
+  return { files, extraArgs, extraEnv: layout.env, ...NOT_API_AGENT };
 }
 
 // api-agent runs on the host, where host.docker.internal does not resolve.
@@ -409,11 +412,8 @@ function planFor(request: AugmentationRequest, entries: readonly BundleEntry[]):
 export function createAugmentationMaterializer(reader: BundleReader): AugmentationMaterializer {
   return async (request) => {
     const entries = await loadBundle(request.profile, reader);
-    return {
-      profile: request.profile.name,
-      digestSha256: digestBundle(request.profile, entries),
-      ...planFor(request, entries),
-    };
+    const digestSha256 = digestBundle(request.profile, entries);
+    return { profile: request.profile.name, digestSha256, ...planFor(request, entries) };
   };
 }
 
